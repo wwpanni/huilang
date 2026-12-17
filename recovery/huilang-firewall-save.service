@@ -1,0 +1,11 @@
+[Unit]
+Description=Save validated HuiLang firewall snapshot
+After=huilang-firewall.service
+ConditionPathExists=/run/huilang-firewall.ready
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/huilang/firewall.py save
+Restart=on-failure
+RestartSec=15s
+TimeoutStartSec=45

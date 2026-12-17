@@ -869,7 +869,7 @@ PANEL_HTML = r"""
   <div style="display:flex;align-items:center;gap:12px;">
     <button type="button" class="theme-btn" id="themeBtn" onclick="toggleTheme()" title="切换日夜主题">☾</button>
     <span class="tag mono" title="版本">v1.1.3</span>
-    <a class="logout-link" href="javascript:void(0)" onclick="openPwModal()">修改密码</a>
+    <a class="logout-link" href="javascript:void(0)" onclick="openPwModal()">修改账号</a>
     <a class="logout-link" href="{{ url_for('panel.logout') }}">退出登录</a>
   </div>
 </div>
@@ -1346,14 +1346,17 @@ PANEL_HTML = r"""
 </div>
 
 <div class="modal-backdrop" id="pwModal">
-  <div class="modal-box" style="width:420px;">
-    <h3>修改面板密码</h3>
+  <div class="modal-box" style="width:440px;">
+    <h3>修改账号</h3>
     <form class="async-form" method="post" action="{{ url_for('panel.change_password') }}">
-      <div class="full"><label>原密码</label><input type="password" name="old" required autocomplete="current-password"></div>
-      <div class="full" style="margin-top:12px;"><label>新密码（至少 8 位）</label><input type="password" name="new" required minlength="8" autocomplete="new-password"></div>
+      <div class="hint" style="margin-bottom:12px;">当前用户名：<span class="mono">{{ panel_username }}</span></div>
+      <div class="full"><label>新用户名（留空则不变）</label><input type="text" name="username" maxlength="64" autocomplete="username" placeholder="输入新的登录用户名"></div>
+      <div class="full" style="margin-top:12px;"><label>原密码（必填）</label><input type="password" name="old" required autocomplete="current-password"></div>
+      <div class="full" style="margin-top:12px;"><label>新密码（至少 8 位；留空则不变）</label><input type="password" name="new" minlength="8" autocomplete="new-password" placeholder="留空只修改用户名"></div>
+      <div class="hint" style="margin-top:8px;">用户名和密码至少修改一项，修改后立即生效。</div>
       <div class="modal-actions">
         <button type="button" class="btn-cancel" onclick="closeModals()">取消</button>
-        <button type="submit" class="btn-sm">确认修改</button>
+        <button type="submit" class="btn-sm">保存修改</button>
       </div>
     </form>
   </div>
@@ -1472,7 +1475,7 @@ function switchSni(which){
   }
 }
 function closeModals(){ ['vlessModal','hy2Modal','fwdModal','addUserModal','addNodeModal','hy2PassModal','qrModal','pwModal','quotaModal'].forEach(id => { const el = $(id); if (el) el.classList.remove('open'); }); }
-function openPwModal(){ $('pwModal').classList.add('open'); }
+function openPwModal(){ var f = document.querySelector('#pwModal form'); if (f) f.reset(); $('pwModal').classList.add('open'); }
 function showQR(text, title){
   $('qrTitle').textContent = title || '节点二维码';
   $('qrLink').textContent = text || '';
@@ -3238,18 +3241,37 @@ def logout():
 @panel.route("/password", methods=["POST"])
 @login_required
 def change_password():
+    """Update the panel login username and/or password."""
     try:
         old = request.form.get("old") or ""
         new = request.form.get("new") or ""
+        new_user = (request.form.get("username") or "").strip()
         au, ah = _auth()
         if not au or not _verify_pw(old, ah):
             raise RuntimeError("原密码错误")
-        if len(new) < 8:
-            raise RuntimeError("新密码至少 8 位")
-        _save_auth(au, _hash_pw(new))
-        msg = "密码已更新"
+        if not new_user:
+            new_user = au
+        if len(new_user) > 64 or any(ch.isspace() or ord(ch) < 32 for ch in new_user):
+            raise RuntimeError("用户名不能超过 64 个字符，也不能包含空白或控制字符")
+        if not new and new_user == au:
+            raise RuntimeError("用户名和密码都没有变化")
+        if new:
+            if len(new) < 8:
+                raise RuntimeError("新密码至少 8 位")
+            new_hash = _hash_pw(new)
+        else:
+            new_hash = ah
+        changed_user = new_user != au
+        changed_pw = bool(new)
+        _save_auth(new_user, new_hash)
+        if changed_user and changed_pw:
+            msg = "用户名和密码已更新"
+        elif changed_user:
+            msg = "用户名已更新"
+        else:
+            msg = "密码已更新"
     except Exception as e:
-        return _panel_state("修改密码失败：%s" % e, False)
+        return _panel_state("修改账号失败：%s" % e, False)
     return _panel_state(msg, True)
 
 def _gen_unique_uid(users, exclude_name=None):
@@ -4180,6 +4202,7 @@ def index():
 def _render_panel(flash_msg, flash_type, patch_name=None):
     xray_running = _xray_running()
     xray_ver = _xray_version()
+    panel_username = (_auth()[0] or "")
     try:
         with open(CONFIG_PATH) as f:
             cfg = json.load(f)
@@ -4374,6 +4397,7 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
             allowlist_hint=(not os.path.exists(ALLOWLIST_HINT_FILE)),
             last_update=datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             xray_running=xray_running, xray_ver=xray_ver,
+            panel_username=panel_username,
         )
         return html, {"nodes": nodes_json, "hy2": hy2_json, "fwd": fwd_json}
     except Exception as e:
@@ -4383,7 +4407,8 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
                                       flash_msg=flash_msg, flash_type=flash_type,
                                       nodes=[], hy2_nodes=[], fwd_nodes=[],
                                       nodes_json="[]", hy2_json="[]", fwd_json="[]", clients=[], tenants=[],
-                                      xray_running=xray_running, xray_ver=xray_ver)
+                                      xray_running=xray_running, xray_ver=xray_ver,
+                                      panel_username=panel_username)
         return html, {"nodes": [], "hy2": [], "fwd": []}
 
 @panel.route("/admin/add", methods=["POST"])

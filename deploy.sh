@@ -32,6 +32,28 @@ gen_port() {
     echo $(( lo + r % (hi - lo + 1) ))
 }
 
+trim() {
+    local s="$1"
+    s="${s#"${s%%[![:space:]]*}"}"
+    s="${s%"${s##*[![:space:]]}"}"
+    printf '%s' "$s"
+}
+
+panel_port_ok() {
+    local p="$1"
+    [[ "$p" =~ ^[1-9][0-9]*$ ]] || return 1
+    [ "$p" -ge 1024 ] && [ "$p" -le 65535 ] || return 1
+    case "$p" in
+        80|443|9999|10085) return 1 ;;
+    esac
+    if [ "$p" -ge 10185 ] && [ "$p" -le 10999 ]; then return 1; fi
+    return 0
+}
+
+port_in_use() {
+    ss -ltn 2>/dev/null | awk 'NR>1 {print $4}' | grep -E "[:.]$1\$" >/dev/null
+}
+
 # Masquerade / REALITY target: pick a random popular site per install so every
 # deployment doesn't share the same fingerprint. Override with HUILANG_MASQ=example.com
 #
@@ -77,6 +99,14 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 
+# The interactive prompts and random defaults need openssl (credentials,
+# paths, ports) and ss (port availability) before the main apt step below.
+export DEBIAN_FRONTEND=noninteractive
+if ! command -v openssl >/dev/null 2>&1 || ! command -v ss >/dev/null 2>&1; then
+    apt-get update -qq >/dev/null 2>&1 || true
+    apt-get install -y -qq openssl iproute2 >/dev/null 2>&1 || true
+fi
+
 KEEP_FW=0
 [ ! -f /opt/huilang/main/app.py ] || KEEP_FW=1
 RESET_FW=0
@@ -90,23 +120,102 @@ if [ "$FRESH" -eq 0 ]; then
     echo -e "${YELLOW}[*] Existing installation detected - updating (data preserved)${NC}"
 fi
 
-PANEL_PORT=""
-if [ -f "$UNIT_DIR/huilang-main.service" ]; then
-    PANEL_PORT=$(grep -oE -- '-b 0\.0\.0\.0:[0-9]+' "$UNIT_DIR/huilang-main.service" | grep -oE '[0-9]+$' | head -n1)
-fi
-if [ -z "$PANEL_PORT" ]; then
-    PANEL_PORT=$(gen_port 10000 65000)
-    echo -e "${YELLOW}[*] Random panel port: ${PANEL_PORT}${NC}"
-else
-    echo -e "${YELLOW}[*] Existing panel port: ${PANEL_PORT}${NC}"
+# Credentials are only generated when there is no hashed auth file yet. On a
+# fresh install (or a missing auth file) let the operator choose them; Enter
+# keeps the random default. Existing installs keep their saved credentials.
+AUTH_MISSING=0
+[ -f "$DEST/panel_auth.json" ] || AUTH_MISSING=1
+PANEL_USER=""
+PANEL_PASS=""
+if [ "$AUTH_MISSING" -eq 1 ]; then
+    if [ -t 0 ]; then
+        echo -e "${YELLOW}[*] 面板登录账号（直接回车使用随机值）${NC}"
+        while :; do
+            printf "  用户名: "
+            if ! read -r INPUT_USER; then break; fi
+            INPUT_USER="$(trim "$INPUT_USER")"
+            if [ -z "$INPUT_USER" ]; then break; fi
+            if [ "${#INPUT_USER}" -gt 64 ] || [[ "$INPUT_USER" == *[[:space:]]* ]] || [[ "$INPUT_USER" == *[[:cntrl:]]* ]]; then
+                echo "  用户名不能超过 64 个字符，也不能包含空白或控制字符，请重新输入。"
+                continue
+            fi
+            PANEL_USER="$INPUT_USER"
+            break
+        done
+        while :; do
+            printf "  密码（至少 8 位，输入时不显示；直接回车随机生成）: "
+            if ! read -r -s INPUT_PASS; then printf '\n'; break; fi
+            printf '\n'
+            if [ -z "$INPUT_PASS" ]; then break; fi
+            if [ "${#INPUT_PASS}" -lt 8 ]; then
+                echo "  密码至少 8 位，请重新输入。"
+                continue
+            fi
+            PANEL_PASS="$INPUT_PASS"
+            break
+        done
+    fi
+    [ -n "$PANEL_USER" ] || PANEL_USER=$(gen_cred 16)
+    [ -n "$PANEL_PASS" ] || PANEL_PASS=$(gen_cred 20)
 fi
 
 if [ -f "$DEST/url_prefix" ]; then
     PANEL_PATH=$(cat "$DEST/url_prefix")
     echo -e "${YELLOW}[*] Existing panel path: ${PANEL_PATH}${NC}"
 else
-    PANEL_PATH="/$(openssl rand -hex 5)"
-    echo -e "${YELLOW}[*] Random panel path: ${PANEL_PATH}${NC}"
+    PANEL_PATH=""
+    if [ -t 0 ]; then
+        while :; do
+            printf "面板路径（一个路径段，例如 /panel；直接回车随机生成）: "
+            if ! read -r INPUT_PATH; then break; fi
+            INPUT_PATH="$(trim "$INPUT_PATH")"
+            if [ -z "$INPUT_PATH" ]; then break; fi
+            INPUT_PATH="${INPUT_PATH#/}"
+            if [ -n "$INPUT_PATH" ] && [ "${#INPUT_PATH}" -le 64 ] && [[ "$INPUT_PATH" =~ ^[A-Za-z0-9._-]+$ ]] && [ "$INPUT_PATH" != "." ] && [ "$INPUT_PATH" != ".." ]; then
+                PANEL_PATH="/$INPUT_PATH"
+                break
+            fi
+            echo "路径只能是一个路径段，只能包含字母、数字、点、下划线和短横线，且最长 64 个字符，请重新输入。"
+        done
+    fi
+    if [ -z "$PANEL_PATH" ]; then
+        PANEL_PATH="/$(openssl rand -hex 5)"
+        echo -e "${YELLOW}[*] Random panel path: ${PANEL_PATH}${NC}"
+    else
+        echo -e "${YELLOW}[*] Panel path: ${PANEL_PATH}${NC}"
+    fi
+fi
+
+PANEL_PORT=""
+if [ -f "$UNIT_DIR/huilang-main.service" ]; then
+    PANEL_PORT=$(grep -oE -- '-b 0\.0\.0\.0:[0-9]+' "$UNIT_DIR/huilang-main.service" | grep -oE '[0-9]+$' | head -n1)
+fi
+if [ -z "$PANEL_PORT" ]; then
+    if [ -t 0 ]; then
+        while :; do
+            printf "面板端口（1024-65535，直接回车随机生成）: "
+            if ! read -r INPUT_PORT; then break; fi
+            INPUT_PORT="$(printf '%s' "$INPUT_PORT" | tr -d '[:space:]')"
+            if [ -z "$INPUT_PORT" ]; then break; fi
+            if panel_port_ok "$INPUT_PORT" && ! port_in_use "$INPUT_PORT"; then
+                PANEL_PORT="$INPUT_PORT"
+                break
+            fi
+            echo "端口必须是 1024-65535 之间、未被占用且不是系统保留端口；80、443、9999、10085、10185-10999 保留，请重新输入。"
+        done
+    fi
+    if [ -z "$PANEL_PORT" ]; then
+        while :; do
+            PANEL_PORT=$(gen_port 10000 65000)
+            panel_port_ok "$PANEL_PORT" || continue
+            port_in_use "$PANEL_PORT" || break
+        done
+        echo -e "${YELLOW}[*] Random panel port: ${PANEL_PORT}${NC}"
+    else
+        echo -e "${YELLOW}[*] Panel port: ${PANEL_PORT}${NC}"
+    fi
+else
+    echo -e "${YELLOW}[*] Existing panel port: ${PANEL_PORT}${NC}"
 fi
 
 echo -e "${YELLOW}[*] Detecting server IP...${NC}"
@@ -160,19 +269,6 @@ fi
 UUID_ADMIN=$($XRAY_BIN uuid)
 SHORT_ID=$(openssl rand -hex 8)
 echo -e "${GREEN}[*] Reality keys generated.${NC}"
-fi
-
-# Credentials are only generated when there is no hashed auth file yet. The
-# old USERNAME/PASSWORD defaults have been removed; an update with a missing
-# auth file gets fresh random credentials instead of a guessable default.
-AUTH_MISSING=0
-[ -f /opt/huilang/main/panel_auth.json ] || AUTH_MISSING=1
-if [ "$AUTH_MISSING" -eq 1 ]; then
-    PANEL_USER=$(gen_cred 16)
-    PANEL_PASS=$(gen_cred 20)
-else
-    PANEL_USER=""
-    PANEL_PASS=""
 fi
 
 if [ ! -x /usr/local/bin/hysteria ]; then
@@ -805,8 +901,8 @@ fi
 echo -e "${GREEN}--- HuiLang Web Panel (v1.1.3) ---${NC}"
 echo -e "  URL:        ${YELLOW}https://${SERVER_IP}:${PANEL_PORT}${PANEL_PATH}/login${NC}"
 if [ "$AUTH_MISSING" -eq 1 ]; then
-    echo -e "  Username:   ${PANEL_USER}"
-    echo -e "  Password:   ${PANEL_PASS}"
+    printf '  Username:   %s\n' "$PANEL_USER"
+    printf '  Password:   %s\n' "$PANEL_PASS"
 else
     echo -e "  Username/Password: 保持不变（见首次安装记录；可在面板内修改）"
 fi

@@ -7,6 +7,21 @@ HuiLang 面向需要把一台 VPS 拆分给多个用户/租户使用的场景。
 
 本项目基于 [Hive](https://github.com/sebastian7577/hive)（MIT 许可）改名并二次开发，原始版权声明保留在 [LICENSE](LICENSE)。
 
+## 安装与卸载
+
+```bash
+# 安装（或重新运行以更新）
+bash <(curl -fsSL https://raw.githubusercontent.com/wwpanni/huilang/main/install.sh)
+
+# 更新（安装后可用）
+huilang
+
+# 卸载
+bash <(curl -fsSL https://raw.githubusercontent.com/wwpanni/huilang/main/install.sh) uninstall
+```
+
+全新安装时会依次提示输入面板用户名、密码、登录路径和端口，直接回车使用随机值；更新已有安装时保留原设置。环境要求与详细说明见 [DEPLOY.md](DEPLOY.md)。
+
 ## 功能一览
 
 - **主面板**：系统状态、VLESS（REALITY）节点、Hysteria2 节点、端口转发、用户与流量、ufw 防火墙、Limit 租户管理、自动 HTTPS 证书、登录账号设置。
@@ -147,7 +162,7 @@ HuiLang 面向需要把一台 VPS 拆分给多个用户/租户使用的场景。
 - 租户的虚拟端口、VLESS 节点端口和中转端口各不相同，自动避免冲突；
 - 安装脚本会检测并拒绝启用了原生 `nftables.service` 的系统，要求使用 `iptables` / `ip6tables` 并支持网络命名空间。
 
-## 安装
+## 安装说明
 
 ### 环境要求
 
@@ -158,29 +173,32 @@ HuiLang 面向需要把一台 VPS 拆分给多个用户/租户使用的场景。
 - 云安全组/防火墙放行：`80/tcp`（证书申请与续期）、`443/tcp`、`443/udp`、面板随机端口、租户节点端口；
 - 内核支持网络命名空间和 `iptables` / `ip6tables`。
 
-### 一键安装
+### 安装时的交互提示
 
-```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/wwpanni/huilang/main/install.sh)
-```
+在**全新的交互式终端**中安装时，脚本会依次提示：
 
-安装脚本会：
+- **面板用户名**：留空则随机生成（最长 64 个字符，不能含空白或控制字符）；
+- **面板密码**：至少 8 位，输入时不显示；留空则随机生成；
+- **面板登录路径**：只填一个路径段，例如 `/panel`；留空则随机生成；
+- **面板端口**：1024-65535；留空则随机生成；80、443、9999、10085、10185-10999 为保留端口，已占用的端口也会被拒绝。
+
+已有安装升级时不会重复提示，会沿用原来的用户名、密码、路径和端口；用户名/密码之后可在面板右上角 **「修改账号」** 中修改。非交互环境（例如 `curl ... | bash`）会自动使用随机值。
+
+### 安装脚本会做什么
 
 1. 安装 Xray-core、Hysteria2、Python 依赖和 systemd 服务；
-2. 生成随机面板端口、随机路径、随机用户名和密码；
+2. 询问面板用户名、密码、登录路径和端口（直接回车随机生成；已有安装保留原值）；
 3. 安装主面板和 Limit 多租户面板；
 4. 自动申请 Let's Encrypt IP 证书（需要 `80/tcp`）；
 5. 安装自动续期定时器和防火墙快照服务；
 6. 打印面板地址、用户名、密码和证书状态。
 
-首次登录后建议：
+### 首次登录后建议
 
-1. 点击右上角 **「修改账号」**，把随机用户名/密码改成自己记得住的；
+1. 如果在安装时使用了随机用户名/密码，点击右上角 **「修改账号」** 改成自己记得住的；
 2. 在面板的「防火墙」卡片中把面板端口限制为自己的固定 IP；
 3. 如果需要多租户，打开 Limit 总开关并创建租户；
 4. 检查证书是否自动申请成功。
-
-完整部署、更新、卸载和证书排错步骤见 [DEPLOY.md](DEPLOY.md)。
 
 ### 可选配置
 
@@ -188,17 +206,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/wwpanni/huilang/main/install
 - `HUILANG_AUTO_CERT=0`：跳过自动证书申请，继续使用自签证书；
 - `HUILANG_MASQ=<域名>`：指定 REALITY 伪装目标 / Hysteria2 SNI。
 
-### 更新与卸载
-
-```bash
-# 更新（保留节点、用户、租户、端口、路径、凭据）
-huilang
-
-# 卸载
-bash <(curl -fsSL https://raw.githubusercontent.com/wwpanni/huilang/main/install.sh) uninstall
-```
-
-如果尚未发布到 GitHub，也可以直接上传源码后本地安装，步骤见 [DEPLOY.md](DEPLOY.md)。
+更新和卸载命令见顶部 [安装与卸载](#安装与卸载)；如果尚未发布到 GitHub，也可以直接上传源码后本地安装，详细步骤见 [DEPLOY.md](DEPLOY.md)。
 
 ## 适用场景
 

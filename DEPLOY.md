@@ -45,7 +45,7 @@ git push -u origin main
 bash <(curl -fsSL https://raw.githubusercontent.com/wwpanni/huilang/main/install.sh)
 ```
 
-安装完成后终端会打印主面板的 `https://<IP>:<端口><随机路径>/login`、用户名和密码。安装器会自动为服务器公网 IP 申请 Let's Encrypt 证书（约 6 天有效，自动续期）；首次申请可能会询问一次 Let's Encrypt 账户邮箱。证书申请成功后，浏览器不会再提示自签证书警告；如果申请失败（例如 80 端口不可达），面板保留自签证书并会打印警告。
+安装完成后终端会打印主面板的 `https://<IP>:<端口><随机路径>/login`、用户名和密码。安装器会自动为服务器公网 IP 申请 Let's Encrypt 证书（约 6 天有效，自动续期）；Let's Encrypt 账户邮箱默认使用 `admin@huilang.me`，可用 `HUILANG_ACME_EMAIL` 覆盖。证书申请成功后，浏览器不会再提示自签证书警告；如果申请失败（例如 80 端口不可达），面板保留自签证书并会打印警告。
 
 ## 3. 方式 B：还没推 GitHub 时，直接上传源码安装
 
@@ -78,7 +78,7 @@ chmod +x /usr/local/bin/huilang
 ### 证书申请说明
 
 - 默认使用 Let's Encrypt 的 **IP 证书**（不需要域名），由 acme.sh 通过 HTTP-01 申请，有效期约 160 小时（约 6.6 天），由 `huilang-cert-renew.timer` 每 6 小时检查并自动续期。
-- 首次运行 `tls/setup.sh` 如果检测不到 Let's Encrypt 账户邮箱，会提示输入一次；非交互安装可用环境变量指定：
+- Let's Encrypt 账户邮箱默认使用 `admin@huilang.me`。需要更换时可以预先设置环境变量（会同时用于安装和后续续期）：
 
   ```bash
   HUILANG_ACME_EMAIL=you@example.com bash tls/setup.sh

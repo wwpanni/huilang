@@ -55,7 +55,7 @@ One line, on a fresh **Debian/Ubuntu** VPS (as root):
 bash <(curl -fsSL https://raw.githubusercontent.com/wwpanni/huilang/main/install.sh)
 ```
 
-It installs Xray-core, Hysteria2, the main panel and the multi-tenant (limit) panel, then prints the `https://` URL, the random path and the generated credentials. The installer then requests a trusted Let's Encrypt IP certificate for both panels (TCP/80 must be reachable from the internet; it may ask once for a Let's Encrypt account email). If issuance cannot complete, the panels keep a self-signed certificate and the browser will warn.
+It installs Xray-core, Hysteria2, the main panel and the multi-tenant (limit) panel, then prints the `https://` URL, the random path and the generated credentials. The installer then requests a trusted Let's Encrypt IP certificate for both panels (TCP/80 must be reachable from the internet). The Let's Encrypt account email defaults to `admin@huilang.me`; set `HUILANG_ACME_EMAIL` to change it. If issuance cannot complete, the panels keep a self-signed certificate and the browser will warn.
 
 Update in place (keeps your nodes, users, tenants, port, path and credentials) by running the same command again, or with the shortcut it installs:
 

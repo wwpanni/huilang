@@ -55,7 +55,7 @@ Limit 租户面板的暂停和恢复按目标状态执行，并按请求编号�
 bash <(curl -fsSL https://raw.githubusercontent.com/wwpanni/huilang/main/install.sh)
 ```
 
-会安装 Xray-core、Hysteria2、主面板和多租户（limit）面板，并打印 `https://` 地址、随机路径与生成的账号密码。随后安装器会为两个面板自动申请 Let's Encrypt IP 证书（需要外网能访问 TCP/80；首次可能会询问一次 Let's Encrypt 账户邮箱）。如果申请失败，面板会保留自签证书，浏览器会提示不受信任。
+会安装 Xray-core、Hysteria2、主面板和多租户（limit）面板，并打印 `https://` 地址、随机路径与生成的账号密码。随后安装器会为两个面板自动申请 Let's Encrypt IP 证书（需要外网能访问 TCP/80）。Let's Encrypt 账户邮箱默认使用 `admin@huilang.me`，可用 `HUILANG_ACME_EMAIL` 覆盖。如果申请失败，面板会保留自签证书，浏览器会提示不受信任。
 
 再次执行同一条命令即可原地更新（节点、用户、租户、端口、路径与账号密码都会保留）；也可以用它安装的快捷命令：
 

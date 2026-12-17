@@ -76,35 +76,22 @@ if ss -ltn 2>/dev/null | awk 'NR>1 {print $4}' | grep -E '[:.]80$' >/dev/null; t
     warn "[!] 端口 80 已被占用；证书自动续期可能会失败，请确保续期时 80 端口可用。"
 fi
 
+# Let's Encrypt account email. Operators can override it with
+# HUILANG_ACME_EMAIL; otherwise reuse the existing acme.sh account email, or
+# fall back to this project's default contact address.
 EMAIL="${HUILANG_ACME_EMAIL:-}"
 if [ -z "$EMAIL" ] && [ -f "$ACME_HOME/account.conf" ]; then
     EMAIL="$(sed -n "s/^ACCOUNT_EMAIL='\(.*\)'$/\1/p" "$ACME_HOME/account.conf" 2>/dev/null | head -n 1 || true)"
 fi
-if [ "$NEED_ISSUE" -eq 1 ] && [ -z "$EMAIL" ] && [ -t 0 ]; then
-    printf "Let's Encrypt 账户邮箱（仅首次申请需要，留空跳过自动证书）: "
-    read -r EMAIL || true
-fi
-if [ "$NEED_ISSUE" -eq 1 ] && [ -z "$EMAIL" ]; then
-    warn "[!] 未提供 Let's Encrypt 账户邮箱，跳过自动申请；继续使用自签证书。"
-    warn "    非交互安装可设置 HUILANG_ACME_EMAIL=you@example.com 后重新运行。"
-    exit 0
-fi
+[ -n "$EMAIL" ] || EMAIL="admin@huilang.me"
 
 if [ ! -x "$ACME" ]; then
     log "[*] 安装 acme.sh（用于自动申请和续期面板证书）..."
     mkdir -p "$ACME_HOME"
-    if [ -n "$EMAIL" ]; then
-        if ! curl -fsSL https://raw.githubusercontent.com/acmesh-official/acme.sh/master/acme.sh \
-            | sh -s -- --install-online --no-cron --no-profile --email "$EMAIL" >>"$CERT_LOG" 2>&1; then
-            warn "[!] acme.sh 安装失败，保留自签证书。日志：$CERT_LOG"
-            exit 0
-        fi
-    else
-        if ! curl -fsSL https://raw.githubusercontent.com/acmesh-official/acme.sh/master/acme.sh \
-            | sh -s -- --install-online --no-cron --no-profile >>"$CERT_LOG" 2>&1; then
-            warn "[!] acme.sh 安装失败，保留自签证书。日志：$CERT_LOG"
-            exit 0
-        fi
+    if ! curl -fsSL https://raw.githubusercontent.com/acmesh-official/acme.sh/master/acme.sh \
+        | sh -s -- --install-online --no-cron --no-profile --email "$EMAIL" >>"$CERT_LOG" 2>&1; then
+        warn "[!] acme.sh 安装失败，保留自签证书。日志：$CERT_LOG"
+        exit 0
     fi
 fi
 if [ ! -x "$ACME" ]; then

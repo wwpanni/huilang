@@ -1,7 +1,7 @@
 #!/bin/bash
 # HuiLang limit (multi-tenant) panel deployer (fresh install or in-place update).
 # Creates the non-root `limitpanel` user, the root `huilang-limit-helper`, the panel
-# files, a self-signed TLS cert and the systemd units. Idempotent: re-running
+# files, a fallback self-signed TLS cert and the systemd units. Idempotent: re-running
 # keeps the existing tenants, port and certs.
 # See README.md.
 set -e
@@ -70,7 +70,7 @@ fi
 chown limitpanel:hysteria "$BASE/hysteria/server.key" "$BASE/hysteria/server.crt" 2>/dev/null || true
 chmod 640 "$BASE/hysteria/server.key" "$BASE/hysteria/server.crt" 2>/dev/null || true
 
-echo "[*] panel self-signed TLS cert"
+echo "[*] panel fallback self-signed TLS cert"
 if [ ! -f "$BASE/tls.crt" ]; then
     SAN_IP="${IP:-localhost}"
     openssl req -x509 -nodes -newkey rsa:2048 \
@@ -158,7 +158,7 @@ echo "=================================================="
 echo "  huilang-limit-helper: $(systemctl is-active huilang-limit-helper)"
 echo "  huilang-limit-xray : $(systemctl is-active huilang-limit-xray)"
 echo "  huilang-limit: $(systemctl is-active huilang-limit)  (port ${PORT}, user limitpanel)"
-echo "  面板地址   : https://${IP}:${PORT}/<租户路径>/login  (自签证书，浏览器会提示不受信任)"
+echo "  面板地址   : https://${IP}:${PORT}/<租户路径>/login"
 echo "  租户由主面板“limit用户”卡片开通（会生成路径+账号+密码）"
 echo "=================================================="
 

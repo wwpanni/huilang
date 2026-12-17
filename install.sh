@@ -24,8 +24,10 @@ fi
 if [ "$1" = "uninstall" ]; then
     echo -e "${YELLOW}[*] Uninstalling HuiLang...${NC}"
     systemctl disable --now huilang-firewall-save.timer huilang-firewall.service || true
+    systemctl disable --now huilang-cert-renew.timer >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/huilang-firewall{,-save}.service /etc/systemd/system/huilang-firewall-save.timer
-    rm -f /usr/local/libexec/huilang/{firewall,huilang-limit-helper}.py /run/huilang-firewall.ready
+    rm -f /etc/systemd/system/huilang-cert-renew.service /etc/systemd/system/huilang-cert-renew.timer
+    rm -f /usr/local/libexec/huilang/{firewall,huilang-limit-helper}.py /usr/local/libexec/huilang/apply-cert.sh /run/huilang-firewall.ready
     systemctl disable --now huilang-main xray huilang-hysteria@hy2-443 huilang-limit huilang-limit-xray huilang-limit-helper >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/{xray,huilang-main,huilang-hysteria@,huilang-limit,huilang-limit-xray,huilang-limit-xray@,huilang-limit-hysteria@,huilang-limit-helper}.service
     systemctl daemon-reload >/dev/null 2>&1 || true
@@ -61,11 +63,14 @@ else
     echo -e "${YELLOW}[*] Fresh install${NC}"
 fi
 
-echo -e "${YELLOW}[*] [1/2] Main panel (xray + hysteria2 + web)${NC}"
+echo -e "${YELLOW}[*] [1/3] Main panel (xray + hysteria2 + web)${NC}"
 bash "$SRC/deploy.sh"
 
-echo -e "${YELLOW}[*] [2/2] Limit multi-tenant panel${NC}"
+echo -e "${YELLOW}[*] [2/3] Limit multi-tenant panel${NC}"
 bash "$SRC/limit/deploy-limit.sh"
+
+echo -e "${YELLOW}[*] [3/3] Panel HTTPS certificate${NC}"
+bash "$SRC/tls/setup.sh" || true
 bash "$SRC/recovery/install.sh"
 
 cat > /usr/local/bin/huilang <<EOF

@@ -40,7 +40,7 @@ Limit 租户面板的暂停和恢复按目标状态执行，并按请求编号�
 - **总开关**：一键暂停/恢复**全部** limit 服务。
 - **节点控制**：所有节点（含安装时自动创建的两个）都可以暂停和删除。
 - **每租户独立实例**：每个租户的 Xray 跑在**独立进程**里（`huilang-limit-xray@<租户>`，独立配置 + 独立统计 API），每个 Hysteria2 节点也是独立进程 —— 一个租户（或某个协议）挂了不会拖垮其它。主面板系统状态卡片也可分别重启主 VLESS 与 Hysteria2 进程。
-- **HTTPS 面板**：两个面板都用自动生成的自签证书提供 TLS；浏览器会提示一次证书不受信任。
+- **HTTPS 面板**：两个面板使用 Let's Encrypt 为服务器公网 IP 签发的证书，安装时自动申请、之后自动续期（有效期约 6 天；需要外网能访问 TCP/80）。如果申请失败，安装器会保留自签证书作为回退。
 - **隔离优先**：各租户的代理都跑在独立、沙箱化的进程里（暴露分低至 **1.9–4.0**）；租户 Web 进程以**非 root** 运行，特权动作只经**窄接口 root helper**。
 - **默认即最佳实践，可选项更少。** 大部分节点配置都预置为高可靠性参数：VLESS 固定 REALITY + TCP，密钥自动生成、SNI/目标域名随机；Hysteria2 用自签证书、SNI 随机；端口自动选取、中转自动 TCP+UDP。实际只要给节点起个名字——没有别的要调，几秒就能建好一个可用节点。
 - **一个端口可两用。** VLESS 节点**同时支持 TCP 与 UDP**（只是“支持”，需要时才走 UDP），Hysteria2 只走 UDP —— 所以两者可以安全地**共用同一个端口号**，面板不会判成冲突。
@@ -55,7 +55,7 @@ Limit 租户面板的暂停和恢复按目标状态执行，并按请求编号�
 bash <(curl -fsSL https://raw.githubusercontent.com/wwpanni/huilang/main/install.sh)
 ```
 
-会安装 Xray-core、Hysteria2、主面板和多租户（limit）面板，并打印 `https://` 地址、随机路径与生成的账号密码。证书是自签的，浏览器会提示一次不受信任，这是预期的。
+会安装 Xray-core、Hysteria2、主面板和多租户（limit）面板，并打印 `https://` 地址、随机路径与生成的账号密码。随后安装器会为两个面板自动申请 Let's Encrypt IP 证书（需要外网能访问 TCP/80；首次可能会询问一次 Let's Encrypt 账户邮箱）。如果申请失败，面板会保留自签证书，浏览器会提示不受信任。
 
 再次执行同一条命令即可原地更新（节点、用户、租户、端口、路径与账号密码都会保留）；也可以用它安装的快捷命令：
 
@@ -104,8 +104,8 @@ huilang v1.0.0
 ## 安全说明
 
 - **账号密码随机且哈希存储。** 安装时随机生成用户名+密码，只在 `/opt/huilang/main/panel_auth.json`（0600）里保存加盐 **PBKDF2** 哈希，绝不写进源码；若该文件缺失，面板拒绝登录（没有默认密码），重新运行安装脚本会生成新凭据。可在面板内修改密码。
-- **面板走 HTTPS**（自签证书；`Secure` cookie + HSTS），口令不再明文传输。
-- **无遥测。** 面板不会向任何分析服务发送服务器数据、凭据或使用统计；安装脚本会访问 `api.ipify.org`、`ipv4.icanhazip.com`、`ifconfig.me` 获取服务器公网 IP，并从上游下载 Xray/Hysteria2/Python/系统软件包。
+- **面板走 HTTPS**：自动申请并续期 Let's Encrypt IP 证书；申请不可用时会保留自签证书回退。会话使用 `Secure` cookie + HSTS。
+- **无遥测。** 面板不会向任何分析服务发送服务器数据、凭据或使用统计；安装脚本会访问 `api.ipify.org`、`ipv4.icanhazip.com`、`ifconfig.me` 获取服务器公网 IP，并从上游下载 Xray/Hysteria2/Python/系统软件包。自动证书步骤会从 acme.sh 官方 GitHub 仓库下载 acme.sh，证书申请/续期会通过 HTTPS 访问 Let's Encrypt（并用 TCP/80 完成 HTTP-01 验证）。
 - **升级保留现行防火墙策略。** 新安装时放行检测到的 SSH 端口、443 和面板端口。只有显式传入 `--reset-firewall` 才会重置 ufw。
 - **Hysteria2 固定版本并校验。** 二进制取自官方 `apernet/hysteria`，并按脚本内置的 SHA256 校验。
 - **租户隔离**：每个租户跑在自己独立的 **Xray 进程**（`huilang-limit-xray@<租户>`）与独立的 Hysteria2 进程里，均在 systemd 沙箱中；租户 Web 进程非 root，只能通过 `huilang-limit-helper` 操作自己的单元/端口。
@@ -158,6 +158,7 @@ huilang v1.0.0
 - Debian/Ubuntu、root、systemd。
 - Python 3 + gunicorn + flask（脚本自动安装）。
 - Xray-core 与 Hysteria2（脚本自动安装）。
+- 外网可访问 TCP/80，用于自动申请/续期 Let's Encrypt 证书（否则保留自签证书回退）。
 
 ## 许可
 

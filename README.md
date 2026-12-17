@@ -40,7 +40,7 @@ General-purpose panels (3x-ui, Marzban) are **single-admin** or **shared-core mu
 - **Master switch**: pause/resume **all** limit services with one toggle.
 - **Node control**: every node (including the ones created at install) can be paused and deleted.
 - **Per-tenant isolated instances**: each tenant's Xray runs as its **own process** (`huilang-limit-xray@<tenant>`, own config + own stats API) and each Hysteria2 node as its own process too — one tenant (or protocol) failing does not take the others down. The main panel's status card can also restart the main VLESS and Hysteria2 processes independently.
-- **HTTPS panels**: both panels serve TLS with an auto-generated self-signed certificate; the browser shows a one-time warning.
+- **HTTPS panels**: both panels use a Let's Encrypt certificate for the server's public IP, requested automatically at install and renewed automatically (valid about 6 days; TCP/80 must be reachable from the internet). If issuance fails, the installer keeps a self-signed certificate as a fallback.
 - **Isolation first**: each tenant's proxies run as separate sandboxed processes (exposure score down to **1.9–4.0**); the tenant web process runs as a **non-root** user and performs privileged actions only through a **narrow root helper**.
 - **Sensible defaults — fewer choices.** Most node options are pre-set to high-reliability values: VLESS is always REALITY + TCP with auto-generated keys and a randomised SNI/dest; Hysteria2 uses a self-signed cert with a randomised SNI; ports are auto-picked and forwarding is TCP+UDP. In practice you just name the node — nothing else to tune, so a working node takes seconds.
 - **One port, two protocols.** A VLESS node supports **both TCP and UDP** (it only *carries* UDP when needed) while Hysteria2 is UDP-only — so a VLESS node and a Hysteria2 node can share the **same port number**, and the panel does not flag it as a conflict.
@@ -55,7 +55,7 @@ One line, on a fresh **Debian/Ubuntu** VPS (as root):
 bash <(curl -fsSL https://raw.githubusercontent.com/wwpanni/huilang/main/install.sh)
 ```
 
-It installs Xray-core, Hysteria2, the main panel and the multi-tenant (limit) panel, then prints the `https://` URL, the random path and the generated credentials. The certificate is self-signed, so the browser will warn once — that is expected.
+It installs Xray-core, Hysteria2, the main panel and the multi-tenant (limit) panel, then prints the `https://` URL, the random path and the generated credentials. The installer then requests a trusted Let's Encrypt IP certificate for both panels (TCP/80 must be reachable from the internet; it may ask once for a Let's Encrypt account email). If issuance cannot complete, the panels keep a self-signed certificate and the browser will warn.
 
 Update in place (keeps your nodes, users, tenants, port, path and credentials) by running the same command again, or with the shortcut it installs:
 
@@ -104,8 +104,8 @@ See [DEPLOY.md](DEPLOY.md) for a step-by-step VPS deployment and verification ch
 ## Security notes
 
 - **Credentials are random and hashed.** The install generates a random username + password and stores only a salted **PBKDF2** hash in `/opt/huilang/main/panel_auth.json` (0600) — never in the source. If this file is missing the panel refuses to log in (there is no default password); the installer generates fresh credentials. You can change the password from the panel.
-- **Panels are HTTPS** (self-signed cert; `Secure` cookie + HSTS). Traffic is not sent in clear text.
-- **No telemetry.** The panels do not send server data, credentials or usage statistics to any analytics endpoint. The installer queries public IP services (`api.ipify.org`, `ipv4.icanhazip.com`, `ifconfig.me`) to detect the server's public IP and downloads Xray/Hysteria2/Python/OS packages from their upstream sources.
+- **Panels are HTTPS** with an automatically issued and renewed Let's Encrypt IP certificate; if issuance is unavailable, a self-signed fallback is used. Sessions use a `Secure` cookie + HSTS.
+- **No telemetry.** The panels do not send server data, credentials or usage statistics to any analytics endpoint. The installer queries public IP services (`api.ipify.org`, `ipv4.icanhazip.com`, `ifconfig.me`) to detect the server's public IP and downloads Xray/Hysteria2/Python/OS packages from their upstream sources. Automatic certificate setup downloads acme.sh from its official GitHub repository, and certificate issuance/renewal contacts Let's Encrypt over HTTPS (plus TCP/80 for HTTP-01 validation).
 - **Upgrades preserve the existing firewall policy.** Fresh installs allow detected SSH ports, port 443 and the panel port. Resetting ufw requires an explicit `--reset-firewall`.
 - **Hysteria2 is pinned and verified.** The binary is fetched from the official `apernet/hysteria` release and checked against a hard-coded SHA256.
 - **Tenant isolation**: each tenant runs its own **Xray process** (`huilang-limit-xray@<tenant>`) and its own Hysteria2 processes in systemd sandboxes; the tenant web process is non-root and can only touch its own units/ports through `huilang-limit-helper`.
@@ -158,6 +158,7 @@ The generated **share links / QR codes / Clash-YAML use the public IPv4 address*
 - Debian/Ubuntu, root, systemd.
 - Python 3 + gunicorn + flask (installed by the script).
 - Xray-core and Hysteria2 (installed by the script).
+- TCP/80 reachable from the internet for automatic Let's Encrypt certificate issuance/renewal (otherwise the self-signed fallback remains).
 
 ## License
 

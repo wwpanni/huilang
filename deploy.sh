@@ -1,7 +1,7 @@
 #!/bin/bash
 # HuiLang main-panel deployer (fresh install or in-place update).
 # Installs Xray (VLESS/REALITY) + Hysteria2 + the web panel: generates the
-# config, a self-signed TLS cert, hashed panel credentials and the systemd
+# config, a fallback self-signed TLS cert, hashed panel credentials and the systemd
 # units. Re-running preserves existing data, port, path and credentials.
 # See README.md.
 set -e
@@ -123,7 +123,7 @@ echo -e "${YELLOW}[*] Server IP: ${SERVER_IP}${NC}"
 
 mkdir -p "$DEST"
 if [ "$FRESH" -eq 1 ] || [ ! -f "$DEST/tls.crt" ]; then
-    echo -e "${YELLOW}[*] Generating self-signed TLS certificate for the panel...${NC}"
+    echo -e "${YELLOW}[*] Generating fallback self-signed panel certificate...${NC}"
     openssl req -x509 -nodes -newkey rsa:2048 \
         -keyout "$DEST/tls.key" -out "$DEST/tls.crt" \
         -days 3650 -subj "/CN=${SERVER_IP}" \
@@ -138,7 +138,7 @@ fi
 echo -e "${YELLOW}[*] Installing dependencies...${NC}"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq python3 python3-pip curl unzip ufw openssl >/dev/null 2>&1
+apt-get install -y -qq python3 python3-pip curl unzip ufw openssl socat >/dev/null 2>&1
 pip3 install flask gunicorn --break-system-packages >/dev/null 2>&1 || pip3 install flask gunicorn >/dev/null 2>&1
 
 echo -e "${YELLOW}[*] Installing Xray...${NC}"
@@ -812,6 +812,5 @@ else
 fi
 echo -e "  Panel Port: ${PANEL_PORT}"
 echo -e "  Panel Path: ${PANEL_PATH}"
-echo -e "  ${YELLOW}自签证书：浏览器会提示证书不受信任，这是预期的，确认后即可访问。${NC}"
 echo -e "  ${YELLOW}安全提示：面板端口 ${PANEL_PORT} 已对 Anywhere 放行，建议尽快在面板『防火墙』卡片中改为只放行你的固定 IP。${NC}"
 echo ""

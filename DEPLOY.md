@@ -7,6 +7,7 @@
 - 主面板 `huilang-main`（root 运行，随机端口 + 随机路径）
 - 多租户（Limit）面板 `huilang-limit`（非 root 用户 `limitpanel`）
 - 防火墙快照服务 `huilang-firewall.service`
+- 面板 HTTPS 证书：自动申请 Let's Encrypt IP 证书，并通过 `huilang-cert-renew.timer` 自动续期
 - 命令 `huilang`（更新/卸载入口）
 
 > 这是基于 Hive v1.1.3 改名而来的 HuiLang 分支。**请只在全新系统上安装**；如果机器上已有旧版 Hive，请先运行旧版的卸载命令或重置系统，避免旧单元继续占用端口。
@@ -15,9 +16,10 @@
 
 - 全新 Debian 11+/Ubuntu 20.04+，root 权限，systemd。
 - 至少 1 核 / 512 MB 内存（建议 1 GB 以上）。
-- 能访问 GitHub、PyPI 和系统软件源（安装时要下载 Xray、Hysteria2、Python 依赖）。
+- 能访问 GitHub、PyPI、系统软件源和 Let's Encrypt（安装时要下载 Xray、Hysteria2、acme.sh、Python 依赖并申请证书）。
 - 云厂商安全组/防火墙放行：
   - SSH 端口；
+  - `80/tcp`（Let's Encrypt HTTP-01 验证和后续自动续期都需要；没有这个端口时会退回自签证书）；
   - `443/tcp`、`443/udp`；
   - 安装输出里的主面板端口；
   - 租户节点端口（后端会自动调整 ufw，但云安全组需要你自行放行）。
@@ -43,7 +45,7 @@ git push -u origin main
 bash <(curl -fsSL https://raw.githubusercontent.com/wwpanni/huilang/main/install.sh)
 ```
 
-安装完成后终端会打印主面板的 `https://<IP>:<端口><随机路径>/login`、用户名和密码。证书是自签的，浏览器第一次访问会提示不受信任，这是预期行为。
+安装完成后终端会打印主面板的 `https://<IP>:<端口><随机路径>/login`、用户名和密码。安装器会自动为服务器公网 IP 申请 Let's Encrypt 证书（约 6 天有效，自动续期）；首次申请可能会询问一次 Let's Encrypt 账户邮箱。证书申请成功后，浏览器不会再提示自签证书警告；如果申请失败（例如 80 端口不可达），面板保留自签证书并会打印警告。
 
 ## 3. 方式 B：还没推 GitHub 时，直接上传源码安装
 
@@ -57,6 +59,7 @@ cd /root/huilang
 bash recovery/install.sh --preflight
 bash deploy.sh
 bash limit/deploy-limit.sh
+bash tls/setup.sh
 bash recovery/install.sh
 ```
 
@@ -70,7 +73,20 @@ EOF
 chmod +x /usr/local/bin/huilang
 ```
 
-如果仓库暂时没有发布，后续更新就重新上传新源码并重复上面的四条 `bash` 命令；已有节点、用户、租户、面板端口、路径和凭据都会保留。
+如果仓库暂时没有发布，后续更新就重新上传新源码并重复上面的五条 `bash` 命令；已有节点、用户、租户、面板端口、路径和凭据都会保留。
+
+### 证书申请说明
+
+- 默认使用 Let's Encrypt 的 **IP 证书**（不需要域名），由 acme.sh 通过 HTTP-01 申请，有效期约 160 小时（约 6.6 天），由 `huilang-cert-renew.timer` 每 6 小时检查并自动续期。
+- 首次运行 `tls/setup.sh` 如果检测不到 Let's Encrypt 账户邮箱，会提示输入一次；非交互安装可用环境变量指定：
+
+  ```bash
+  HUILANG_ACME_EMAIL=you@example.com bash tls/setup.sh
+  ```
+
+- 如果暂时不想申请证书，可用 `HUILANG_AUTO_CERT=0` 跳过（面板继续使用自签证书）。跳过后可随时重新运行 `bash tls/setup.sh`。
+- 证书申请失败时不会中断安装：面板继续使用自签证书，安装输出会打印失败原因。最常见的原因是云安全组没有放行 `80/tcp`，或系统里有其他程序占用了 80 端口。日志在 `/var/log/huilang-cert-issue.log`。
+- 申请成功后，**请保持 80/tcp 对公网可访问**；如果关闭 80，证书到期后将无法自动续期，浏览器会重新提示证书不受信任。ufw 中的 `80/tcp` 规则由 installer 自动添加（如果 ufw 已启用）。
 
 ## 4. 安装后检查
 
@@ -85,6 +101,11 @@ systemctl is-active huilang-limit || true
 # 防火墙与监听端口
 ufw status verbose
 ss -lntup
+
+# 面板证书与自动续期定时器
+systemctl is-active huilang-cert-renew.timer
+systemctl list-timers --all | grep huilang-cert
+openssl x509 -in /opt/huilang/main/tls.crt -noout -issuer -enddate
 ```
 
 然后：
@@ -121,6 +142,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/wwpanni/huilang/main/install
 - 本副本已经修复两个上游细节：
   - `panel_auth.json` 缺失时不再回退到 `admin/admin`，而是拒绝登录；更新时如果该文件缺失，安装器会生成并打印新的随机凭据。
   - Limit 面板运行时不再调用 `api.ipify.org`；公网 IP 由安装器写入 `/opt/huilang/limit/server_ip`。
+- 自动申请证书会从 `https://raw.githubusercontent.com/acmesh-official/acme.sh/master/acme.sh` 下载 acme.sh（未固定版本哈希），并访问 Let's Encrypt（ACME + HTTP-01 的 80 端口）；之后 `huilang-cert-renew.timer` 也会定期访问 Let's Encrypt 续期。
 - 安装脚本仍会访问 `api.ipify.org`、`ipv4.icanhazip.com`、`ifconfig.me` 来探测公网 IP，并从 GitHub/PyPI/系统软件源下载依赖；这些服务会看到 VPS 的公网 IP，但脚本不会上传面板密码、节点配置或流量数据。
 - 主面板以 root 运行，并可以管理系统服务和防火墙，请务必使用强密码、限制面板端口的来源 IP，并保护好 `/opt/huilang/main/panel_auth.json`。
 - 建议定期备份：`/opt/huilang`、`/usr/local/etc/xray`、`/etc/hysteria`、`/etc/systemd/system/huilang-*`。

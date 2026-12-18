@@ -34,6 +34,10 @@ chown limitpanel:limitpanel "$BASE" "$BASE/xray"
 chmod 755 "$BASE" "$BASE/xray"
 chown limitpanel:limitpanel "$DATA"
 chmod 2770 "$DATA"
+# Preserve the lock inode on updates. Both panel users need to acquire it.
+if [ ! -e "$DATA/.tenants.lock" ]; then
+    install -m 0660 -o limitpanel -g limitpanel /dev/null "$DATA/.tenants.lock"
+fi
 chown limitpanel:hysteria "$BASE/hysteria" "$BASE/hysteria/conf.d"
 chmod 2750 "$BASE/hysteria" "$BASE/hysteria/conf.d"
 # Persist the public IP now so the panel never needs to query an external
@@ -47,7 +51,8 @@ fi
 echo "[*] app files"
 install -m 0644 "$SCRIPT_DIR/VERSION" "$BASE/VERSION"
 install -m 0644 "$SCRIPT_DIR/../mobile.css" "$BASE/mobile.css"
-install -m 0644 "$SCRIPT_DIR/../sidebar.js" "$BASE/sidebar.js"
+install -m 0644 "$SCRIPT_DIR/../node_firewall.py" "$BASE/node_firewall.py"
+install -m 0644 "$SCRIPT_DIR/../access_log.py" "$BASE/access_log.py"
 cp "$SCRIPT_DIR/app.py" "$BASE/app.py"
 cp "$SCRIPT_DIR/traffic_store.py" "$BASE/traffic_store.py"
 cp "$SCRIPT_DIR/base.css" "$BASE/base.css"
@@ -56,6 +61,7 @@ chmod 640 "$BASE/app.py" "$BASE/traffic_store.py" "$BASE/base.css"
 
 echo "[*] privileged helper"
 install -d -m 755 /usr/local/libexec/huilang
+install -m 0600 "$SCRIPT_DIR/../node_firewall.py" /usr/local/libexec/huilang/node_firewall.py
 install -m 755 "$SCRIPT_DIR/huilang-limit-helper.py" /usr/local/libexec/huilang/huilang-limit-helper.py
 
 echo "[*] secret key"
@@ -142,9 +148,8 @@ else
     systemctl enable huilang-limit
     systemctl restart huilang-limit
 fi
-if [ "$FRESH" -eq 1 ]; then
-    ufw allow "${PORT}/tcp"
-fi
+# Do not expose the shared listener or override existing source restrictions.
+# The administrator explicitly selects the permitted source in the main panel.
 
 echo "[*] tighten main panel perms (defense in depth)"
 chmod 700 /opt/huilang/main 2>/dev/null || true
@@ -158,8 +163,8 @@ echo "=================================================="
 echo "  HuiLang 多租户面板部署完成"
 echo "=================================================="
 echo "  huilang-limit-helper: $(systemctl is-active huilang-limit-helper)"
-echo "  huilang-limit-xray : $(systemctl is-active huilang-limit-xray)"
+echo "  租户节点服务按需启动，空租户不会启动节点进程。"
 echo "  huilang-limit: $(systemctl is-active huilang-limit)  (port ${PORT}, user limitpanel)"
-echo "  面板地址   : https://${IP}:${PORT}/<租户路径>/login"
-echo "  租户由主面板“limit用户”卡片开通（会生成路径+账号+密码）"
+echo "  租户登录使用主面板中复制的独立入口地址，不要直接访问共享端口 ${PORT}。"
+echo "  首次启用请到「Limit 租户 → 设置放行策略」确认允许的来源。升级不扩大已有放行范围。"
 echo "=================================================="

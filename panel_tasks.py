@@ -17,9 +17,11 @@ MAX_TASKS = 100
 MAX_LOGS = 100
 NAMES = {
     "install_fail2ban": "安装 Fail2ban",
+    "uninstall_fail2ban": "卸载 Fail2ban",
     "firewall_save": "保存防火墙快照",
     "cert_renew": "检查面板证书续期",
 }
+PACKAGE_TASKS = ("install_fail2ban", "uninstall_fail2ban")
 SERVICES = {
     "firewall_save": ("huilang-firewall-save.service", 90),
     "cert_renew": ("huilang-cert-renew.service", 660),
@@ -93,12 +95,14 @@ def _next_run(task, now):
     return int(target.timestamp())
 
 
-def _check_duplicate(db, task):
+def _check_submission(db, task, data):
     # 调用方持有 BEGIN IMMEDIATE；两个并发的 add/run/toggle 不会同时通过检查。
-    if task["kind"] == "install_fail2ban":
-        if db.execute("SELECT 1 FROM tasks WHERE enabled=1 AND kind='install_fail2ban' "
-                      "AND id<>:id", task).fetchone():
-            raise ValueError("已有待执行或正在运行的 Fail2ban 安装任务")
+    if task["kind"] in PACKAGE_TASKS:
+        if task["kind"] == "uninstall_fail2ban" and data.get("confirm_uninstall") is not True:
+            raise ValueError("卸载会停止 Fail2ban 防护，请先确认卸载")
+        if db.execute("SELECT 1 FROM tasks WHERE enabled=1 AND kind IN (?,?) AND id<>?",
+                      (*PACKAGE_TASKS, task["id"])).fetchone():
+            raise ValueError("已有待执行或正在运行的 Fail2ban 安装或卸载任务")
     elif db.execute("""SELECT 1 FROM tasks WHERE enabled=1 AND id<>:id
                      AND kind=:kind AND schedule=:schedule AND at=:at AND weekday=:weekday""",
                     task).fetchone():
@@ -111,8 +115,8 @@ def _add(db, data, now):
         raise ValueError("不支持的任务类型")
     if schedule not in ("now", "once", "daily", "weekly"):
         raise ValueError("不支持的执行周期")
-    if kind == "install_fail2ban" and schedule in RECURRING:
-        raise ValueError("安装 Fail2ban 仅支持立即或单次执行")
+    if kind in PACKAGE_TASKS and schedule in RECURRING:
+        raise ValueError(NAMES[kind] + " 仅支持立即或单次执行")
     name = data.get("name", "")
     if not isinstance(name, str) or not name.isprintable() or len(name) > 60:
         raise ValueError("任务名称最多 60 个字符，不能包含控制字符")
@@ -128,7 +132,7 @@ def _add(db, data, now):
     task = dict(id=uuid.uuid4().hex, name=name.strip() or NAMES[kind], kind=kind,
                 schedule=schedule, at=at, weekday=weekday)
     task["next_run"] = _next_run(task, now)
-    _check_duplicate(db, task)
+    _check_submission(db, task, data)
     if db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] >= MAX_TASKS:
         raise ValueError("任务数量已达上限，请删除不再需要的任务")
     db.execute("""INSERT INTO tasks (id,name,kind,schedule,at,weekday,enabled,next_run,status,message)
@@ -169,36 +173,38 @@ def change(action, data):
             if task["last_run"] is not None and task["schedule"] not in RECURRING:
                 raise ValueError("单次任务已执行，请使用立即执行重试")
             due = _next_run(task, now)
-        _check_duplicate(db, task)
+        _check_submission(db, task, data)
         db.execute("""UPDATE tasks SET enabled=1,next_run=?,status='waiting',message=''
                       WHERE id=?""", (due, task_id))
         return "任务已加入执行队列" if action == "run" else "任务已启用"
 
 
-class _InstallTimeout(BaseException):
-    """避免安装函数的普通 except Exception 吞掉整项任务的超时。"""
+class _PackageTimeout(BaseException):
+    """避免软件包管理函数的普通 except Exception 吞掉整项任务的超时。"""
 
 
-def _install():
-    # 仅在独立 oneshot 主线程调用。安装模块另设各条 apt/systemctl 命令的超时。
+def _package_task(kind):
+    # 仅在独立 oneshot 主线程调用，软件包模块另设各条命令的超时。
     def expired(signum, frame):
-        raise _InstallTimeout
+        raise _PackageTimeout
 
     previous = signal.signal(signal.SIGALRM, expired)
     signal.alarm(900)
     try:
         import fail2ban_admin
+        if kind == 'uninstall_fail2ban':
+            return fail2ban_admin.uninstall()
         return fail2ban_admin.install()
-    except _InstallTimeout:
-        raise TimeoutError("安装 Fail2ban 超时") from None
+    except _PackageTimeout:
+        raise TimeoutError(NAMES[kind] + " 超时") from None
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, previous)
 
 
 def _execute(kind):
-    if kind == "install_fail2ban":
-        return _install()
+    if kind in PACKAGE_TASKS:
+        return _package_task(kind)
     unit, timeout = SERVICES[kind]
     result = subprocess.run(["systemctl", "start", unit], timeout=timeout,
                             capture_output=True, encoding="utf-8", errors="replace")

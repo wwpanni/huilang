@@ -29,6 +29,7 @@ class PanelTasksTest(unittest.TestCase):
         self.signal = self.mocked(patch.object(tasks, "signal"))
         self.admin = Mock()
         self.admin.install.return_value = "已安装"
+        self.admin.uninstall.return_value = "已卸载"
         self.mocked(patch.dict(sys.modules, fail2ban_admin=self.admin))
         self.start = self.mocked(patch.object(tasks.subprocess, "run"))
         self.start.return_value = subprocess.CompletedProcess([], 0, "", "")
@@ -96,6 +97,60 @@ class PanelTasksTest(unittest.TestCase):
         self.assertEqual([log["status"] for log in tasks.snapshot()["logs"]], ["success", "failed"])
         self.assertEqual(self.admin.install.call_count, 2)
         self.start.assert_not_called()
+
+    def test_uninstall_requires_explicit_confirmation_on_add_resume_and_retry(self):
+        kind = 'uninstall_fail2ban'
+        for confirm in (None, 'true', 1, False, ['true']):
+            with self.subTest(confirm=confirm), self.assertRaisesRegex(ValueError, '确认卸载'):
+                self.add(kind, confirm_uninstall=confirm)
+        for schedule in ('daily', 'weekly'):
+            with self.assertRaisesRegex(ValueError, '单次'):
+                self.add(kind, schedule, at='10:00', weekday=2, confirm_uninstall=True)
+        row = self.add(kind, 'once', at='2026-01-07T01:20', confirm_uninstall=True)
+        confirmed = dict(row, confirm_uninstall=True)
+        self.assertEqual(self.latest()['name'], '卸载 Fail2ban')
+        tasks.change('toggle', row)  # 暂停不要求确认
+        for action in ('toggle', 'run'):
+            with self.assertRaisesRegex(ValueError, '确认卸载'):
+                tasks.change(action, dict(row, kind='install_fail2ban'))
+        tasks.change('toggle', confirmed)
+        with self.assertRaisesRegex(ValueError, '确认卸载'):
+            tasks.change('run', row)
+        tasks.run_due()
+        self.admin.uninstall.assert_not_called()
+        self.at('2026-01-07 01:20:01')
+        tasks.run_due()
+        tasks.run_due()
+        self.assertEqual(self.latest()['message'], '已卸载')
+        self.assertFalse(self.latest()['enabled'])
+        self.admin.uninstall.assert_called_once_with()
+        with self.assertRaisesRegex(ValueError, '确认卸载'):
+            tasks.change('run', row)
+        tasks.change('run', confirmed)
+        tasks.run_due()
+        self.assertEqual(self.admin.uninstall.call_count, 2)
+        tasks.change('delete', row)
+        self.admin.install.assert_not_called()
+        self.start.assert_not_called()
+
+    def test_package_changes_mutually_exclusive(self):
+        install = self.add('install_fail2ban')
+        with self.assertRaisesRegex(ValueError, '已有'):
+            self.add('uninstall_fail2ban', confirm_uninstall=True)
+        tasks.change('toggle', install)
+        remove = self.add('uninstall_fail2ban', confirm_uninstall=True)
+        for action in ('toggle', 'run'):
+            with self.assertRaisesRegex(ValueError, '已有'):
+                tasks.change(action, install)
+        with self.assertRaisesRegex(ValueError, '已有'):
+            self.add('install_fail2ban')
+        self.admin.uninstall.side_effect = RuntimeError('不是 APT 安装')
+        tasks.run_due()
+        self.assertEqual(self.latest()['status'], 'failed')
+        self.assertFalse(self.latest()['enabled'])
+        tasks.change('toggle', install)
+        with self.assertRaisesRegex(ValueError, '已有'):
+            tasks.change('run', dict(remove, confirm_uninstall=True))
 
     def test_daily_pause_resume_and_manual_run(self):
         daily = self.add(schedule="daily", at="12:30")

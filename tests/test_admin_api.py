@@ -44,6 +44,14 @@ class AdminAPITests(unittest.TestCase):
         self.client = self.main['app'].test_client()
         self.tasks = self.main['panel_tasks']
         self.guard = self.main['fail2ban_admin']
+        self.policy = self.main['limit_firewall']
+        lock_path = patch.object(self.main['node_firewall'], '_LOCK', str(Path(tmp.name) / 'ufw.lock'))
+        lock_path.start()
+        self.addCleanup(lock_path.stop)
+        self.info = dict(base=59310, enabled=False, active=False, source='', warning='')
+        status = patch.object(self.policy, 'status', side_effect=lambda: self.info.copy())
+        status.start()
+        self.addCleanup(status.stop)
         db = patch.object(self.tasks, 'DB_PATH', Path(tmp.name) / 'tasks.sqlite3')
         db.start()
         self.addCleanup(db.stop)
@@ -61,6 +69,9 @@ class AdminAPITests(unittest.TestCase):
 
     def test_requires_admin_and_same_origin(self):
         paths = ['tasks/list','tasks/change','fail2ban/status','fail2ban/manage','firewall/list',
+                 'firewall/limit','firewall/limit/change','admin/limit_toggle','logs/access',
+                 'admin/add','admin/protocols/demo','inbound/add','hy2node/add','fwd/add',
+                 'fail2ban/config','fail2ban/config/save',
                  'firewall/listeners','firewall/block','firewall/allow','firewall/comment','firewall/delete']
         for path in paths:
             self.assertEqual(self.post(path).status_code, 302)
@@ -93,6 +104,75 @@ class AdminAPITests(unittest.TestCase):
             self.assertTrue(self.post('fail2ban/manage', json=data).json['ok'])
             manage.assert_called_once_with('ban', 'sshd', '192.0.2.7', '198.51.100.1')
         self.assertEqual(self.post('fail2ban/manage', json={'ip':[]}).status_code,400)
+
+    def test_confirmed_uninstall_is_queued_not_executed_by_flask(self):
+        self.login()
+        task = dict(action='add', kind='uninstall_fail2ban', schedule='now')
+        with patch.object(self.guard, 'uninstall', return_value='removed') as remove:
+            for confirm in [1, 'true', False, None]:
+                self.assertEqual(self.post('tasks/change',json=dict(task,confirm_uninstall=confirm)).status_code,400)
+            self.run.assert_not_called()
+            self.assertTrue(self.post('tasks/change',json=dict(task,confirm_uninstall=True)).json['ok'])
+            remove.assert_not_called()
+            self.tasks.run_due()
+            remove.assert_called_once_with()
+            self.assertEqual(self.tasks.snapshot()['logs'][0]['message'], 'removed')
+
+    def test_config_is_structured_and_logs_are_not_cached(self):
+        self.login()
+        data = dict(defaults=dict(maxretry=5,findtime=300,bantime=-1), revision='test',
+                    sshd=dict(port='22',enabled=True,ignoreip='127.0.0.1/8',maxretry=2,findtime=300,bantime=600))
+        with patch.object(self.guard,'read_config',return_value=data), patch.object(self.guard,'save_config',return_value='OK') as save:
+            self.assertEqual(self.post('fail2ban/config').json,dict(ok=True, **data))
+            self.assertEqual(self.post('fail2ban/config/save',json=dict(data,action='other')).status_code,400)
+            save.assert_not_called()
+            self.assertEqual(self.post('fail2ban/config/save',json=data).json,{'ok':True,'msg':'OK'})
+            save.assert_called_once_with(data)
+        self.assertEqual(self.post('logs/access',json={'source':'untrusted'}).status_code,400)
+        self.run.assert_not_called()
+        with patch.object(self.main['access_log'],'query',return_value=dict(rows=[],warnings=[],geo='local')) as query:
+            result = self.post('logs/access',json={'source':'ssh','limit':50})
+            self.assertEqual(result.headers['Cache-Control'],'no-store')
+            query.assert_called_once_with({'source':'ssh','limit':50})
+
+    @patch('shutil.which',return_value='/usr/sbin/ufw')
+    def test_post_nat_port_check_delete_and_nat_mapping(self, which):
+        self.login()
+        self.run.return_value.stdout = RULES + '[ 7] 44768/tcp  ALLOW IN    Anywhere\n'
+        data = self.post('firewall/list').json
+        self.assertEqual(data['limit']['allowed'], [])
+        self.assertNotIn('limit_shared', data['rules'][-1])
+        self.run.return_value.stdout += '[ 8] 59310/tcp  ALLOW IN    198.51.100.1\n[ 9] 59310/udp  ALLOW IN    Anywhere\n'
+        data = self.post('firewall/list').json
+        self.assertEqual(data['limit']['allowed'], ['198.51.100.1'])
+        rule = data['rules'][-2]
+        self.assertEqual(rule['limit_shared'],59310)
+        self.assertNotIn('limit_shared',data['rules'][-1])
+        with patch.dict(self.main, _ufw_run=lambda args:self.assertEqual(args,['--force','delete','8'])):
+            payload = dict(num=8,identity=rule['identity'])
+            self.assertFalse(self.post('firewall/delete',data=payload).json['ok'])
+            self.assertFalse(self.post('firewall/delete',data=dict(payload,confirm_limit='44768')).json['ok'])
+            self.assertTrue(self.post('firewall/delete',data=dict(payload,confirm_limit='59310')).json['ok'])
+        self.run.return_value.stdout = ('-A PREROUTING -j HUILANGREDIR\n'
+            '-A HUILANGREDIR -p tcp -m tcp --dport 44768 -j REDIRECT --to-ports 59310\n'
+            '-A HUILANGREDIR -p tcp -m tcp --dport 40004 -j REDIRECT --to-ports 55555\n')
+        with patch.dict(self.main, _ufw_state=lambda: ('active',[])):
+            self.assertEqual(self.post('firewall/limit').json['limit']['entries'], [44768])
+            self.run.return_value.stdout = self.run.return_value.stdout.split('\n',1)[1]
+            self.assertEqual(self.post('firewall/limit').json['limit']['entries'], [])
+
+    def test_switch_verifies_policy_and_explicit_edit_saves_snapshot(self):
+        self.login()
+        with patch.dict(self.main, _ufw_state=lambda: ('active', []), _switch_limit=lambda on: self.assertTrue(on)), \
+                patch.object(self.policy,'change',return_value='done') as change:
+            self.assertEqual(self.post('admin/limit_toggle',data={'on':'1'}).json['limit']['allowed'], [])
+            request = dict(action='enable',base=59310,source='198.51.100.1',previous='',confirm=True)
+            for update in [dict(base=55000),dict(previous='any'),dict(confirm=False),dict(source=[]),dict(confirm='true')]:
+                self.assertEqual(self.post('firewall/limit/change',json={**request,**update}).status_code,400)
+            change.assert_not_called()
+            self.assertTrue(self.post('firewall/limit/change',json=request).json['ok'])
+            change.assert_called_once_with('enable',source='198.51.100.1',confirm_all=False)
+            self.assertIn('huilang-firewall-save.service',self.run.call_args.args[0])
 
     @patch('shutil.which',return_value='/usr/sbin/ufw')
     def test_ufw_rules_and_delete_guards(self, which):

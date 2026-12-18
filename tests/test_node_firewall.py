@@ -1,0 +1,193 @@
+"""Exercise the node lifecycle using only temporary files and simulated services."""
+import json
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+import time
+import unittest
+from unittest.mock import Mock, call, patch
+
+import node_firewall as fw
+if __package__:
+    from .test_tenant_access import ORIGIN, ROOT, load_panel
+else:
+    from test_tenant_access import ORIGIN, ROOT, load_panel
+
+
+class FirewallTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        self.tracker = self.base / 'ports.json'
+        self.mock(fw, '_LOCK', str(self.base / 'node.lock'))
+        self.mock(fw.shutil, 'which', Mock(return_value='ufw'))
+        self.run = Mock(return_value=subprocess.CompletedProcess([], 0, '', ''))
+        self.mock(subprocess, 'run', self.run)
+        self.ufw = Mock()
+        self.mock(fw, '_ufw', self.ufw)
+
+    def mock(self, obj, key, value):
+        p = patch.object(obj, key, value)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_tenant_label_verified_on_realistic_numbered_output(self):
+        desired = {}
+        fw.add_node(desired, 'vless', dict(port=21000, remark='节点甲', ui_creator='小张'), tenant=True)
+        label = 'HL VLESS-REALITY 节点甲 · 租户:小张'
+        self.assertEqual(desired, {(21000, 'tcp'): label})
+        start = 'Status: active\n[ 1] 22/tcp   LIMIT IN   Anywhere\n'
+        result = start + ('[ 2] 21000/tcp      ALLOW IN    Anywhere       # %s\n'
+                          '[ 3] 21000/tcp (v6) ALLOW IN    Anywhere (v6)  # %s\n') % (label, label)
+        self.ufw.side_effect = [start, 'Rule added', result, result, '', '']
+        fw.change('allow', 21000, 'tcp', label, tenant=True)
+        fw.change('delete', 21000, 'tcp', label, tenant=True)
+        self.assertEqual(self.ufw.call_args_list, [call('status', 'numbered'),
+                         call('allow', '21000/tcp', 'comment', label), call('status', 'numbered'),
+                         call('status', 'numbered'), call('--force', 'delete', '3'), call('--force', 'delete', '2')])
+
+    def test_edited_rule_not_removed_or_overwritten(self):
+        label = 'HL Hysteria2 东京 · 管理员:jack'
+        self.ufw.return_value = ('Status: active\n[ 1] 443/udp ALLOW IN Anywhere # 部署保留\n'
+                                 '[ 2] 443/udp (v6) ALLOW IN Anywhere (v6) # %s\n' % label)
+        with self.assertRaises(fw.RuleConflict):
+            fw.change('allow', 443, 'udp', label)
+        fw.change('delete', 443, 'udp', label)
+        self.assertEqual(self.ufw.call_args_list, [call('status', 'numbered')] * 2 + [call('--force', 'delete', '2')])
+
+    def test_preexisting_scoped_rules_never_become_public(self):
+        for spec in ['12222', '12222/tcp', '12000:12300/tcp', '127.0.0.1 22,12222/tcp on eth0']:
+            self.ufw.return_value = 'Status: active\n[ 1] %s ALLOW IN 192.0.2.1 # private\n' % spec
+            with self.assertRaises(fw.RuleConflict):
+                fw.change('allow', 12222, 'tcp', 'HL VLESS-REALITY 一 · 管理员:alex')
+        self.assertNotIn('allow', [x.args[0] for x in self.ufw.call_args_list])
+        self.assertFalse(fw.covers_port('12222/udp', 12222, 'tcp'))
+        self.assertFalse(fw.covers_port('22/tcp on eth0', 2, 'tcp'))
+
+    def test_tenant_scope_and_untrusted_text(self):
+        desired = {}
+        fw.add_node(desired, 'hy2', dict(port=30001, name='东\n京#<a>"' + '甲'*100,
+                                         ui_creator='模 拟\r用户:'+'乙'*100), tenant=True)
+        label = desired[30001, 'udp']
+        self.assertLessEqual(len(label), 60)
+        self.assertNotRegex(label, '[<>"#\n\r]')
+        for action, port, proto, text in [('delete', 22, 'tcp', label), ('allow', 30001, 'tcp', label),
+                ('allow', 21000, 'tcp', label), ('allow', 30001, 'udp', label.replace('租户:', '管理员:')),
+                ('allow', 30001, 'udp', label + '\n'), ('insert', 30001, 'udp', label)]:
+            with self.assertRaises(ValueError):
+                fw.change(action, port, proto, text, tenant=True)
+        self.ufw.assert_not_called()
+
+    def test_legacy_rules_are_preserved_and_partial_changes_are_tracked(self):
+        self.tracker.write_text('[[443,"tcp"],[443,"udp"]]')
+        desired = {}
+        fw.add_node(desired, 'vless', dict(port=443))
+        fw.add_node(desired, 'fwd', dict(listen_port=22010, name='测试', ui_creator='小李'), tenant=True)
+        apply = Mock(side_effect=[None, RuntimeError('error')])
+        with self.assertRaises(RuntimeError):
+            fw.reconcile(self.tracker, desired, apply)
+        label = 'HL 端口转发 测试 · 租户:小李'
+        self.assertEqual(apply.call_args_list, [call('allow', 22010, p, label) for p in ('tcp','udp')])
+        rollback = Mock()
+        fw.reconcile(self.tracker, {}, rollback)
+        rollback.assert_called_once_with('delete', 22010, 'tcp', label)
+        self.assertEqual(json.loads(self.tracker.read_text()), [])
+
+    def test_unrelated_conflict_does_not_block_new_rules_or_repeat_them(self):
+        apply = Mock(side_effect=[fw.RuleConflict('private'), None])
+        with self.assertRaises(fw.RuleConflict):
+            fw.reconcile(self.tracker, {(443,'tcp'): 'old', (12345,'tcp'): 'new'}, apply)
+        fw.reconcile(self.tracker, {(12345,'tcp'): 'new'}, apply)
+        self.assertEqual(json.loads(self.tracker.read_text()), [[12345,'tcp','new']])
+        self.assertEqual(apply.call_count, 2)
+
+
+class AdminInstallTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        (root / 'main').mkdir()
+        (root / 'limit/data').mkdir(parents=True)
+        (root / 'limit/panel_port').write_text('59310')
+        self.tenants = root / 'limit/data/tenants.json'
+        self.tenants.write_text('{"tenants":[]}')
+        for p in (patch.object(socket, 'socket'), patch.object(subprocess, 'run', side_effect=AssertionError),
+                  patch.object(fw, '_LOCK', str(root/'fw.lock')), patch.object(fw, 'change')):
+            p.start()
+            self.addCleanup(p.stop)
+        m = self.main = load_panel(ROOT / 'app.py', root)
+        for key in ['DISABLED_PATH','DISABLED_INBOUNDS_PATH','HY2_NODES_PATH','FWD_RULES_PATH','USERS_PATH','CONFIG_PATH']:
+            path = root / key
+            path.write_text({'USERS_PATH':'{"users":[]}', 'CONFIG_PATH':'{"inbounds":[]}'}.get(key, '[]'))
+            m[key] = str(path)
+        m.update(_auth=lambda: ('小林', 'hash'), _panel_port=lambda: 15432, _limit_on=lambda: False,
+                 _xray_running=lambda: True, _xray_version=lambda: '', _xray_json_opts=lambda: (0o600,None),
+                 traffic_store=Mock(read_totals=lambda: {}), _xray_restart_sync=lambda: (True, None),
+                 gen_reality_keys=lambda: ('private', 'public'), apply_hy2_node=Mock(return_value=(True, None)))
+        self.client = m['app'].test_client()
+        with self.client.session_transaction(base_url=ORIGIN) as session:
+            session.update(logged_in=True, last_activity=time.time())
+
+    def post(self, path, **form):
+        reply = self.client.post(self.main['PANEL_PREFIX'] + '/' + path, base_url=ORIGIN,
+                                 headers={'X-HuiLang-Admin': '1'}, data=form)
+        self.assertEqual(reply.status_code, 200)
+        return reply.json
+
+    def test_first_install_and_pause_delete_only_own_rules(self):
+        v = self.post('inbound/add', remark='主节点', port=443, ui_creator='伪造')
+        self.assertTrue(v['ok'], v['msg'])
+        h = self.post('hy2node/add', name='二号', port=443)
+        self.assertTrue(h['ok'], h['msg'])
+        self.assertIn('待绑定用户', h['html'])
+        f = self.post('fwd/add', name='三号', port=12345, target_ip='example.org', target_port=443)
+        self.assertTrue(f['ok'], f['msg'])
+        self.assertFalse(f['warning'])
+        self.assertEqual(fw.change.call_args_list, [
+            call('allow', 443, 'tcp', 'HL VLESS-REALITY 主节点 · 管理员:小林'),
+            call('allow', 443, 'udp', 'HL Hysteria2 二号 · 管理员:小林'),
+            call('allow', 12345, 'tcp', 'HL 端口转发 三号 · 管理员:小林'),
+            call('allow', 12345, 'udp', 'HL 端口转发 三号 · 管理员:小林')])
+        self.assertTrue(self.post('inbound/toggle/443')['ok'])
+        self.assertFalse(self.post('inbound/add', port=443)['ok'])
+        self.assertTrue(self.post('inbound/delete/443')['ok'])
+        self.assertEqual(fw.change.call_count, 5)
+        fw.change.assert_called_with('delete', 443, 'tcp', 'HL VLESS-REALITY 主节点 · 管理员:小林')
+
+    def test_hy2_first_binding_and_last_unbinding_refresh_status(self):
+        self.assertTrue(self.post('hy2node/add', name='demo', port=12300)['ok'])
+        self.main['apply_hy2_node'].assert_not_called()
+        self.assertFalse(self.post('user/add', name='test', nodes='hy2:fake')['ok'])
+        user = self.post('user/add', name='test', nodes='hy2:hy2-12300', _request_id='1'*32)
+        self.assertTrue(user['ok'], user['msg'])
+        self.assertEqual(user['hy2Waiting'], [])
+        self.main['apply_hy2_node'].assert_called_once()
+        paused = self.post('user/toggle/test', disabled='1', _request_id='2'*32)
+        self.assertEqual(paused['hy2Waiting'], ['hy2-12300'])
+        self.assertEqual(fw.change.call_count, 1)
+
+    def test_tenant_reservations_and_other_listeners_block_install(self):
+        self.tenants.write_text(json.dumps({'tenants':[dict(id='one', panel_port=41234, path='a',
+                                                           hy2=[dict(port=30001, enabled=False)])]}))
+        for port in (10085, 10185, 15432, 59310, 41234):
+            self.assertFalse(self.post('inbound/add', port=port)['ok'])
+        self.assertFalse(self.post('hy2node/add', name='demo', port=30001)['ok'])
+        socket.socket.return_value.__enter__.return_value.bind.side_effect = OSError('busy')
+        self.assertFalse(self.post('inbound/add', port=443)['ok'])
+        self.assertFalse(self.post('inbound/add', port=443, security='none')['ok'])
+        fw.change.assert_not_called()
+
+    def test_failure_is_reported_without_claiming_firewall_success(self):
+        fw.change.side_effect = fw.RuleConflict('有手动规则')
+        with self.assertLogs(self.main['app'].logger, 'ERROR'):
+            result = self.post('hy2node/add', name='demo', port=12300)
+        self.assertTrue(result['ok'])
+        self.assertIn('有手动规则', result['warning'])
+        self.assertEqual(len(self.main['load_hy2_nodes']()), 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

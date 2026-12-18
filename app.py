@@ -13,6 +13,7 @@ See README.md.
 
 import json, os, functools, datetime, subprocess, uuid, shutil, secrets, sys, threading, time, re, hashlib, hmac, socket
 import ipaddress
+import tempfile
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 sys.path.insert(0, os.path.dirname(__file__))
@@ -21,6 +22,9 @@ import sqlite3
 import traffic_store
 import fail2ban_admin
 import panel_tasks
+import access_log
+import limit_firewall
+import node_firewall
 
 
 def atomic_write_json(path, data, keep=5, chmod=None, chown=None):
@@ -145,6 +149,7 @@ def _security_headers(resp):
         resp.headers["Strict-Transport-Security"] = "max-age=31536000"
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["X-Frame-Options"] = "DENY"
+    access_log.record_request('panel', request, resp, request.environ.get('SERVER_PORT'))
     return resp
 
 PANEL_PREFIX_FILE = "/opt/huilang/main/url_prefix"
@@ -197,7 +202,7 @@ def _verify_pw(pw, stored):
 
 def _auth():
     try:
-        d = json.load(open(AUTH_FILE))
+        d = json.loads(Path(AUTH_FILE).read_text(encoding='utf-8'))
         u = d.get("username"); h = d.get("password_hash")
         if u and h:
             return u, h
@@ -262,21 +267,27 @@ def _limit_update(mutator, *, sync_ports=False):
     import fcntl
     try:
         os.makedirs(LIMIT_DATA_DIR, exist_ok=True)
-        lk = open(LIMIT_LOCK_PATH, "w")
+        # Both workers must be able to lock this inode, even if the root panel
+        # creates it first with UMask=0077. The data directory is setgid limitpanel.
+        lk = os.fdopen(os.open(LIMIT_LOCK_PATH, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o660), 'r+')
     except Exception as e:
         return False, str(e)
     try:
         fcntl.flock(lk, fcntl.LOCK_EX)
-        ts = _limit_load()
+        os.fchmod(lk.fileno(), 0o660)
+        ts = _limit_load(strict=True)
         res = mutator(ts)
-        tmp = LIMIT_TENANTS_PATH + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump({"tenants": ts}, f, indent=2, ensure_ascii=False)
+        # Do not reuse a predictable temporary file in the shared directory.
+        tmp = None
         try:
-            os.chmod(tmp, 0o660)
-        except Exception:
-            pass
-        os.replace(tmp, LIMIT_TENANTS_PATH)
+            with tempfile.NamedTemporaryFile(mode='w', dir=LIMIT_DATA_DIR, delete=False, encoding='utf-8') as f:
+                tmp = f.name
+                json.dump({'tenants': ts}, f, indent=2, ensure_ascii=False)
+                os.fchmod(f.fileno(), 0o660)
+            os.replace(tmp, LIMIT_TENANTS_PATH)
+        finally:
+            if tmp:
+                Path(tmp).unlink(missing_ok=True)
         if sync_ports:
             try:
                 _limit_sync_ports(ts)
@@ -293,25 +304,18 @@ def _limit_update(mutator, *, sync_ports=False):
         except Exception:
             pass
 
-def _limit_load():
+def _limit_load(*, strict=False):
     try:
         with open(LIMIT_TENANTS_PATH) as f:
             d = json.load(f)
-        ts = d.get("tenants", []) if isinstance(d, dict) else d
-        return ts if isinstance(ts, list) else []
-    except Exception:
+        ts = d.get('tenants') if isinstance(d, dict) else d
+        if not isinstance(ts, list):
+            raise ValueError('租户数据格式错误')
+        return ts
+    except (OSError, ValueError):
+        if strict:
+            raise RuntimeError('无法读取租户清单，未写入任何变更') from None
         return []
-
-def _limit_save(ts):
-    try:
-        os.makedirs(LIMIT_DATA_DIR, exist_ok=True)
-        tmp = LIMIT_TENANTS_PATH + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump({"tenants": ts}, f, indent=2, ensure_ascii=False)
-        os.replace(tmp, LIMIT_TENANTS_PATH)
-        return True
-    except Exception:
-        return False
 
 def _gen_pw(n=12):
     U = "ABCDEFGHJKLMNPQRSTUVWXYZ"; L = "abcdefghijkmnpqrstuvwxyz"
@@ -332,7 +336,7 @@ def _limit_panel_port():
     except Exception:
         pass
     try:
-        m = re.search(r"-b 0\.0\.0\.0:(\d+)", open("/etc/systemd/system/huilang-limit.service").read())
+        m = re.search(r"-b 0\.0\.0\.0:(\d+)", Path("/etc/systemd/system/huilang-limit.service").read_text())
         return m.group(1) if m else ""
     except Exception:
         return ""
@@ -381,6 +385,24 @@ def _limit_login_url(host, port, path):
     return 'https://%s:%d/%s/login' % (host, int(port), quote(path, safe=''))
 
 
+TENANT_PROTOCOLS = {'vless': 'VLESS-REALITY', 'hy2': 'Hysteria2', 'fwd': '端口转发'}
+
+
+def _tenant_protocols(t):
+    # Only accounts created before the permissions feature lack this field.
+    values = t.get('allowed_protocols', list(TENANT_PROTOCOLS))
+    if not isinstance(values, list) or any(not isinstance(k, str) or k not in TENANT_PROTOCOLS for k in values):
+        return []
+    return [k for k in TENANT_PROTOCOLS if k in values]
+
+
+def _protocols_from_form():
+    values = request.form.getlist('allowed_protocols')
+    if any(k not in TENANT_PROTOCOLS for k in values):
+        raise ValueError('未知的创建权限，请刷新后重新选择')
+    return [k for k in TENANT_PROTOCOLS if k in values]
+
+
 def _limit_view():
     out = []
     host = _limit_host()
@@ -390,6 +412,7 @@ def _limit_view():
         pp = t.get("panel_port", "")
         out.append({"id": t.get("id", ""), "name": t.get("name", ""), "path": t.get("path", ""),
                     "user": t.get("user", ""), "pass": t.get("pass", ""), "port": pp,
+                    "allowed_protocols": _tenant_protocols(t),
                     "addr": _limit_login_url(host, pp, t.get('path')),
                     "exhausted": bool(t.get("exhausted")),
                     "quota_gb": (round(q / 1073741824, 2) if q else 0),
@@ -597,7 +620,12 @@ a { color: #2f6fed; text-decoration: none; }
 .fw-cmt-ok:hover { background: #d3f0de; }
 .fw-cmt-cancel { color: #d9414a; border-color: #f7cfd2; background: #fdecec; }
 .fw-cmt-cancel:hover { background: #fbdadb; }
-.fw-cmt-na { color: #c2c8cf; font-size: 12px; }
+.fw-cmt-na { color: var(--muted); font-size: 12px; }
+.fw-node-label { display: block; white-space: normal; overflow-wrap: anywhere; font-size: 12px; line-height: 1.55; }
+.fw-node-label strong { display: block; color: var(--muted); font-weight: 500; }
+.fw-cmt-wrap.has-node:not(.editing) { position: relative; }
+.fw-cmt-wrap.has-node:not(.editing) input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: text; }
+.fw-cmt-wrap.editing .fw-node-label { display: none; }
 html.dark .fw-cmt-input { color: #c9d1db; }
 html.dark .fw-cmt-input:hover { background: #1f242b; border-color: #2a2f37; }
 html.dark .fw-cmt-input:focus { background: #111417; border-color: #2f6fed; }
@@ -703,7 +731,7 @@ input[type=text]:focus, input[type=password]:focus {
 .flash-msg .mono { color: inherit; }
 #async-toast {
   position: fixed; bottom: 28px; left: 50%; transform: translateX(-50%);
-  max-width: 640px; padding: 12px 18px; border-radius: 8px; font-size: 13px;
+  max-width: 640px; padding: 12px 18px; border-radius: 8px; font-size: 13px; white-space: pre-line;
   line-height: 1.6; color: #1a9d55; background: #e8f7ee;
   box-shadow: 0 6px 24px rgba(0,0,0,0.15); display: none; z-index: 90;
 }
@@ -895,10 +923,10 @@ USER_PANEL_HTML = r"""  <div class="panel" id="clients-panel">
         </td>
         <td>
           <div class="row-actions">
-            <button type="button" class="btn-sm" onclick="openAddNodeModal('{{ c.id }}')">节点</button>
-            <button type="button" class="btn-sm" onclick="exportUserYaml('{{ c.id }}')" title="导出该用户名下所有启用节点（mihomo/Clash YAML）">导出YAML</button>
-            <button type="button" class="btn-sm" onclick="exportUserLink('{{ c.id }}')" title="复制标准分享链接（vless:// / hysteria2://）">复制链接</button>
-            <button type="button" class="btn-sm" onclick="showUserQR('{{ c.id }}','{{ c.label|e }}')" title="显示节点二维码">二维码</button>
+            <button type="button" class="btn-sm" onclick="openAddNodeModal(this.closest('tr').dataset.cid)">节点</button>
+            <button type="button" class="btn-sm" onclick="exportUserYaml(this.closest('tr').dataset.cid)" title="导出该用户名下所有启用节点（mihomo/Clash YAML）">导出YAML</button>
+            <button type="button" class="btn-sm" onclick="exportUserLink(this.closest('tr').dataset.cid)" title="复制标准分享链接（vless:// / hysteria2://）">复制链接</button>
+            <button type="button" class="btn-sm" data-label="{{ c.label }}" onclick="showUserQR(this.closest('tr').dataset.cid,this.dataset.label)" title="显示节点二维码">二维码</button>
             <form class="async-form" method="post" action="{{ url_for('panel.user_toggle', name=c.id) }}" style="margin:0;">
               <input type="hidden" name="disabled" value="{{ '0' if c.status == 'paused' else '1' }}">
               {% if c.status == 'paused' %}
@@ -907,7 +935,7 @@ USER_PANEL_HTML = r"""  <div class="panel" id="clients-panel">
                 <button type="submit" class="btn-sm-warn">暂停</button>
               {% endif %}
             </form>
-            <button type="button" class="btn-sm-reset" {{ 'disabled' if not (c.has_hy2 or c.has_vless) else '' }} onclick="openHy2PassModal('{{ c.id }}')" title="{{ '修改该用户的 vless UUID 与 hy2 密码' if (c.has_hy2 or c.has_vless) else '该用户未绑定任何节点' }}">uuid/密码</button>
+            <button type="button" class="btn-sm-reset" {{ 'disabled' if not (c.has_hy2 or c.has_vless) else '' }} onclick="openHy2PassModal(this.closest('tr').dataset.cid)" title="{{ '修改该用户的 VLESS-REALITY UUID 与 Hysteria2 密码' if (c.has_hy2 or c.has_vless) else '该用户未绑定任何节点' }}">UUID/密码</button>
             <form class="async-form" method="post" action="{{ url_for('panel.user_reset_traffic', name=c.id) }}" style="margin:0;" data-confirm="清零 {{ c.label }} 的流量？">
               <button type="submit" class="btn-sm-reset">清零</button>
             </form>
@@ -938,7 +966,7 @@ PANEL_HTML = r"""
   <div class="brand" id="page-title">概览</div>
   <div class="top-actions">
     <button type="button" class="theme-btn" id="themeBtn" onclick="toggleTheme()" title="切换日夜主题">☾</button>
-    <span class="tag mono" title="版本">v1.1.6</span>
+    <span class="tag mono" title="版本">v1.1.7</span>
     <a class="logout-link" href="javascript:void(0)" onclick="openPwModal()">修改账号</a>
     <a class="logout-link" href="{{ url_for('panel.logout') }}">退出登录</a>
   </div>
@@ -968,7 +996,7 @@ PANEL_HTML = r"""
     <div class="panel-head">
       <span>系统状态</span>
       <div class="ph-actions">
-        <button type="button" class="btn-sm" onclick="restartXray()">重启 vless</button>
+        <button type="button" class="btn-sm" onclick="restartXray()">重启 Xray</button>
         <button type="button" class="btn-sm" onclick="restartHy2()">重启 hysteria2</button>
       </div>
     </div>
@@ -1009,9 +1037,9 @@ PANEL_HTML = r"""
 
 <div class="panel" id="vless-panel">
     <div class="panel-head">
-      <span>VLESS 节点</span>
+      <span>VLESS-REALITY 节点</span>
       <span class="count">{{ nodes|length }}</span>
-      <button type="button" class="btn-sm" onclick="openVlessModal()">+ 节 点</button>
+      <button type="button" class="btn-sm" onclick="openVlessModal()">+ 安装节点</button>
     </div>
     {% if nodes %}
     <table>
@@ -1052,7 +1080,7 @@ PANEL_HTML = r"""
       </tbody>
     </table>
     {% else %}
-      <div class="empty-state">暂无 vless 入站</div>
+      <div class="empty-state">尚未安装 VLESS-REALITY 节点。安装后请到「用户管理」绑定用户。</div>
     {% endif %}
   </div>
 
@@ -1060,7 +1088,7 @@ PANEL_HTML = r"""
     <div class="panel-head">
       <span>Hysteria2 节点</span>
       <span class="count">{{ hy2_nodes|length }}</span>
-      <button type="button" class="btn-sm" onclick="openHy2Modal()">+ 节 点</button>
+      <button type="button" class="btn-sm" onclick="openHy2Modal()">+ 安装节点</button>
     </div>
     {% if hy2_nodes %}
     <table>
@@ -1070,13 +1098,15 @@ PANEL_HTML = r"""
       <thead><tr><th>名称</th><th>端口</th><th>安全 · 网络</th><th>SNI</th><th>状态</th><th>操作</th></tr></thead>
       <tbody>
       {% for h in hy2_nodes %}
-      <tr class="{{ 'paused' if not h.enabled else '' }}">
+      <tr data-hy2-id="{{ h.id }}" class="{{ 'paused' if not h.enabled else '' }}">
         <td><span class="mono" style="font-weight:600;">{{ h.seq_name }}</span></td>
         <td class="mono" data-label="端口">{{ h.port }}</td>
         <td data-label="安全 · 网络">{{ h.security }} · {{ h.network }}</td>
         <td class="mono" data-label="SNI">{{ h.sni }}</td>
         <td class="row-state">
-          {% if h.enabled %}
+          {% if h.enabled and h.awaiting_user %}
+            <span class="tag status-pause">待绑定用户</span>
+          {% elif h.enabled %}
             <span class="tag status-run">运行中</span>
           {% else %}
             <span class="tag status-pause">已暂停</span>
@@ -1101,7 +1131,7 @@ PANEL_HTML = r"""
       </tbody>
     </table>
     {% else %}
-      <div class="empty-state">暂无 Hysteria2 节点</div>
+      <div class="empty-state">尚未安装 Hysteria2 节点。安装后请到「用户管理」绑定首位用户，服务将自动启动。</div>
     {% endif %}
   </div>
 
@@ -1162,10 +1192,7 @@ PANEL_HTML = r"""
     <style>
       #admin-panel{overflow:visible;}
       #admin-panel .admin-scroll{overflow-x:auto;}
-      #admin-panel .admin-add-form{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:14px 20px;border-top:1px solid #eceff2;margin:0;}
-      #admin-panel .admin-add-form input{padding:8px 10px;border:1px solid #dfe3e8;border-radius:6px;}
       @media (min-width:961px) {
-        #admin-panel .admin-add-form input{font-size:13px;min-width:190px;}
         #admin-panel td,#admin-panel th{vertical-align:middle;white-space:nowrap;}
       }
       .limit-switch{position:relative;display:inline-block;width:44px;height:24px;flex:0 0 auto;}
@@ -1183,17 +1210,21 @@ PANEL_HTML = r"""
         <span class="limit-slider"></span>
       </label>
     </div>
+    <div id="tenant-access" class="ops-bar limit-access" aria-live="polite"></div>
     <div id="admin-body"{% if not limit_on %} style="display:none;"{% endif %}>
-      <div style="padding:10px 20px;font-size:12px;color:#8a929e;border-bottom:1px solid #f2f4f6;">共 <b style="color:#2f6fed;">{{ tenants|length }}</b> 个 limit用户</div>
+      <div class="ops-bar tenant-create"><button type="button" class="btn-sm" onclick="openTenantModal()">+ 创建租户</button>
+        <span>共 {{ tenants|length }} 个租户 · 云安全组需允许授权来源访问对应入口。</span>
+      </div>
       {% if tenants %}
       <div class="admin-scroll">
       <table>
-        <thead><tr><th>名称</th><th>端口</th><th>账号</th><th>流量</th><th>状态</th><th>操作</th></tr></thead>
+        <thead><tr><th>名称</th><th>可创建</th><th>入口端口</th><th>账号</th><th>流量</th><th>状态</th><th>操作</th></tr></thead>
         <tbody>
         {% for t in tenants %}
         <tr class="{{ 'paused' if t.exhausted else '' }}">
-          <td>{{ t.name }}</td>
-          <td class="mono" data-label="端口">{% if t.addr %}<a href="{{ t.addr }}" target="_blank" rel="noopener noreferrer" title="打开租户登录页">{{ t.port }} ↗</a>{% else %}{{ t.port }}{% endif %}</td>
+          <td class="tenant-label">{{ t.name }}</td>
+          <td data-label="可创建"><div class="tenant-grants">{% for k in t.allowed_protocols %}<span>{{ protocol_labels[k] }}</span>{% else %}不允许新增{% endfor %}</div></td>
+          <td class="mono" data-label="入口端口">{% if t.addr %}<a href="{{ t.addr }}" target="_blank" rel="noopener noreferrer" title="打开租户登录页">{{ t.port }} ↗</a>{% else %}{{ t.port }}{% endif %}<small class="limit-route" data-entry="{{ t.port }}"></small></td>
           <td class="mono" data-label="账号">{{ t.user }}</td>
           <td data-label="流量">{{ t.used_h }} / {{ t.quota_h }} ({{ t.pct }}%)</td>
           <td class="row-state">{% if t.exhausted %}<span class="tag status-pause">已耗尽</span>{% else %}<span class="tag status-run">正常</span>{% endif %}</td>
@@ -1201,7 +1232,8 @@ PANEL_HTML = r"""
             <div class="row-actions">
               <button type="button" class="btn-sm-reset" data-addr="{{ t.addr }}" onclick="copyText(this.dataset.addr,'已复制地址')">复制地址</button>
               <button type="button" class="btn-sm-reset" data-password="{{ t.pass }}" onclick="copyText(this.dataset.password,'已复制密码')">复制密码</button>
-              <button type="button" class="btn-sm-reset" onclick="openQuotaModal('{{ t.id }}','{{ t.name }}','{{ t.quota_gb }}')">调整配额</button>
+              <button type="button" class="btn-sm-reset" data-name="{{ t.name }}" data-action="{{ url_for('panel.admin_protocols', tid=t.id) }}" data-grants="{{ t.allowed_protocols|join(',') }}" onclick="openTenantModal(this)">创建权限</button>
+              <button type="button" class="btn-sm-reset" data-name="{{ t.name }}" data-id="{{ t.id }}" data-gb="{{ t.quota_gb }}" onclick="openQuotaModal(this.dataset.id,this.dataset.name,this.dataset.gb)">调整配额</button>
               <form class="async-form" method="post" action="{{ url_for('panel.admin_reset', tid=t.id) }}" style="margin:0;">
                 <button type="submit" class="btn-sm-warn">重置</button>
               </form>
@@ -1216,13 +1248,8 @@ PANEL_HTML = r"""
       </table>
       </div>
       {% else %}
-        <div class="empty-state">暂无limit用户</div>
+        <div class="empty-state">暂无租户。创建时可分别授权节点协议和端口转发。</div>
       {% endif %}
-      <form class="async-form admin-add-form" method="post" action="{{ url_for('panel.admin_add') }}">
-        <input type="text" name="name" placeholder="limit用户名称" required autocomplete="off">
-        <input type="text" inputmode="decimal" name="quota_gb" placeholder="总流量配额(GB)" required autocomplete="off">
-        <button type="submit" class="btn-sm">+ 增加limit用户</button>
-      </form>
     </div>
   </div>
 """ + USER_PANEL_HTML + r"""
@@ -1241,6 +1268,7 @@ PANEL_HTML = r"""
       <button type="button" data-tab="rules">全部规则</button>
     </div>
     <div id="fw-summary" class="ops-note"></div>
+    <div id="fw-limit" class="ops-bar limit-access" hidden></div>
     <form id="fw-block" class="ops-bar" hidden>
       <input required type="text" name="ip" placeholder="IPv4 或 IPv6 地址" aria-label="封禁 IP" maxlength="45" autocomplete="off">
       <button class="btn-sm-danger">UFW 封禁 IP</button>
@@ -1271,12 +1299,12 @@ PANEL_HTML = r"""
 
 <div class="modal-backdrop" id="vlessModal">
   <div class="modal-box" style="width:520px;">
-    <h3 id="vlessModalTitle">添加 vless 入站</h3>
+    <h3 id="vlessModalTitle">安装 VLESS-REALITY 节点</h3>
     <form method="post" id="vlessForm" class="async-form">
       <div class="form-grid">
         <div class="full" id="vl-remark-row">
           <label>节点名称</label>
-          <input type="text" name="remark" id="vl-remark" autocomplete="off" placeholder="vless2">
+          <input type="text" name="remark" id="vl-remark" autocomplete="off" placeholder="VLESS-REALITY 1">
         </div>
         <div>
           <label>端口</label>
@@ -1291,7 +1319,7 @@ PANEL_HTML = r"""
           </select>
         </div>
         <div class="full">
-          <div class="hint" style="margin-top:0;">传输：TCP —— 同一节点同时承载 TCP 与 UDP 流量</div>
+          <div class="hint" style="margin-top:0;">使用 REALITY 加密。自动放行 TCP 监听端口，UFW 备注包含节点名称和创建者。</div>
         </div>
         <div class="full">
           <label>域名 / SNI</label>
@@ -1315,8 +1343,28 @@ PANEL_HTML = r"""
       </div>
       <div class="modal-actions" style="margin-top:18px;">
         <button type="button" class="btn-cancel" onclick="closeModals()">取消</button>
-        <button type="submit" class="btn-sm">保存节点</button>
+        <button type="submit" class="btn-sm">安装节点</button>
       </div>
+    </form>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="tenantModal">
+  <div class="modal-box" style="width:490px;" role="dialog" aria-modal="true" aria-labelledby="tenantTitle">
+    <h3 id="tenantTitle">创建租户</h3>
+    <form method="post" id="tenantForm" class="async-form admin-add-form" action="{{ url_for('panel.admin_add') }}">
+      <div id="tenantFields" class="form-grid">
+        <div><label for="tenantName">租户名称</label><input id="tenantName" name="name" maxlength="60" required autocomplete="off"></div>
+        <div><label for="tenantQuota">总流量配额（GB）</label><input id="tenantQuota" name="quota_gb" type="number" step="any" min="0.01" required inputmode="decimal"></div>
+      </div>
+      <fieldset class="tenant-options">
+        <legend>允许租户创建</legend>
+        {% for key, label in protocol_labels.items() %}
+        <label><input type="checkbox" name="allowed_protocols" value="{{ key }}">{{ label }}</label>
+        {% endfor %}
+      </fieldset>
+      <div class="hint">可多选。全部不选时，租户不能新建节点或转发。修改权限不会停用或删除已有节点。</div>
+      <div class="modal-actions"><button type="button" class="btn-cancel" onclick="closeModals()">取消</button><button id="tenantSubmit" type="submit" class="btn-sm">创建租户</button></div>
     </form>
   </div>
 </div>
@@ -1342,7 +1390,7 @@ PANEL_HTML = r"""
 
 <div class="modal-backdrop" id="hy2Modal">
   <div class="modal-box" style="width:520px;">
-    <h3 id="hy2ModalTitle">添加 Hysteria2 节点</h3>
+    <h3 id="hy2ModalTitle">安装 Hysteria2 节点</h3>
     <form method="post" id="hy2Form" class="async-form">
       <div class="form-grid">
         <div class="full">
@@ -1353,6 +1401,7 @@ PANEL_HTML = r"""
           <label>端口（UDP）</label>
           <input type="number" inputmode="numeric" name="port" id="hy2-port" min="1" max="65535" required>
         </div>
+        <div class="full hint">自动放行 UDP 监听端口并备注节点名称和创建者。绑定首位用户后启动服务。</div>
         <div id="hy2-stats-row">
           <label>流量统计端口</label>
           <input type="number" inputmode="numeric" name="stats_port" id="hy2-stats" min="1" max="65535" placeholder="留空自动" autocomplete="off">
@@ -1375,7 +1424,7 @@ PANEL_HTML = r"""
       </div>
       <div class="modal-actions" style="margin-top:18px;">
         <button type="button" class="btn-cancel" onclick="closeModals()">取消</button>
-        <button type="submit" class="btn-sm">保存节点</button>
+        <button type="submit" class="btn-sm">安装节点</button>
       </div>
     </form>
   </div>
@@ -1427,7 +1476,7 @@ PANEL_HTML = r"""
         <div class="node-check-list" id="au-node-list">
         </div>
       </div>
-      <div class="hint" id="au-hint">创建后自动生成 vless UUID / hy2 密码。</div>
+      <div class="hint" id="au-hint">创建后自动生成 VLESS-REALITY UUID / Hysteria2 密码。</div>
       <div class="modal-actions">
         <button type="button" class="btn-cancel" onclick="closeModals()">取消</button>
         <button type="submit" class="btn-sm">确认添加</button>
@@ -1481,12 +1530,12 @@ PANEL_HTML = r"""
           <div class="mono" id="hp-label" style="background:#fafbfc;padding:8px 10px;border:1px solid #eceff2;border-radius:6px;">—</div>
         </div>
         <div class="full">
-          <label>新 uuid / 密码（UUID 格式；同步到该用户绑定的全部 hy2 节点，若绑定 vless 则同步更新其 uuid）</label>
+          <label>新 UUID / 密码（同步更新已绑定的 Hysteria2 和 VLESS-REALITY 节点）</label>
           <div style="display:flex;gap:8px;">
             <input type="text" name="newpass" id="hp-pass" required autocomplete="off" spellcheck="false" style="flex:1;min-width:0;font-family:'SFMono-Regular',Consolas,monospace;">
             <button type="button" class="btn-sm-reset" onclick="genUuidPass()" style="flex-shrink:0;margin-top:0;" title="自动生成 UUID 格式密码">生成</button>
           </div>
-          <div class="hint">点「生成」随机生成 UUID；此值将同时作为该用户在 vless 上的新 uuid 与其各 hy2 节点密码。</div>
+          <div class="hint">点「生成」随机生成 UUID；此值将同时作为该用户的 VLESS-REALITY UUID 与各 Hysteria2 节点密码。</div>
         </div>
       </div>
       <div class="modal-actions">
@@ -1527,9 +1576,9 @@ PANEL_HTML = r"""
   try { saved = localStorage.getItem('panel_theme'); } catch (e) {}
   if (saved) { applyTheme(saved); }
 })();
-let NODES = {{ nodes_json|safe }};
-let HY2 = {{ hy2_json|safe }};
-let FWD = {{ fwd_json|safe }};
+let NODES = JSON.parse({{ nodes_json|tojson }});
+let HY2 = JSON.parse({{ hy2_json|tojson }});
+let FWD = JSON.parse({{ fwd_json|tojson }});
 const APIBASE = '{{ url_for("panel.index") }}';
 var svXrayWasRunning = Date.now();
 // Masquerade / REALITY target pool - keep in sync with SITES (app.py) and deploy.sh.
@@ -1537,12 +1586,12 @@ var svXrayWasRunning = Date.now();
 const REALITY_SITES = ["www.microsoft.com","www.bing.com","www.cloudflare.com","www.adobe.com","www.oracle.com","www.ibm.com","www.cisco.com","www.salesforce.com","www.sap.com","www.atlassian.com","www.jetbrains.com","www.autodesk.com","www.intel.com","www.nvidia.com","www.amd.com","www.samsung.com","www.sony.com","www.lg.com","www.lenovo.com","www.dell.com","www.hp.com","www.tesla.com","www.toyota.com","www.honda.com","www.bmw.com","www.mercedes-benz.com","www.volkswagen.com","www.walmart.com","www.target.com","www.costco.com","www.homedepot.com","www.bestbuy.com","www.ikea.com","www.nike.com","www.adidas.com","www.booking.com","www.airbnb.com","www.expedia.com","www.siemens.com","www.bosch.com","www.philips.com","www.zoom.us","www.mongodb.com","www.elastic.co","www.gitlab.com","www.docker.com","www.paypal.com","www.ebay.com","www.stripe.com","www.xbox.com"];
 const LINKED_SNI_ROW = 'vl-sni';
 function randomOpenPort(){
-  const used = new Set([10085]);
+  const used = new Set([10085, Number(location.port)]);
   NODES.forEach(n => used.add(Number(n.port)));
   HY2.forEach(h => used.add(Number(h.port)));
   FWD.forEach(f => used.add(Number(f.listen_port)));
   for (let i = 0; i < 200; i++) {
-    const p = 1000 + Math.floor(Math.random() * 60000);
+    const p = 11000 + Math.floor(Math.random() * 10000);
     if (!used.has(p)) return p;
   }
   return 20000 + Math.floor(Math.random() * 1000);
@@ -1614,7 +1663,9 @@ function openAddUserModal(){
     lab.appendChild(document.createTextNode(h.seq_name + (h.protected ? '（保留）' : '')));
     list.appendChild(lab);
   });
-  if (!any) { list.innerHTML = '<div class="badge-flow">没有可用节点</div>'; $('au-hint').textContent = ''; }
+  if (!any) list.innerHTML = '<div class="badge-flow">请先安装 <a href="#vless">VLESS-REALITY</a> 或 <a href="#hy2">Hysteria2</a> 节点</div>';
+  $('au-hint').hidden = !any;
+  $('addUserForm').querySelector('[type=submit]').disabled = !any;
   $('addUserModal').classList.add('open');
 }
 function vlGroup(){
@@ -1639,6 +1690,19 @@ async function genKeys(){
     }
   } catch (e) {}
 }
+function openTenantModal(button){
+  const form = $('tenantForm');
+  form.reset();
+  form.action = button ? button.dataset.action : APIBASE + 'admin/add';
+  $('tenantTitle').textContent = button ? '创建权限 · ' + button.dataset.name : '创建租户';
+  $('tenantSubmit').textContent = button ? '保存权限' : '创建租户';
+  $('tenantFields').hidden = !!button;
+  $('tenantFields').querySelectorAll('input').forEach(el => el.disabled = !!button);
+  const allowed = button ? button.dataset.grants.split(',') : [];
+  form.querySelectorAll('[name=allowed_protocols]').forEach(el => el.checked = allowed.includes(el.value));
+  $('tenantModal').classList.add('open');
+  form.querySelector('input:enabled').focus();
+}
 function openQuotaModal(tid, name, gb){
   const f = $('quotaForm');
   f.action = APIBASE + 'admin/setquota/' + tid;
@@ -1648,10 +1712,9 @@ function openQuotaModal(tid, name, gb){
 }
 function openVlessModal(){
   const f = $('vlessForm');
-  $('vlessModalTitle').textContent = '添加 vless 节点';
   f.action = APIBASE + 'inbound/add';
   $('vl-port').disabled = false;
-  $('vl-remark').value = 'vless' + (NODES.length + 1);
+  $('vl-remark').value = 'VLESS-REALITY ' + (NODES.length + 1);
   $('vl-port').value = '';
   $('vl-security').value = 'reality';
   $('vl-sni').value = '';
@@ -1669,10 +1732,9 @@ function openVlessModal(){
 }
 function openHy2Modal(){
   const f = $('hy2Form');
-  $('hy2ModalTitle').textContent = '添加 hy2 节点';
   f.action = APIBASE + 'hy2node/add';
   $('hy2-port').disabled = false;
-  $('hy2-name').value = 'hy' + (HY2.length + 1);
+  $('hy2-name').value = 'Hysteria2 ' + (HY2.length + 1);
   $('hy2-port').value = '';
   $('hy2-stats').value = '';
   $('hy2-masq').value = 'https://' + REALITY_SITES[Math.floor(Math.random()*REALITY_SITES.length)];
@@ -1779,7 +1841,7 @@ function openAddNodeModal(name){
       lbl.className = 'lbl';
       const tag = document.createElement('span');
       tag.className = 'tag-' + (kind === 'hy2' ? 'hy2' : 'vless');
-      tag.textContent = kind === 'hy2' ? 'hy2' : 'vless';
+      tag.textContent = kind === 'hy2' ? 'Hysteria2' : 'VLESS-REALITY';
       const txt = document.createElement('span');
       txt.textContent = label;
       lbl.appendChild(tag); lbl.appendChild(txt);
@@ -1834,13 +1896,13 @@ function openAddNodeModal(name){
 }
 var _toastTimer = null;
 var _toastEl = null;
-function showToast(msg, isHtml){
+function showToast(msg){
   if (!_toastEl) {
     _toastEl = document.createElement('div');
     _toastEl.id = 'async-toast';
     document.body.appendChild(_toastEl);
   }
-  if (isHtml) { _toastEl.innerHTML = msg; } else { _toastEl.textContent = msg; }
+  _toastEl.textContent = msg;
   _toastEl.classList.add('show');
   _toastEl.classList.remove('err');
   if (_toastTimer) clearTimeout(_toastTimer);
@@ -1864,6 +1926,15 @@ function updatePanel(d){
     else if (row) table.tBodies[0].append(row);
     else if (oldRow) oldRow.remove();
     $('clients-panel').querySelector('.count').textContent = d.count;
+    if (d.hy2Waiting) {
+      const waiting = new Set(d.hy2Waiting);
+      document.querySelectorAll('#hy2-panel tr[data-hy2-id]:not(.paused)').forEach(row => {
+        const tag = row.querySelector('.row-state .tag');
+        const empty = waiting.has(row.dataset.hy2Id);
+        tag.textContent = empty ? '待绑定用户' : '运行中';
+        tag.className = empty ? 'tag status-pause' : 'tag status-run';
+      });
+    }
     return;
   }
   if (!d || !d.html) return;
@@ -1897,19 +1968,22 @@ async function asyncPost(form){
       body.set('_request_id', form._requestId);
     }
     const response = await fetch(form.action, {
-      method: 'POST', credentials: 'same-origin', body
+      method: 'POST', credentials: 'same-origin', headers: adminHeaders, body
     });
     if (!response.ok) throw new Error('HTTP ' + response.status);
     const data = await response.json();
     closeOpenModal();
     updatePanel(data);
     delete form._intent;
-    if (data.warning && $('admin-body')) {
+    if (data.warning) {
       const note = document.createElement('div');
       note.className = 'flash-msg err'; note.setAttribute('role', 'alert');
-      note.textContent = data.warning; $('admin-body').prepend(note);
+      const current = document.querySelector('.wrap > .panel:not([hidden])');
+      note.textContent = data.warning;
+      if (current) current.prepend(note);
     }
-    if (data.ok) showToast(data.msg || '操作成功', !form.classList.contains('admin-add-form'));
+    if (data.warning && !form.classList.contains('admin-add-form')) showToastErr(data.warning);
+    else if (data.ok) showToast(data.msg || '操作成功');
     else showToastErr(data.msg || '操作失败');
   } catch (error) {
     showToastErr('未能确认操作结果，请刷新页面核对状态。');
@@ -1931,7 +2005,7 @@ document.addEventListener('change', function(e){
   var on = cb.checked;
   cb.disabled = true;
   var fd = new FormData(); fd.append('on', on ? '1' : '0');
-  fetch(APIBASE + 'admin/limit_toggle', { method:'POST', credentials:'same-origin', body: fd })
+  fetch(APIBASE + 'admin/limit_toggle', { method:'POST', headers:adminHeaders, credentials:'same-origin', body: fd })
     .then(function(r){ return r.json(); })
     .then(function(d){
       if (d && d.ok) { location.reload(); }
@@ -2032,12 +2106,15 @@ function renderRules(rules){
       rules.forEach(function(r){
         var mine = FW.ip && (r.from || '').replace(' (v6)', '') === FW.ip;
         var to = fwEsc(r.to), from = fwEsc(r.from);
+        if (r.limit_shared) to += '<small class="limit-route">Limit 租户共享端口</small>';
         var editable = r.action === 'ALLOW' && r.direction === 'IN' && /^\d+(\/(tcp|udp))?$/.test(r.to);
         var cmt = r.comment || '';
+        const parts = /^HL (.+) · ((?:管理员|租户):.+)$/.exec(cmt);
+        const nodeLabel = parts ? '<span class="fw-node-label">' + fwEsc(parts[1]) + '<strong>' + fwEsc(parts[2]) + '</strong></span>' : '';
         var cmtCell = !editable
-          ? '<span class="fw-cmt-na">' + (cmt ? fwEsc(cmt) : '&mdash;') + '</span>'
-          : '<span class="fw-cmt-wrap">' +
-              '<input type="text" class="fw-cmt-input" data-identity="' + r.identity + '" data-num="' + r.num + '" maxlength="60" ' +
+          ? nodeLabel || '<span class="fw-cmt-na">' + (cmt ? fwEsc(cmt) : '&mdash;') + '</span>'
+          : '<span class="fw-cmt-wrap' + (parts ? ' has-node' : '') + '">' + nodeLabel +
+              '<input type="text" class="fw-cmt-input" aria-label="编辑防火墙备注" data-identity="' + r.identity + '" data-num="' + r.num + '" maxlength="60" ' +
               'value="' + fwEsc(cmt) + '" data-orig="' + fwEsc(cmt) + '" placeholder="点击添加备注" autocomplete="off">' +
               '<span class="fw-cmt-acts">' +
                 '<button type="button" class="fw-cmt-ok" title="保存备注">&#10003;</button>' +
@@ -2087,14 +2164,17 @@ function allowMyIp(){
 function fwDelete(n){
   const rule = FW.rules.find(r => r.num === n);
   if (!rule) return loadFirewall();
-  if (!confirm(`确定删除 UFW 规则 #${n}？\n${rule.action} ${rule.direction} · ${rule.from} → ${rule.to}\n此操作只删除该条规则。`)) return;
+  const warning = rule.limit_shared && ['ALLOW','LIMIT'].includes(rule.action) ?
+    `这是 Limit 租户共享端口 ${rule.limit_shared} 的放行规则，删除后可能导致所有租户无法登录。请先确认有其他放行策略。` : '此操作只删除该条规则。';
+  if (!confirm(`确定删除 UFW 规则 #${n}？\n${rule.action} ${rule.direction} · ${rule.from} → ${rule.to}\n${warning}`)) return;
   const fd = new FormData();
   fd.append('num', n);
   fd.append('identity', rule.identity);
+  if (rule.limit_shared) fd.append('confirm_limit',rule.limit_shared);
   fwPost('firewall/delete', fd, '规则已删除');
 }
 if (typeof INIT_FLASH !== 'undefined' && INIT_FLASH) {
-  if (INIT_FLASH.t === 'err') { showToastErr(INIT_FLASH.m); } else { showToast(INIT_FLASH.m, true); }
+  if (INIT_FLASH.t === 'err') { showToastErr(INIT_FLASH.m); } else { showToast(INIT_FLASH.m, false); }
 }
 
 $('hy2PassForm').onsubmit = function(){ return true; };
@@ -2157,8 +2237,8 @@ async function pollStatus(){
   } catch (e) {}
 }
 async function restartXray(){
-  if (!confirm('确定重启 vless（xray 进程）？')) return;
-  await doRestart('restart_xray', 'vless');
+  if (!confirm('确定重启 Xray？将短暂影响 VLESS-REALITY 和端口转发。')) return;
+  await doRestart('restart_xray', 'Xray');
 }
 async function restartHy2(){
   if (!confirm('确定重启 hysteria2 进程？')) return;
@@ -2221,9 +2301,10 @@ def admin_api(f):
     return wrapper
 
 
-def _admin_data():
+def _admin_data(*, flags=()):
     data = request.get_json(silent=True)
-    if not isinstance(data, dict) or not all(type(v) in (str, int) for v in data.values()):
+    if not isinstance(data, dict) or not all(
+            type(v) is bool if k in flags else type(v) in (str, int) for k, v in data.items()):
         raise ValueError('无效的操作参数')
     return data
 
@@ -2241,7 +2322,7 @@ def tasks_list():
 @panel.route('/tasks/change', methods=['POST'])
 @admin_api
 def tasks_change():
-    data = _admin_data()
+    data = _admin_data(flags=('confirm_uninstall',))
     action = data.pop('action', '')
     msg = panel_tasks.change(action, data)
     if action == 'run' or (action == 'add' and data.get('schedule') == 'now'):
@@ -2268,6 +2349,31 @@ def fail2ban_manage():
     msg = fail2ban_admin.manage(data.get('action', ''), data.get('jail', ''),
                                 data.get('ip', ''), request.remote_addr or '')
     return jsonify(ok=True, msg=msg)
+
+
+@panel.route('/fail2ban/config', methods=['POST'])
+@admin_api
+def fail2ban_config():
+    return jsonify(ok=True, **fail2ban_admin.read_config())
+
+
+@panel.route('/fail2ban/config/save', methods=['POST'])
+@admin_api
+def fail2ban_config_save():
+    if not request.content_length or request.content_length > 32768:
+        raise ValueError('配置为空或过长')
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or set(data) != {'revision', 'defaults', 'sshd'}:
+        raise ValueError('配置内容无效，请重新读取')
+    return jsonify(ok=True, msg=fail2ban_admin.save_config(data))
+
+
+@panel.route('/logs/access', methods=['POST'])
+@admin_api
+def access_logs():
+    response = jsonify(ok=True, **access_log.query(_admin_data()))
+    response.headers['Cache-Control'] = 'no-store'
+    return response
 
 _prev_status = {"t": None, "busy": 0, "total": 0, "net": None}
 _xray_ver_cache = {"t": 0, "v": None}
@@ -2584,6 +2690,9 @@ def _node_keys_from_form():
     vless 的 node 归一化为 int 端口，hy2 保留字符串 id。"""
     out = []
     seen = set()
+    active = {('vless', int(ib['port'])) for ib in json.loads(Path(CONFIG_PATH).read_text()).get('inbounds', [])
+              if ib.get('protocol') == 'vless'}
+    active.update(('hy2', h['id']) for h in load_hy2_nodes())
     for v in request.form.getlist("nodes"):
         if ":" not in v:
             continue
@@ -2591,6 +2700,8 @@ def _node_keys_from_form():
         if p == "vless" and k.isdigit():
             k = int(k)
         key = (p, k)
+        if key not in active:
+            raise RuntimeError('所选节点不可用，请刷新后重新选择')
         if key not in seen:
             seen.add(key)
             out.append({"proto": p, "node": k})
@@ -2734,16 +2845,6 @@ def save_disabled_inbounds(items):
 def _yaml_quote(s):
     return json.dumps(str(s), ensure_ascii=False)
 
-def gen_uuid():
-    try:
-        r = subprocess.run([XRAY_BIN, "uuid"], capture_output=True, text=True, timeout=5)
-        uid = (r.stdout or "").strip()
-        if re.fullmatch(r"[0-9a-fA-F-]{36}", uid):
-            return uid
-    except Exception:
-        pass
-    return str(uuid.uuid4())
-
 def find_xray():
     for p in ("/usr/local/bin/xray", "/usr/bin/xray"):
         if os.path.exists(p):
@@ -2752,13 +2853,17 @@ def find_xray():
 
 XRAY_BIN = find_xray()
 
+def _public_key_output(text):
+    return re.search(r'^[ \t]*(?:Password(?: *\(PublicKey\))?|Public *Key):[ \t]*(\S+)', text, re.I | re.M)
+
+
 def gen_reality_keys():
     r = subprocess.run([XRAY_BIN, "x25519"], capture_output=True, text=True, timeout=5)
     out = r.stdout or ""
-    m1 = re.search(r"PrivateKey:\s*(\S+)", out)
-    m2 = re.search(r"\(PublicKey\)[:\s]+(\S+)", out)
+    m1 = re.search(r'^[ \t]*Private *Key:[ \t]*(\S+)', out, re.I | re.M)
+    m2 = _public_key_output(out)
     if r.returncode != 0 or not m1 or not m2:
-        raise RuntimeError("生成 REALITY 密钥失败：%s" % ((r.stderr or r.stdout or "xray x25519 无输出").strip()[:200]))
+        raise RuntimeError('生成 REALITY 密钥失败，请检查 Xray 安装和版本')
     return m1.group(1), m2.group(1)
 
 def _reality_public_key(private_key):
@@ -2769,7 +2874,7 @@ def _reality_public_key(private_key):
         r = subprocess.run([XRAY_BIN, "x25519", "-i", private_key],
                            capture_output=True, text=True, timeout=5)
         out = r.stdout or ""
-        m = re.search(r"\(PublicKey\)[:\s]+(\S+)", out)
+        m = _public_key_output(out)
         if r.returncode == 0 and m:
             return m.group(1)
     except Exception:
@@ -2933,87 +3038,37 @@ def save_fwd_rules(rules):
 
 UFW_TRACK_PATH = "/opt/huilang/main/ufw_ports.json"
 
-def _ufw_tracked():
-    try:
-        with open(UFW_TRACK_PATH) as f:
-            return set((int(p), str(pr)) for p, pr in json.load(f))
-    except Exception:
-        return set()
-
-def _ufw_save_tracked(s):
-    try:
-        os.makedirs(os.path.dirname(UFW_TRACK_PATH), exist_ok=True)
-        tmp = UFW_TRACK_PATH + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(sorted([list(x) for x in s]), f)
-        os.replace(tmp, UFW_TRACK_PATH)
-    except Exception:
-        pass
-
 def _ufw_desired():
-    """每个节点端口应放行的 (port, proto)：vless→tcp+udp，hy2→udp，中转→tcp+udp（含暂停中的节点）。"""
-    d = set()
-    def _add(port):
-        d.add((int(port), "tcp")); d.add((int(port), "udp"))
-    try:
-        with open(CONFIG_PATH) as f:
-            cfg = json.load(f)
-        for ib in cfg.get("inbounds", []):
-            if ib.get("protocol", "").lower() in EXCLUDED_PROTOCOLS:
-                continue
-            if ib.get("port"):
-                _add(ib["port"])
-    except Exception:
-        pass
-    for ib in load_disabled_inbounds():
-        if ib.get("protocol", "").lower() in EXCLUDED_PROTOCOLS:
-            continue
-        if ib.get("port"):
-            _add(ib["port"])
-    for r in load_fwd_rules():
-        if r.get("listen_port"):
-            _add(r["listen_port"])
-    for n in load_hy2_nodes():
-        if n.get("port"):
-            d.add((int(n["port"]), "udp"))
-    return d
-
-_ufw_edit_lock = threading.RLock()
+    """Read authoritative lists strictly: a parse error must never mean delete all."""
+    desired = {}
+    inbounds = json.loads(Path(CONFIG_PATH).read_text())['inbounds']
+    for kind, filename in [('vless', DISABLED_INBOUNDS_PATH), ('hy2', HY2_NODES_PATH), ('fwd', FWD_RULES_PATH)]:
+        nodes = json.loads(Path(filename).read_text())
+        if not isinstance(nodes, list):
+            raise ValueError('无法确认节点清单')
+        if kind == 'vless':
+            nodes = [n for n in inbounds + nodes if n.get('protocol') == 'vless']
+        for n in nodes:
+            if n.get('ui_creator'):
+                node_firewall.add_node(desired, kind, n)
+    return desired
 
 
 def _serialized_ufw(f):
     @functools.wraps(f)
     def locked(*args, **kwargs):
-        # The deployed main panel uses one worker with multiple request threads.
-        with _ufw_edit_lock:
+        with node_firewall.lock():
             return f(*args, **kwargs)
     return locked
 
 
-@_serialized_ufw
 def _ufw_reconcile():
-    """把 ufw 对账到当前节点集合：缺的补、多的删（按 (port,proto)）。暂停不影响，故不改规则。"""
-    if not shutil.which("ufw"):
-        return
     try:
-        desired = _ufw_desired()
-    except Exception:
-        return
-    tracked = _ufw_tracked()
-    try:
-        for (p, proto) in sorted(desired - tracked):
-            subprocess.run(["ufw", "allow", "%d/%s" % (p, proto)],
-                           capture_output=True, timeout=15, check=True)
-        for (p, proto) in sorted(tracked - desired):
-            subprocess.run(["ufw", "delete", "allow", "%d/%s" % (p, proto)],
-                           capture_output=True, timeout=15, check=True)
-    except Exception:
-        app.logger.exception("UFW reconciliation failed")
-        return
-    finally:
-        if desired != tracked:
-            _request_firewall_save()
-    _ufw_save_tracked(desired)
+        with node_firewall.lock():
+            node_firewall.reconcile(UFW_TRACK_PATH, _ufw_desired(), node_firewall.change)
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+        app.logger.exception('UFW reconciliation failed')
+        return '节点变更已保存，但 UFW 未同步，请到「安全 → 防火墙」核对：%s' % exc
 
 
 def _request_firewall_save():
@@ -3040,35 +3095,7 @@ def _panel_port():
     return _def_panel_port["v"]
 
 def _ufw_state():
-    """Keep inactive, unavailable and active-with-no-rules distinct."""
-    if not shutil.which("ufw"):
-        return 'missing', []
-    try:
-        r = subprocess.run(["ufw", "status", "numbered"], capture_output=True,
-                           text=True, timeout=12, env=dict(os.environ, LC_ALL='C'))
-    except Exception as e:
-        raise RuntimeError("读取 ufw 规则失败：%s" % e)
-    if r.returncode != 0:
-        raise RuntimeError((r.stderr or "").strip() or "ufw status 失败")
-    if re.search(r'^Status:\s+inactive\s*$', r.stdout, re.M):
-        return 'inactive', []
-    if not re.search(r'^Status:\s+active\s*$', r.stdout, re.M):
-        raise RuntimeError('无法确认 UFW 运行状态')
-    rules = []
-    for line in (r.stdout or "").splitlines():
-        m = re.match(r"^\s*\[\s*(\d+)\]\s+(.+?)\s+(ALLOW|DENY|REJECT|LIMIT)\s+(IN|OUT|FWD)\s+(.+?)\s*$", line)
-        if not m:
-            continue
-        num, to, action, direction = m.group(1), m.group(2).strip(), m.group(3), m.group(4)
-        src, comment = m.group(5).strip(), ""
-        # ufw 把备注追加在来源后面（"1.2.3.4   # wg76 3T"），这里拆成独立字段
-        mc = re.match(r"^(.*?)\s+#\s*(.*)$", src)
-        if mc:
-            src, comment = mc.group(1).strip(), mc.group(2).strip()
-        rules.append({"num": int(num), "to": to, "action": action,
-                      "direction": direction, "from": src, "comment": comment,
-                      "identity": hashlib.sha256(line.encode()).hexdigest()})
-    return 'active', rules
+    return node_firewall.state()
 
 
 def _ufw_rules_list():
@@ -3232,9 +3259,8 @@ def _stream_settings(form):
         }
     return stream
 
-def vless_inbound_from_form(form, uid):
+def vless_inbound_from_form(form):
     port = int(form.get("port"))
-    security = form.get("security", "reality")
     remark = (form.get("remark") or "").strip()
     inbound = {
         "listen": "0.0.0.0",
@@ -3479,17 +3505,24 @@ def _gen_unique_uid(users, exclude_name=None):
         if val not in used:
             return val
 
-def once_per_user_request(fn):
+def _node_write(fn):
+    """Admin user bindings and node mutations write the same configuration files."""
     @functools.wraps(fn)
     def wrapped(*args, **kwargs):
-        def run_locked():
-            import fcntl
-            with open(os.path.join(os.path.dirname(USERS_PATH), ".user-change.lock"), "a") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
-                return fn(*args, **kwargs)
+        import fcntl
+        with open(os.path.join(os.path.dirname(USERS_PATH), '.user-change.lock'), 'a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return fn(*args, **kwargs)
+    return wrapped
+
+
+def once_per_user_request(fn):
+    run_locked = _node_write(fn)
+    @functools.wraps(fn)
+    def wrapped(*args, **kwargs):
         key = request.form.get('_request_id')
         if key is None:
-            return run_locked()
+            return run_locked(*args, **kwargs)
         if not re.fullmatch(r'[0-9a-f]{32}', key):
             return jsonify(ok=False, msg="请求标识无效"), 400
         # Reserve before changing user state. A disconnected caller can safely replay this ID.
@@ -3499,7 +3532,7 @@ def once_per_user_request(fn):
             claimed = db.execute('INSERT OR IGNORE INTO requests VALUES (?, ?)', (key, time.time())).rowcount
         if not claimed:
             return _panel_state("已收到相同操作，请刷新核对最终状态。", False)
-        return run_locked()
+        return run_locked(*args, **kwargs)
     return wrapped
 
 @panel.route("/user/add", methods=["POST"])
@@ -3523,16 +3556,16 @@ def user_add():
                "bindings": [{"proto": b["proto"], "node": b["node"]} for b in nodes]}
         users.append(rec)
         ok, err = _apply_user_change(users)
-        parts = ["用户 <span class='mono'>%s</span> 已创建并绑定 %d 个节点"
+        parts = ["用户 %s 已创建并绑定 %d 个节点"
                  % (name, len(nodes))]
         if any(b["proto"] == "vless" for b in nodes):
-            parts.append("vless UUID：<span class='mono'>%s</span>" % rec["uuid"])
+            parts.append("VLESS-REALITY UUID：%s" % rec["uuid"])
         if any(b["proto"] == "hy2" for b in nodes):
-            parts.append("Hysteria2 密码：<span class='mono'>%s</span>" % rec["password"])
+            parts.append("Hysteria2 密码：%s" % rec["password"])
         if err:
-            msg = "<br>".join(parts) + "（但 %s）" % err
+            msg = "\n".join(parts) + "（但 %s）" % err
             return _panel_state(msg, False)
-        msg = "<br>".join(parts)
+        msg = "\n".join(parts)
     except Exception as e:
         msg = "添加用户失败：%s" % e
         return _panel_state(msg, False)
@@ -3540,6 +3573,7 @@ def user_add():
 
 @panel.route("/user/add_node/<name>", methods=["POST"])
 @login_required
+@_node_write
 def user_add_node(name):
     try:
         data = get_users()
@@ -3568,7 +3602,7 @@ def user_add_node(name):
         if err:
             msg = "已绑定 %d 个节点，但 %s" % (added, err)
             return _panel_state(msg, False)
-        msg = "用户 <span class='mono'>%s</span> 已添加到 %d 个节点（hy2 用名 %s）" % (name, added, label)
+        msg = "用户 %s 已添加到 %d 个节点（Hysteria2 用户名 %s）" % (name, added, label)
     except Exception as e:
         msg = "添加节点失败：%s" % e
         return _panel_state(msg, False)
@@ -3576,6 +3610,7 @@ def user_add_node(name):
 
 @panel.route("/user/remove_node/<name>/<proto>/<node>", methods=["POST"])
 @login_required
+@_node_write
 def user_remove_node(name, proto, node):
     try:
         data = get_users()
@@ -3597,7 +3632,7 @@ def user_remove_node(name, proto, node):
         if err:
             msg = "已移除绑定，但 %s" % err
             return _panel_state(msg, False)
-        msg = "用户 <span class='mono'>%s</span> 已从节点 %s:%s 移除" % (name, proto, node)
+        msg = "用户 %s 已从节点 %s:%s 移除" % (name, TENANT_PROTOCOLS.get(proto, proto), node)
     except Exception as e:
         msg = "移除失败：%s" % e
         return _panel_state(msg, False)
@@ -3605,6 +3640,7 @@ def user_remove_node(name, proto, node):
 
 @panel.route("/user/setpass/<name>", methods=["POST"])
 @login_required
+@_node_write
 def user_setpass(name):
     try:
         data = get_users()
@@ -3626,8 +3662,8 @@ def user_setpass(name):
         if err:
             msg = "密码已保存，但 %s" % err
             return _panel_state(msg, False)
-        msg = ("用户 <span class='mono'>%s</span> 的 Hysteria2 密码已在全部节点更新" % name
-               + ("；vless uuid 已同步为新密码" if rec["uuid"] == newpass else ""))
+        msg = ("用户 %s 的 Hysteria2 密码已在全部节点更新" % name
+                + ("；VLESS-REALITY UUID 已同步为新密码" if rec["uuid"] == newpass else ""))
     except Exception as e:
         msg = "修改密码失败：%s" % e
         return _panel_state(msg, False)
@@ -3652,7 +3688,7 @@ def user_toggle(name):
         state = "已在全部节点暂停" if paused else "已在全部节点恢复"
         if err:
             return _panel_state("状态已更改，但 %s" % err, False)
-        msg = "用户 <span class='mono'>%s</span> %s" % (name, state)
+        msg = "用户 %s %s" % (name, state)
     except Exception as e:
         msg = "操作失败：%s" % e
         return _panel_state(msg, False)
@@ -3668,7 +3704,7 @@ def user_reset_traffic(name):
             raise RuntimeError("未找到用户 %s" % name)
         traffic_store.reset_entry(name)
         traffic_store.reset_entry(name + "_hy2")
-        msg = "用户 <span class='mono'>%s</span> 的流量统计已清零" % name
+        msg = "用户 %s 的流量统计已清零" % name
     except Exception as e:
         msg = "重置失败：%s" % e
         return _panel_state(msg, False)
@@ -3690,7 +3726,7 @@ def user_delete(name):
         traffic_store.remove_entry(name + "_hy2")
         if err:
             return _panel_state("已删除用户，但 %s" % err, False)
-        msg = "用户 <span class='mono'>%s</span> 已从全部节点删除" % name
+        msg = "用户 %s 已从全部节点删除" % name
     except Exception as e:
         msg = "删除失败：%s" % e
         return _panel_state(msg, False)
@@ -3813,7 +3849,7 @@ def _user_proxy_entries(rec):
                 pub = stream.get("ui_public_key", "") or ""
             short_id = (reality.get("shortIds") or [""])[0] or ""
             uid = rec.get("uuid", "")
-            vname = (ib.get("ui_remark") or "").strip() or ("vless%d" % _vless_rank.get(int(port), 0))
+            vname = (ib.get("ui_remark") or "").strip() or ("VLESS-REALITY %d" % _vless_rank.get(int(port), 0))
             if sec == "reality":
                 p = {
                     "name": vname,
@@ -3897,8 +3933,31 @@ def gen_keys():
     priv, pub = gen_reality_keys()
     return jsonify({"private": priv, "public": pub})
 
+def _check_listener(port, *protocols):
+    """Don't open a port for a different listener, a paused tenant or a redirected login."""
+    tcp = 'tcp' in protocols
+    if tcp and (port in (_panel_port(), int(_limit_panel_port() or 0), 10085) or 10185 <= port <= 10999):
+        raise ValueError('端口 %d 为面板或统计服务保留端口' % port)
+    for tenant in _limit_load(strict=os.path.exists(LIMIT_TENANTS_PATH)):
+        if tcp and port == int(tenant.get('panel_port') or 0):
+            raise ValueError('端口 %d 为租户登录入口' % port)
+        for kind, key in [('vless', 'port'), ('hy2', 'port'), ('fwd', 'listen_port')]:
+            if (kind == 'vless' and not tcp) or (kind == 'hy2' and 'udp' not in protocols):
+                continue
+            if any(int(n[key]) == port for n in tenant.get(kind, [])):
+                raise ValueError('端口 %d 已分配给租户节点' % port)
+    for proto in protocols:
+        sock_type = socket.SOCK_STREAM if proto == 'tcp' else socket.SOCK_DGRAM
+        try:
+            with socket.socket(socket.AF_INET, sock_type) as sock:
+                sock.bind(('0.0.0.0', port))
+        except OSError as exc:
+            raise ValueError('%s/%d 已被占用或不可用，请更换端口' % (proto.upper(), port)) from exc
+
+
 @panel.route("/inbound/add", methods=["POST"])
-@login_required
+@admin_api
+@_node_write
 def inbound_add():
     try:
         with open(CONFIG_PATH) as f:
@@ -3906,9 +3965,11 @@ def inbound_add():
         port = int(request.form.get("port"))
         if not 1 <= port <= 65535:
             raise RuntimeError("端口必须在 1-65535")
-        if inbound_is_protected(port):
-            raise RuntimeError("端口 %d 为系统保留（主节点 / xray api）" % port)
-        if check_xray_port_conflict(cfg, port):
+        if request.form.get('security', 'reality') != 'reality':
+            raise ValueError('新建 VLESS-REALITY 节点必须使用 REALITY 加密')
+        _check_listener(port, 'tcp')
+        if (check_xray_port_conflict(cfg, port) or any(int(n['port']) == port for n in load_disabled_inbounds())
+                or any(int(r['listen_port']) == port and r.get('tcp', True) for r in load_fwd_rules())):
             raise RuntimeError("端口 %d 已有同协议入站" % port)
         remark = (request.form.get("remark") or "").strip()
         if remark and any(
@@ -3916,10 +3977,10 @@ def inbound_add():
             for ib in cfg.get("inbounds", [])
             if ib.get("protocol") == "vless"
         ):
-            raise RuntimeError("已有同名 vless 节点：%s" % remark)
+            raise RuntimeError("已有同名 VLESS-REALITY 节点：%s" % remark)
 
-        uid = gen_uuid()
-        inbound = vless_inbound_from_form(request.form, uid)
+        inbound = vless_inbound_from_form(request.form)
+        inbound['ui_creator'] = _auth()[0] or '管理员'
         rs = inbound["streamSettings"].get("realitySettings")
         if rs and request.form.get("reality_private"):
             rs["privateKey"] = request.form["reality_private"].strip()
@@ -3930,18 +3991,16 @@ def inbound_add():
         ok, err = write_config_and_restart(cfg)
         if not ok:
             raise RuntimeError("配置已写入但 xray 未启动：%s" % err)
-        _ufw_reconcile()
-        msg = (
-            "已添加 vless 入站 :%d<br>客户端在「用户」面板中绑定"
-            % port
-        )
+        warning = _ufw_reconcile()
+        msg = '已安装 VLESS-REALITY 节点（TCP/%d），请到「用户管理」绑定用户' % port
     except Exception as e:
         msg = "添加入站失败：%s" % e
         return _panel_state(msg, False)
-    return _panel_state(msg, True)
+    return _panel_state(msg, True, warning=warning)
 
 @panel.route("/inbound/delete/<int:port>", methods=["POST"])
-@login_required
+@admin_api
+@_node_write
 def inbound_delete(port):
     try:
         if inbound_is_protected(port):
@@ -3950,7 +4009,7 @@ def inbound_delete(port):
             cfg = json.load(f)
         inbounds = cfg.get("inbounds", [])
         idx = next((i for i, ib in enumerate(inbounds)
-                    if ib.get("port") == port), None)
+                    if ib.get('protocol') == 'vless' and ib.get('port') == port), None)
         removed = inbounds.pop(idx) if idx is not None else None
 
         disabled = load_disabled_inbounds()
@@ -3960,30 +4019,26 @@ def inbound_delete(port):
             disabled.pop(d_idx)
             save_disabled_inbounds(disabled)
 
-        removed_both = None
-        if removed is not None:
-            removed_both = removed
-        elif d_idx is not None:
-            removed_both = None
-
+        if removed is None and d_idx is None:
+            raise RuntimeError('未找到该节点')
         if removed is not None:
             ok, err = write_config_and_restart(cfg)
             if not ok:
                 raise RuntimeError("配置已写入但 xray 未启动：%s" % err)
-            data = load_users()
-            if data is not None:
-                if _prune_user_bindings(data["users"], "vless", port):
-                    save_users(data)
-        _ufw_reconcile()
+        data = load_users()
+        if data is not None and _prune_user_bindings(data['users'], 'vless', port):
+            save_users(data)
+        warning = _ufw_reconcile()
         msg = "入站 :%d 已删除%s" % (
             port, ("（含其客户端）" if removed is not None else "（已暂停条目）"))
     except Exception as e:
         msg = "删除入站失败：%s" % e
         return _panel_state(msg, False)
-    return _panel_state(msg, True)
+    return _panel_state(msg, True, warning=warning)
 
 @panel.route("/inbound/toggle/<int:port>", methods=["POST"])
-@login_required
+@admin_api
+@_node_write
 def inbound_toggle(port):
     try:
         if inbound_is_protected(port):
@@ -3994,14 +4049,14 @@ def inbound_toggle(port):
         disabled = load_disabled_inbounds()
 
         idx = next((i for i, ib in enumerate(inbounds)
-                    if ib.get("port") == port), None)
+                    if ib.get('protocol') == 'vless' and ib.get('port') == port), None)
         if idx is not None:
             inbound = inbounds.pop(idx)
             disabled.append(inbound)
             ok, err = write_config_and_restart(cfg)
             if ok:
                 save_disabled_inbounds(disabled)
-                _ufw_reconcile()
+                warning = _ufw_reconcile()
                 msg = "入站 :%d 已暂停，可随时恢复" % port
             else:
                 msg = "暂停失败，xray 重启出错：%s" % err
@@ -4012,11 +4067,17 @@ def inbound_toggle(port):
             if d_idx is None:
                 raise RuntimeError("未找到该入站 :%d" % port)
             inbound = disabled.pop(d_idx)
+            _check_listener(port, 'tcp')
+            # An account may have been removed, paused or rotated while this
+            # inbound was disabled. Don't reactivate its old client list.
+            users = load_users()
+            if users is not None:
+                rebuild_xray_from_users({'inbounds': [inbound]}, users['users'])
             inbounds.append(inbound)
             ok, err = write_config_and_restart(cfg)
             if ok:
                 save_disabled_inbounds(disabled)
-                _ufw_reconcile()
+                warning = _ufw_reconcile()
                 msg = "入站 :%d 已恢复运行" % port
             else:
                 msg = "恢复失败，xray 重启出错：%s" % err
@@ -4024,7 +4085,7 @@ def inbound_toggle(port):
     except Exception as e:
         msg = "操作失败：%s" % e
         return _panel_state(msg, False)
-    return _panel_state(msg, True)
+    return _panel_state(msg, True, warning=warning)
 
 def _find_hy2_node(node_id):
     nodes = load_hy2_nodes()
@@ -4039,7 +4100,8 @@ def _flash_save_apply(nodes, node, ok_msg):
     return "%s 已保存，但服务未启动：%s" % (ok_msg, err), False
 
 @panel.route("/hy2node/add", methods=["POST"])
-@login_required
+@admin_api
+@_node_write
 def hy2node_add():
     try:
         name = (request.form.get("name") or "").strip()
@@ -4048,8 +4110,10 @@ def hy2node_add():
         port = int(request.form.get("port"))
         if not 1 <= port <= 65535:
             raise RuntimeError("端口必须在 1-65535")
-        if check_hy2_port_conflict(load_hy2_nodes(), port):
-            raise RuntimeError("端口 %d 已被其他 Hysteria2 节点占用" % port)
+        _check_listener(port, 'udp')
+        if (check_hy2_port_conflict(load_hy2_nodes(), port) or
+                any(int(r['listen_port']) == port and r.get('udp', True) for r in load_fwd_rules())):
+            raise RuntimeError("端口 %d 已被其他 UDP 节点占用" % port)
         if any((n.get("name") or "").strip() == name for n in load_hy2_nodes()):
             raise RuntimeError("已有同名 Hysteria2 节点：%s" % name)
 
@@ -4074,6 +4138,7 @@ def hy2node_add():
 
         node = {
             "id": "hy2-%d" % port,
+            "ui_creator": _auth()[0] or '管理员',
             "name": name,
             "port": port,
             "protocol": "Hysteria2",
@@ -4092,15 +4157,16 @@ def hy2node_add():
         nodes = load_hy2_nodes()
         nodes.append(node)
         save_hy2_nodes(nodes)
-        _ufw_reconcile()
-        msg = "Hysteria2 节点 %s (:UDP/%d) 已保存，请在列表「用户」栏添加第一个用户（添加时自动启动服务）" % (name, port)
+        warning = _ufw_reconcile()
+        msg = "已安装 Hysteria2 节点 %s（UDP/%d），请到「用户管理」绑定首位用户以启动服务" % (name, port)
     except Exception as e:
         msg = "添加节点失败：%s" % e
         return _panel_state(msg, False)
-    return _panel_state(msg, True)
+    return _panel_state(msg, True, warning=warning)
 
 @panel.route("/hy2node/delete/<node_id>", methods=["POST"])
-@login_required
+@admin_api
+@_node_write
 def hy2node_delete(node_id):
     try:
         if node_id in PROTECTED_HY2_IDS:
@@ -4117,15 +4183,16 @@ def hy2node_delete(node_id):
         if data is not None:
             if _prune_user_bindings(data["users"], "hy2", node_id):
                 save_users(data)
-        _ufw_reconcile()
+        warning = _ufw_reconcile()
         msg = "Hysteria2 节点 %s 已删除" % (node.get("name") or node.get("id"))
     except Exception as e:
         msg = "删除节点失败：%s" % e
         return _panel_state(msg, False)
-    return _panel_state(msg, True)
+    return _panel_state(msg, True, warning=warning)
 
 @panel.route("/hy2node/toggle/<node_id>", methods=["POST"])
-@login_required
+@admin_api
+@_node_write
 def hy2node_toggle(node_id):
     try:
         if node_id in PROTECTED_HY2_IDS:
@@ -4137,13 +4204,14 @@ def hy2node_toggle(node_id):
         msg, ok = _flash_save_apply(nodes, node,
                                     "Hysteria2 节点 %s 已%s" % (node.get("name") or node.get("id"),
                                                               "启动" if node["enabled"] else "停止"))
-        _ufw_reconcile()
-        return _panel_state(msg, ok)
+        warning = _ufw_reconcile()
+        return _panel_state(msg, ok, warning=warning)
     except Exception as e:
         return _panel_state("操作失败：%s" % e, False)
 
 @panel.route("/fwd/add", methods=["POST"])
-@login_required
+@admin_api
+@_node_write
 def fwd_add():
     try:
         name = (request.form.get("name") or "").strip()
@@ -4162,12 +4230,15 @@ def fwd_add():
             raise RuntimeError("端口必须在 1-65535")
         with open(CONFIG_PATH) as f:
             cfg_now = json.load(f)
-        if check_fwd_port_conflict(load_fwd_rules(), listen_port, cfg=cfg_now):
+        _check_listener(listen_port, 'tcp', 'udp')
+        if (any(int(n['port']) == listen_port for n in load_disabled_inbounds()) or
+                check_fwd_port_conflict(load_fwd_rules(), listen_port, cfg=cfg_now)):
             raise RuntimeError("本机端口 %d 已被保护端口或其他中转占用" % listen_port)
         if any((r.get("name") or "").strip() == name for r in load_fwd_rules()):
             raise RuntimeError("已有同名中转节点：%s" % name)
         rule = {
             "id": "fwd-" + secrets.token_hex(4),
+            "ui_creator": _auth()[0] or '管理员',
             "name": name,
             "listen_port": listen_port,
             "target_ip": target_ip,
@@ -4180,16 +4251,17 @@ def fwd_add():
         rules = load_fwd_rules()
         rules.append(rule)
         save_fwd_rules(rules)
-        _ufw_reconcile()
         _apply_fwd_cfg("中转 %s (本机 :%d → %s:%d) 已启动" % (name, listen_port, target_ip, target_port))
+        warning = _ufw_reconcile()
         msg = "中转 %s (本机 :%d → %s:%d) 已启动" % (name, listen_port, target_ip, target_port)
     except Exception as e:
         msg = "添加中转失败：%s" % e
         return _panel_state(msg, False)
-    return _panel_state(msg, True)
+    return _panel_state(msg, True, warning=warning)
 
 @panel.route("/fwd/toggle/<rule_id>", methods=["POST"])
-@login_required
+@admin_api
+@_node_write
 def fwd_toggle(rule_id):
     try:
         if rule_id in PROTECTED_FWD_IDS:
@@ -4199,16 +4271,17 @@ def fwd_toggle(rule_id):
             raise RuntimeError("未找到该中转")
         r["enabled"] = not r.get("enabled", True)
         save_fwd_rules(rules)
-        _ufw_reconcile()
+        warning = _ufw_reconcile()
         _apply_fwd_cfg("中转 %s 已%s" % (r.get("name"), "启动" if r["enabled"] else "停止"))
         msg = "中转 %s 已%s" % (r.get("name"), "启动" if r["enabled"] else "停止")
     except Exception as e:
         msg = "操作失败：%s" % e
         return _panel_state(msg, False)
-    return _panel_state(msg, True)
+    return _panel_state(msg, True, warning=warning)
 
 @panel.route("/fwd/delete/<rule_id>", methods=["POST"])
-@login_required
+@admin_api
+@_node_write
 def fwd_delete(rule_id):
     try:
         if rule_id in PROTECTED_FWD_IDS:
@@ -4218,7 +4291,7 @@ def fwd_delete(rule_id):
             raise RuntimeError("未找到该中转")
         rules.remove(r)
         save_fwd_rules(rules)
-        _ufw_reconcile()
+        warning = _ufw_reconcile()
         try:
             traffic_store.remove_entry("fwd:" + str(r.get("id")))
         except Exception:
@@ -4228,13 +4301,75 @@ def fwd_delete(rule_id):
     except Exception as e:
         msg = "删除中转失败：%s" % e
         return _panel_state(msg, False)
-    return _panel_state(msg, True)
+    return _panel_state(msg, True, warning=warning)
+
+def _limit_port_rule(rule, base):
+    """Recognise explicit IPv4 input rules including UFW's TCP ranges and multiports."""
+    if not base or rule['direction'] != 'IN' or '(v6)' in rule['to'] or '(v6)' in rule['from']:
+        return False
+    return node_firewall.covers_port(rule['to'], base, 'tcp')
+
+
+def _limit_access(state, rules, *, routes=False):
+    info = limit_firewall.status()
+    base = info['base']
+    info['allowed'] = []
+    for rule in rules:
+        if _limit_port_rule(rule, base):
+            rule['limit_shared'] = base
+            if rule['action'] in ('ALLOW', 'LIMIT'):
+                info['allowed'].append(rule['from'])
+    info['ufw'] = state
+    if routes and base:
+        # Reading the local NAT rules verifies the mapping, not external reachability.
+        info['entries'] = None
+        try:
+            output = subprocess.run(['iptables', '-w', '2', '-t', 'nat', '-S'],
+                                    text=True, capture_output=True, check=True, timeout=4).stdout
+            jump = '-A PREROUTING -j HUILANGREDIR' in output.splitlines()
+            entries = re.findall(r'^-A HUILANGREDIR -p tcp (?:-m tcp )?--dport (\d+) '
+                                 r'-j REDIRECT --to-ports (\d+)$', output, re.M)
+            info['entries'] = [int(p) for p, dest in entries if int(dest) == base] if jump else []
+        except (OSError, subprocess.SubprocessError):
+            info['warning'] = (info['warning'] + ' 无法核对本机入口转发规则').strip()
+    return info
+
+
+@panel.route('/firewall/limit', methods=['POST'])
+@admin_api
+@_serialized_ufw
+def limit_access():
+    state, rules = _ufw_state()
+    return jsonify(ok=True, limit=_limit_access(state, rules, routes=True), current_ip=request.remote_addr or '')
+
+
+@panel.route('/firewall/limit/change', methods=['POST'])
+@admin_api
+@_serialized_ufw
+def limit_access_change():
+    data = _admin_data(flags=('confirm', 'confirm_all'))
+    action, source = data.get('action'), data.get('source', '')
+    if action not in ('enable', 'disable') or not isinstance(source, str) or data.get('confirm') is not True:
+        raise ValueError('请确认所有租户的访问范围变更')
+    current = limit_firewall.status()
+    if not current['base'] or data.get('base') != current['base'] or data.get('previous') != current['source']:
+        raise ValueError('共享端口或放行策略已变化，请刷新后再试')
+    if action == 'enable':
+        _ufw_rules_list()
+    msg = limit_firewall.change(action, source=source, confirm_all=data.get('confirm_all', False))
+    try:
+        _request_firewall_save()
+    except (OSError, subprocess.SubprocessError):
+        msg += '。即时快照未能启动，请检查防火墙快照服务。'
+    return jsonify(ok=True, msg=msg)
+
 
 @panel.route("/firewall/list", methods=["POST"])
 @admin_api
 def firewall_list():
     state, rules = _ufw_state()
-    return jsonify(ok=True, state=state, ufw_off=state != 'active', rules=rules,
+    limit = _limit_access(state, rules)
+    return jsonify(ok=True, state=state, ufw_off=state != 'active', rules=rules, limit=limit,
                    current_ip=request.remote_addr or '', panel_port=_panel_port())
 
 
@@ -4311,7 +4446,11 @@ def firewall_delete():
             raise RuntimeError("缺少规则编号")
         num = int(num)
         rules = _ufw_rules_list()
-        _require_current_rule(rules, num)
+        target = _require_current_rule(rules, num)
+        if target['action'] in ('ALLOW', 'LIMIT'):
+            base = limit_firewall.status()['base']
+            if _limit_port_rule(target, base) and request.form.get('confirm_limit') != str(base):
+                raise ValueError('这是 Limit 共享端口的放行规则，删除可能影响所有租户，请刷新后确认')
         current_ip = request.remote_addr or ""
         panel_port = _panel_port()
         if not _panel_access_after_delete(current_ip, panel_port, rules, num):
@@ -4464,7 +4603,7 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
                 "sni": (reality.get("serverNames") or ["-"])[0],
                 "dest": reality.get("dest", "-"),
                 "remark": inbound.get("ui_remark", "") or "",
-                "seq_name": (inbound.get("ui_remark") or "").strip() or ("vless%d" % _vless_rank.get(port, 0)),
+                "seq_name": (inbound.get("ui_remark") or "").strip() or ("VLESS-REALITY %d" % _vless_rank.get(port, 0)),
                 "status": "paused" if (port in paused_ports or orig_idx < 0) else "running",
                 "protected": inbound_is_protected(port),
             })
@@ -4472,7 +4611,7 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
                 continue
             nodes_json.append({
                 "port": port,
-                "seq_name": (inbound.get("ui_remark") or "").strip() or ("vless%d" % _vless_rank.get(port, 0)),
+                "seq_name": nodes[-1]['seq_name'],
                 "remark": inbound.get("ui_remark", "") or "",
                 "security": sec,
                 "network": network_raw,
@@ -4500,6 +4639,7 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
                 "network": (h.get("network") or "UDP").upper(),
                 "sni": h.get("sni") or "-",
                 "enabled": h.get("enabled", True),
+                "awaiting_user": not h.get('users'),
                 "protected": protected,
             })
             hy2_json.append({
@@ -4571,7 +4711,7 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
                     if ib is None:
                         continue
                     row["has_vless"] = True
-                    _vlabel = (ib.get("ui_remark") or "").strip() or ("vless%d" % _vless_rank.get(int(port), 0))
+                    _vlabel = (ib.get("ui_remark") or "").strip() or ("VLESS-REALITY %d" % _vless_rank.get(int(port), 0))
                     row["nodes"].append({
                         "kind": "vless", "key": port, "port": port,
                         "label": _vlabel,
@@ -4598,7 +4738,8 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
             clients.append(row)
 
         if patch_name is not None:
-            return render_template_string(USER_PANEL_HTML, clients=clients), len(users_recs)
+            waiting = [h['id'] for h in hy2_nodes if h['awaiting_user']]
+            return render_template_string(USER_PANEL_HTML, clients=clients), len(users_recs), waiting
         html = render_template_string(
             PANEL_HTML, ok=True, error=None,
             flash_msg=flash_msg, flash_type=flash_type,
@@ -4609,7 +4750,7 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
             fwd_nodes=fwd_nodes,
             fwd_json=json.dumps(fwd_json, ensure_ascii=False),
             clients=clients,
-            tenants=_limit_view(),
+            tenants=_limit_view(), protocol_labels=TENANT_PROTOCOLS,
             limit_on=_limit_on(),
             allowlist_hint=(not os.path.exists(ALLOWLIST_HINT_FILE)),
             last_update=datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -4622,16 +4763,19 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
             raise
         html = render_template_string(PANEL_HTML, ok=False, error=f"{e}",
                                       flash_msg=flash_msg, flash_type=flash_type,
-                                      nodes=[], hy2_nodes=[], fwd_nodes=[],
+                                      nodes=[], hy2_nodes=[], fwd_nodes=[], protocol_labels=TENANT_PROTOCOLS,
                                       nodes_json="[]", hy2_json="[]", fwd_json="[]", clients=[], tenants=[],
                                       xray_running=xray_running, xray_ver=xray_ver,
                                       panel_username=panel_username)
         return html, {"nodes": [], "hy2": [], "fwd": []}
 
 @panel.route("/admin/add", methods=["POST"])
-@login_required
+@admin_api
 def admin_add():
     name = (request.form.get("name") or "").strip()
+    allowed = _protocols_from_form()
+    if len(name) > 60 or not name.isprintable():
+        return _panel_state('请填写 1–60 个可见字符作为租户名称', ok=False)
     qg = (request.form.get("quota_gb") or "").strip()
     try:
         q = int(float(qg) * 1073741824)
@@ -4651,7 +4795,7 @@ def admin_add():
         user = "u" + secrets.token_hex(3)
         pw = _gen_pw(12)
         ts.append({"id": secrets.token_hex(6), "name": name, "path": tp, "user": user, "panel_port": pp,
-                   "pass": pw,
+                   "pass": pw, "allowed_protocols": allowed,
                    "pass_hash": hashlib.sha256(pw.encode()).hexdigest(),
                    "quota_bytes": q, "used_up": 0, "used_down": 0, "last_up": 0, "last_down": 0,
                    "retired_up": 0, "retired_down": 0,
@@ -4664,6 +4808,19 @@ def admin_add():
     addr = _limit_login_url(_limit_host(), made['port'], made['tp'])
     return _panel_state("已创建 Limit 租户 %s\n面板: %s\n账号: %s\n密码: %s（请立即保存）"
                         % (name, addr or '请检查服务器地址', made['user'], made['pw']), warning=err)
+
+@panel.route('/admin/protocols/<tid>', methods=['POST'])
+@admin_api
+def admin_protocols(tid):
+    allowed = _protocols_from_form()
+    def update(ts):
+        tenant = next((t for t in ts if t.get('id') == tid), None)
+        if tenant is None:
+            raise ValueError('租户不存在')
+        tenant['allowed_protocols'] = allowed
+    ok, err = _limit_update(update)
+    return _panel_state('已更新创建权限，已有节点不受影响' if ok else '修改权限失败：%s' % err, ok=ok)
+
 
 @panel.route("/admin/reset/<tid>", methods=["POST"])
 @login_required
@@ -4723,17 +4880,24 @@ def admin_delete(tid):
     return _panel_state("删除失败：%s" % err, ok=False)
 
 @panel.route("/admin/limit_toggle", methods=["POST"])
-@login_required
+@admin_api
 def admin_limit_toggle():
     on = request.form.get("on") == "1"
     try:
         _limit_state_cache.update(t=0.0)
         _switch_limit(on)
-        return jsonify(ok=True, msg="limit 服务已开启" if on else "limit 服务已暂停")
+        if not on:
+            return jsonify(ok=True, msg='Limit 服务已暂停')
     except Exception as e:
         return jsonify(ok=False, msg="操作失败：%s" % e)
     finally:
         _limit_state_cache.update(t=0.0)
+    # A failed check must not report a successful service start as a failed switch.
+    try:
+        access = _limit_access(*_ufw_state())
+        return jsonify(ok=True, msg='Limit 服务已开启', limit=access)
+    except (RuntimeError, OSError, subprocess.SubprocessError):
+        return jsonify(ok=True, msg='Limit 已开启，暂时无法核对防火墙，请重试检查')
 
 
 @panel.route("/panel_ack_allowlist", methods=["POST"])
@@ -4749,8 +4913,8 @@ def panel_ack_allowlist():
 def _panel_state(msg, ok=True, warning=None):
     if request.form.get('_request_id') and request.endpoint in ('panel.user_add', 'panel.user_delete', 'panel.user_toggle'):
         name = (request.view_args or {}).get('name') or request.form.get('name', '').strip()
-        html, count = _render_panel(None, None, patch_name=name)
-        return jsonify(ok=ok, msg=msg, userPatch=html, name=name, count=count)
+        html, count, waiting = _render_panel(None, None, patch_name=name)
+        return jsonify(ok=ok, msg=msg, userPatch=html, name=name, count=count, hy2Waiting=waiting)
     html, js = _render_panel(None, None)
     return jsonify({"ok": ok, "msg": msg, "html": html, "warning": warning,
                     "nodes": js["nodes"], "hy2": js["hy2"], "fwd": js["fwd"]})

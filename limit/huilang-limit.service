@@ -9,6 +9,7 @@ StartLimitIntervalSec=0
 [Service]
 Type=simple
 WorkingDirectory=/opt/huilang/limit
+StandardError=journal
 Environment=HOME=/opt/huilang/limit
 Environment=MALLOC_ARENA_MAX=2
 Environment=PYTHONUNBUFFERED=1

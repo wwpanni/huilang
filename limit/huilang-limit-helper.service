@@ -13,7 +13,7 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectHome=yes
 ProtectProc=invisible
-ProcSubset=pid
+# UFW checks /proc/sys/net/ipv6 before applying IPv6 rules.
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes

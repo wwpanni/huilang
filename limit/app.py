@@ -18,6 +18,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from flask import Flask, request, session, redirect, render_template_string, jsonify, Response
 from flask.sessions import SecureCookieSessionInterface
 import traffic_store
+import access_log
+import node_firewall
 
 BASE = "/opt/huilang/limit"
 DATA_DIR = BASE + "/data"
@@ -48,9 +50,7 @@ def _rand_site():
     """Random masquerade/SNI for new nodes so tenants don't all share one target."""
     return secrets.choice(SITES)
 
-VLESS_RANGE = (21000, 21999)
-FWD_RANGE = (22000, 29999)
-HY2_RANGE = (30000, 30999)
+PROTOCOL_PORTS = node_firewall.TENANT_PORTS
 SESSION_TTL = 3600
 LOCK_FAIL = 3
 LOCK_SECONDS = 6 * 3600
@@ -71,7 +71,6 @@ MOBILE_CSS = APP_DIR / "mobile.css"
 if not MOBILE_CSS.is_file():
     MOBILE_CSS = APP_DIR.parent / "mobile.css"
 BASE_CSS = (APP_DIR / "base.css").read_text(encoding="utf-8") + MOBILE_CSS.read_text(encoding="utf-8")
-SIDEBAR_JS = MOBILE_CSS.with_name('sidebar.js').read_text(encoding='utf-8')
 
 app = Flask(__name__)
 
@@ -142,11 +141,12 @@ def _priv(**req):
 
 def gen_reality_keys():
     r = _run([XRAY_BIN, "x25519"])
-    out = (r.stdout or "") + (r.stderr or "")
-    m1 = re.search(r"PrivateKey:\s*(\S+)", out)
-    m2 = re.search(r"\(PublicKey\)[:\s]+(\S+)", out) or re.search(r"PublicKey:\s*(\S+)", out)
-    if not m1 or not m2:
-        raise RuntimeError("生成 REALITY 密钥失败：%s" % out.strip()[:200])
+    out = (r.stdout or "") + "\n" + (r.stderr or "")
+    # Xray versions label the same public value PublicKey, Password or Password (PublicKey).
+    m1 = re.search(r"^\s*Private *Key:[ \t]*(\S+)", out, re.I | re.M)
+    m2 = re.search(r"^\s*(?:Password(?: *\(PublicKey\))?|Public *Key):[ \t]*(\S+)", out, re.I | re.M)
+    if r.returncode or not m1 or not m2:
+        raise RuntimeError("生成 REALITY 密钥失败")
     return m1.group(1), m2.group(1)
 
 
@@ -193,6 +193,7 @@ def _security_headers(resp):
         resp.headers["Strict-Transport-Security"] = "max-age=31536000"
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["X-Frame-Options"] = "DENY"
+    access_log.record_request('tenant', request, resp, _req_port)
     return resp
 
 
@@ -351,7 +352,6 @@ def _port_free(p, tcp=True, udp=True):
     for typ in types:
         s = socket.socket(socket.AF_INET, typ)
         try:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             s.bind(("0.0.0.0", p))
         except Exception:
             return False
@@ -367,7 +367,9 @@ def check_port(ts, port, tcp=True, udp=True, rng=None):
         raise RuntimeError("端口无效")
     if not 1 <= port <= 65535:
         raise RuntimeError("端口必须在 1-65535")
-    if port == int(_base_port() or 0):
+    if rng and not rng[0] <= port <= rng[1]:
+        raise RuntimeError("端口必须在 %d-%d 范围内" % rng)
+    if port == int(_base_port() or 0) or any(port == int(t.get("panel_port") or 0) for t in ts):
         raise RuntimeError("端口 %d 为面板端口" % port)
     if (tcp and port in _used_tcp(ts)) or (udp and port in _used_udp(ts)):
         raise RuntimeError("端口 %d 已被占用" % port)
@@ -376,18 +378,21 @@ def check_port(ts, port, tcp=True, udp=True, rng=None):
     return port
 
 
-def _ufw_tracked():
-    try:
-        return set(tuple(x) for x in json.load(open(UFW_TRACK)))
-    except Exception:
-        return set()
+def _sync_node_rules(ts):
+    desired = {}
+    for tenant in ts:
+        for kind in ('vless', 'hy2', 'fwd'):
+            for node in tenant.get(kind, []):
+                if node.get('ui_creator'):
+                    node_firewall.add_node(desired, kind, node, tenant=True)
 
+    def apply(action, port, proto, comment):
+        try:
+            _priv(op='ufw', action=action, port=port, proto=proto, comment=comment)
+        except ApplyError as exc:
+            raise ApplyError('节点防火墙规则未能同步，请联系管理员核对 UFW 与端口占用') from exc
 
-def _ufw_set(s):
-    try:
-        json.dump(sorted(list(s)), open(UFW_TRACK, "w"))
-    except Exception:
-        pass
+    node_firewall.reconcile(UFW_TRACK, desired, apply)
 
 
 def _redir_sync(ports):
@@ -528,13 +533,13 @@ def apply_all(ts, do_redir=True):
         if t.get("exhausted") or not t.get("enabled", True):
             continue
         api_port = int(t.get("api_port") or 0)
-        if not api_port:
+        if not api_port or not (t.get('vless') or t.get('fwd')):
             continue
         live[t["id"]] = json.dumps(build_tenant_config(t, api_port), indent=2)
     for tid, cfg in live.items():
         path = _xray_conf(tid)
         try:
-            cur = open(path).read()
+            cur = Path(path).read_text()
         except Exception:
             cur = None
         changed = (cur != cfg)
@@ -591,12 +596,12 @@ def apply_all(ts, do_redir=True):
         path = os.path.join(HY2_DIR, nid + ".yaml")
         content = _hy2_yaml(port, password, listen, secret, masq)
         try:
-            prev = open(path).read()
+            prev = Path(path).read_text()
         except Exception:
             prev = None
         changed = (prev != content)
         if changed:
-            open(path, "w").write(content)
+            Path(path).write_text(content)
             try:
                 os.chmod(path, 0o640)
             except Exception:
@@ -609,27 +614,12 @@ def apply_all(ts, do_redir=True):
         elif changed:
             _priv(op="systemctl", action="restart", unit=unit)
 
-    desired = set()
-    for t in ts:
-        for n in t.get("vless", []):
-            desired.add((int(n["port"]), "tcp"))
-            desired.add((int(n["port"]), "udp"))
-        for f in t.get("fwd", []):
-            desired.add((int(f["listen_port"]), "tcp"))
-            desired.add((int(f["listen_port"]), "udp"))
-        for h in t.get("hy2", []):
-            desired.add((int(h["port"]), "udp"))
-    tracked = _ufw_tracked()
-    for (p, proto) in (desired - tracked):
-        _priv(op="ufw", action="allow", port=int(p), proto=proto)
-    for (p, proto) in (tracked - desired):
-        _priv(op="ufw", action="delete", port=int(p), proto=proto)
-    _ufw_set(desired)
+    _sync_node_rules(ts)
 
     if redirect_error:
         raise redirect_error
     try:
-        open(XRAY_SIG, "w").write(_sig(ts))
+        Path(XRAY_SIG).write_text(_sig(ts))
     except Exception:
         pass
 
@@ -643,7 +633,7 @@ def _collect_once():
         if t.get('exhausted') or not t.get('enabled', True):
             continue
         ap = t.get("api_port")
-        if ap:
+        if ap and (t.get('vless') or t.get('fwd')):
             srv = "127.0.0.1:%d" % int(ap)
             xuser.update(traffic_store.get_xray_user_map(srv))
             xin.update(traffic_store.get_xray_inbound_map(srv))
@@ -670,7 +660,7 @@ def _collect_once():
                     continue
                 t["panel_port"] = cand; used_pp.add(cand); changed = True
                 break
-        if not t.get("api_port"):
+        if not t.get("api_port") and (t.get('vless') or t.get('fwd')):
             for p in range(XRAY_API_BASE, XRAY_API_MAX + 1):
                 if p not in used_api:
                     t["api_port"] = p; used_api.add(p); changed = True
@@ -756,7 +746,7 @@ def _recover_runtime():
             for t in ts:
                 if t.get("exhausted") or not t.get("enabled", True):
                     continue
-                if t.get("api_port"):
+                if t.get("api_port") and (t.get('vless') or t.get('fwd')):
                     units.append(XRAY_UNIT % t["id"])
                 units.extend(HY2_UNIT % _hy2_nid(t["id"], h["id"])
                              for h in t.get("hy2", []) if _on(h))
@@ -811,6 +801,26 @@ def _need(pt):
     return t if (t and _authed(t["id"])) else None
 
 
+def _allowed_protocols(t):
+    # Only records predating protocol grants default to all. Fail closed on bad data.
+    if "allowed_protocols" not in t:
+        return set(PROTOCOL_PORTS)
+    granted = t["allowed_protocols"]
+    if not isinstance(granted, list) or any(not isinstance(k, str) or k not in PROTOCOL_PORTS for k in granted):
+        return set()
+    return set(granted)
+
+
+def _tenant_block(t):
+    quota = int(t.get("quota_bytes") or 0)
+    used = int(t.get("used_up", 0)) + int(t.get("used_down", 0))
+    if t.get("exhausted") or (quota and used >= quota):
+        return "流量配额已耗尽，请联系管理员补充配额。"
+    if not t.get("enabled", True):
+        return "租户已停用，请联系管理员。"
+    return ""
+
+
 def _set_flash(msg, ok=True):
     session["f"] = msg
     session["fok"] = bool(ok)
@@ -858,7 +868,7 @@ def vless_link(node):
         q.append(("security", "none"))
     qs = "&".join("%s=%s" % (k, _q(v)) for k, v in q)
     return "vless://%s@%s:%d?%s#%s" % (node["uuid"], SERVER_IP, int(node["port"]), qs,
-                                       _q(node.get("remark") or ("vless%d" % int(node["port"]))))
+                                       _q(node.get("remark") or ("VLESS-REALITY %d" % int(node["port"]))))
 
 
 def hy2_link(node):
@@ -897,14 +907,14 @@ DASH_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>HuiLang 租户面板</title><style>{{ css|safe }}</style><script>{{ qrlib|safe }}</script></head><body class="console tenant-console">
 <div class="topbar">
-  <button type="button" class="menu-toggle" aria-label="打开导航" aria-controls="sidebar" aria-expanded="false">☰</button>
-  <div class="brand"><span id="page-title">概览</span><span class="tenant-name">{{ t.name }}</span></div>
+  <div class="brand"><span id="page-title">HuiLang 租户面板</span><span class="tenant-name">{{ t.name }}</span></div>
   <div class="top-actions">
     <span class="tag mono">{{ version }}</span>
+    <button type="button" class="theme-btn" id="themeBtn" aria-label="切换日夜主题" title="切换日夜主题">☾</button>
     <a class="logout-link" href="{{ P }}/logout">退出登录</a>
   </div>
 </div>
-<div class="wrap">
+<main class="wrap" id="tenant-content">
 
   <span hidden id="op-result" data-ok="{{ 1 if flash_ok else 0 }}">{{ flash_msg or '' }}</span>
   <div class="panel" id="quota-panel">
@@ -913,37 +923,43 @@ DASH_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
       <span class="count"><span id="q-used">{{ used_h }}</span> / <span id="q-quota">{{ quota_h }}</span> · <span id="q-pct">{{ pct }}</span>%</span>
     </div>
     <div style="padding:0 20px 16px;">
-      <div style="height:10px;background:#e0e0e0;border-radius:5px;overflow:hidden;margin-top:8px;">
+      <div style="height:10px;background:var(--line);border-radius:5px;overflow:hidden;margin-top:8px;">
         <div id="q-fill" style="height:100%;width:{{ pct }}%;background:linear-gradient(90deg,#2f6fed,#3fb950);"></div>
       </div>
     </div>
+    {% if blocked or not allowed %}
+    <div class="ops-note" role="status">{{ blocked or '暂未获得新增节点或端口转发的权限。如需开通，请联系管理员。' }}</div>
+    {% endif %}
   </div>
 
+  {% if 'vless' in allowed or t.vless %}
   <div class="panel" id="vless-panel">
     <div class="panel-head">
-      <span>vless 节点</span>
+      <span>VLESS-REALITY 节点</span>
       <span class="count">{{ t.vless|length }}</span>
-      <button type="button" class="btn-sm" onclick="openAddVless()">+ 节 点</button>
+      {% if 'vless' in allowed %}<button type="button" class="btn-sm" onclick="openAdd('addVlessModal')">安装节点</button>
+      {% elif not blocked %}<span class="tag">仅管理已有节点</span>{% endif %}
     </div>
     {% if t.vless %}
     <table>
       <thead><tr><th>名称</th><th>端口</th><th>安全 · 网络</th><th>SNI</th><th>流量</th><th>状态</th><th>操作</th></tr></thead>
       <tbody>
       {% for n in t.vless %}
-      <tr data-node="{{ n.port }}" class="{{ 'paused' if (not n.enabled or t.exhausted) else '' }}">
-        <td><span class="mono" style="font-weight:600;">{{ n.remark or ('vless' ~ n.port) }}</span></td>
+      {% set active = n.enabled|default(true) and not blocked %}
+      <tr data-node="{{ n.port }}" class="{{ '' if active else 'paused' }}">
+        <td><span class="mono" style="font-weight:600;">{{ n.remark or ('VLESS-REALITY ' ~ n.port) }}</span></td>
         <td class="mono" data-label="端口">{{ n.port }}</td>
         <td data-label="安全 · 网络">{{ ('REALITY' if n.security=='reality' else ('TLS' if n.security=='tls' else '无')) }} · {{ n.network|upper }}</td>
         <td class="mono" data-label="SNI">{{ n.sni or '—' }}</td>
         <td data-label="流量"><span class="traffic-up">↑ {{ human(n.used_up|default(0)) }}</span><br><span class="traffic-down">↓ {{ human(n.used_down|default(0)) }}</span></td>
-        <td class="row-state">{% if n.enabled and not t.exhausted %}<span class="tag status-run">运行中</span>{% else %}<span class="tag status-pause">已暂停</span>{% endif %}</td>
+        <td class="row-state">{% if active %}<span class="tag status-run">运行中</span>{% else %}<span class="tag status-pause">已暂停</span>{% endif %}</td>
         <td>
           <div class="row-actions">
             <button type="button" class="btn-sm-reset" data-l="{{ n.link|e }}" onclick="copyText(this.getAttribute('data-l'),'已复制链接')">复制链接</button>
-            <button type="button" class="btn-sm-reset" data-l="{{ n.link|e }}" onclick="showQR(this.getAttribute('data-l'),'{{ (n.remark or ('vless' ~ n.port))|e }}')">二维码</button>
+            <button type="button" class="btn-sm-reset" data-l="{{ n.link|e }}" data-name="{{ n.remark or ('VLESS-REALITY ' ~ n.port) }}" onclick="showQR(this.dataset.l,this.dataset.name)">二维码</button>
             <button type="button" class="btn-sm-reset" onclick="copyYaml('vless','{{ n.port }}')">导出YAML</button>
-            <button type="button" class="btn-sm-reset" onclick="openSetSecret('vless','{{ n.port }}','{{ n.uuid }}')">uuid</button>
-            <button type="button" class="btn-sm{{ '-resume' if (not n.enabled or t.exhausted) else '-warn' }}" data-enabled="{{ 1 if n.enabled else 0 }}" onclick="postToggle(this,'{{ P }}/toggle/vless/{{ n.port }}')">{{ '恢复' if (not n.enabled or t.exhausted) else '暂停' }}</button>
+            <button type="button" class="btn-sm-reset" data-secret="{{ n.uuid }}" onclick="openSetSecret('vless','{{ n.port }}',this.dataset.secret)">UUID</button>
+            <button type="button" class="btn-sm{{ '-warn' if active else '-resume' }}" data-enabled="{{ 1 if active else 0 }}" onclick="postToggle(this,'{{ P }}/toggle/vless/{{ n.port }}')"{% if blocked %} disabled{% endif %}>{{ '暂停' if active else '恢复' }}</button>
             <form method="post" action="{{ P }}/del/vless/{{ n.port }}" style="margin:0;" data-confirm="确定删除该节点？"><button type="submit" class="btn-sm-danger">删除</button></form>
           </div>
         </td>
@@ -951,34 +967,38 @@ DASH_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
       {% endfor %}
       </tbody>
     </table>
-    {% else %}<div class="empty-state">暂无 vless 节点</div>{% endif %}
+    {% else %}<div class="empty-state">暂无 VLESS-REALITY 节点</div>{% endif %}
   </div>
+  {% endif %}
 
+  {% if 'hy2' in allowed or t.hy2 %}
   <div class="panel" id="hy2-panel">
     <div class="panel-head">
       <span>Hysteria2 节点</span>
       <span class="count">{{ t.hy2|length }}</span>
-      <button type="button" class="btn-sm" onclick="openAddHy2()">+ 节 点</button>
+      {% if 'hy2' in allowed %}<button type="button" class="btn-sm" onclick="openAdd('addHy2Modal')">安装节点</button>
+      {% elif not blocked %}<span class="tag">仅管理已有节点</span>{% endif %}
     </div>
     {% if t.hy2 %}
     <table>
       <thead><tr><th>名称</th><th>端口</th><th>安全 · 网络</th><th>SNI</th><th>流量</th><th>状态</th><th>操作</th></tr></thead>
       <tbody>
       {% for h in t.hy2 %}
-      <tr data-node="{{ h.id }}" class="{{ 'paused' if (not h.enabled or t.exhausted) else '' }}">
+      {% set active = h.enabled|default(true) and not blocked %}
+      <tr data-node="{{ h.id }}" class="{{ '' if active else 'paused' }}">
         <td><span class="mono" style="font-weight:600;">{{ h.name or ('hy2' ~ h.port) }}</span></td>
         <td class="mono" data-label="端口">{{ h.port }}</td>
         <td data-label="安全 · 网络">TLS · UDP</td>
         <td class="mono" data-label="SNI">{{ h.sni or '—' }}</td>
         <td data-label="流量"><span class="traffic-up">↑ {{ human(h.used_up|default(0)) }}</span><br><span class="traffic-down">↓ {{ human(h.used_down|default(0)) }}</span></td>
-        <td class="row-state">{% if h.enabled and not t.exhausted %}<span class="tag status-run">运行中</span>{% else %}<span class="tag status-pause">已暂停</span>{% endif %}</td>
+        <td class="row-state">{% if active %}<span class="tag status-run">运行中</span>{% else %}<span class="tag status-pause">已暂停</span>{% endif %}</td>
         <td>
           <div class="row-actions">
             <button type="button" class="btn-sm-reset" data-l="{{ h.link|e }}" onclick="copyText(this.getAttribute('data-l'),'已复制链接')">复制链接</button>
-            <button type="button" class="btn-sm-reset" data-l="{{ h.link|e }}" onclick="showQR(this.getAttribute('data-l'),'{{ (h.name or ('hy2' ~ h.port))|e }}')">二维码</button>
+            <button type="button" class="btn-sm-reset" data-l="{{ h.link|e }}" data-name="{{ h.name or ('hy2' ~ h.port) }}" onclick="showQR(this.dataset.l,this.dataset.name)">二维码</button>
             <button type="button" class="btn-sm-reset" onclick="copyYaml('hy2','{{ h.id }}')">导出YAML</button>
-            <button type="button" class="btn-sm-reset" onclick="openSetSecret('hy2','{{ h.id }}','{{ h.password }}')">密码</button>
-            <button type="button" class="btn-sm{{ '-resume' if (not h.enabled or t.exhausted) else '-warn' }}" data-enabled="{{ 1 if h.enabled else 0 }}" onclick="postToggle(this,'{{ P }}/toggle/hy2/{{ h.id }}')">{{ '恢复' if (not h.enabled or t.exhausted) else '暂停' }}</button>
+            <button type="button" class="btn-sm-reset" data-secret="{{ h.password }}" onclick="openSetSecret('hy2','{{ h.id }}',this.dataset.secret)">密码</button>
+            <button type="button" class="btn-sm{{ '-warn' if active else '-resume' }}" data-enabled="{{ 1 if active else 0 }}" onclick="postToggle(this,'{{ P }}/toggle/hy2/{{ h.id }}')"{% if blocked %} disabled{% endif %}>{{ '暂停' if active else '恢复' }}</button>
             <form method="post" action="{{ P }}/del/hy2/{{ h.id }}" style="margin:0;" data-confirm="确定删除该节点？"><button type="submit" class="btn-sm-danger">删除</button></form>
           </div>
         </td>
@@ -988,46 +1008,54 @@ DASH_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
     </table>
     {% else %}<div class="empty-state">暂无 Hysteria2 节点</div>{% endif %}
   </div>
+  {% endif %}
 
+  {% if 'fwd' in allowed or t.fwd %}
   <div class="panel" id="fwd-panel">
     <div class="panel-head">
-      <span>中转</span>
+      <span>端口转发</span>
       <span class="count">{{ t.fwd|length }}</span>
-      <button type="button" class="btn-sm" onclick="openAddFwd()">+ 转 发</button>
+      {% if 'fwd' in allowed %}<button type="button" class="btn-sm" onclick="openAdd('addFwdModal')">添加转发</button>
+      {% elif not blocked %}<span class="tag">仅管理已有转发</span>{% endif %}
     </div>
     {% if t.fwd %}
     <table>
       <thead><tr><th>名称</th><th>本机端口</th><th>目标</th><th>协议</th><th>流量</th><th>状态</th><th>操作</th></tr></thead>
       <tbody>
       {% for f in t.fwd %}
-      <tr data-node="{{ f.id }}" class="{{ 'paused' if (not f.enabled or t.exhausted) else '' }}">
+      {% set active = f.enabled|default(true) and not blocked %}
+      <tr data-node="{{ f.id }}" class="{{ '' if active else 'paused' }}">
         <td><span class="mono" style="font-weight:600;">{{ f.name or ('fwd' ~ f.listen_port) }}</span></td>
         <td class="mono" data-label="本机端口">{{ f.listen_port }}</td>
         <td class="mono" data-label="目标">{{ f.target_ip }}:{{ f.target_port }}</td>
         <td class="mono" data-label="协议">{% if f.tcp %}TCP{% endif %}{% if f.udp %}+UDP{% endif %}</td>
         <td data-label="流量"><span class="traffic-up">↑ {{ human(f.used_up|default(0)) }}</span><br><span class="traffic-down">↓ {{ human(f.used_down|default(0)) }}</span></td>
-        <td class="row-state">{% if f.enabled and not t.exhausted %}<span class="tag status-run">运行中</span>{% else %}<span class="tag status-pause">已暂停</span>{% endif %}</td>
+        <td class="row-state">{% if active %}<span class="tag status-run">运行中</span>{% else %}<span class="tag status-pause">已暂停</span>{% endif %}</td>
         <td>
           <div class="row-actions">
-            <button type="button" class="btn-sm{{ '-resume' if (not f.enabled or t.exhausted) else '-warn' }}" data-enabled="{{ 1 if f.enabled else 0 }}" onclick="postToggle(this,'{{ P }}/toggle/fwd/{{ f.id }}')">{{ '恢复' if (not f.enabled or t.exhausted) else '暂停' }}</button>
-            <form method="post" action="{{ P }}/del/fwd/{{ f.id }}" style="margin:0;" data-confirm="确定删除该中转？"><button type="submit" class="btn-sm-danger">删除</button></form>
+            <button type="button" class="btn-sm{{ '-warn' if active else '-resume' }}" data-enabled="{{ 1 if active else 0 }}" onclick="postToggle(this,'{{ P }}/toggle/fwd/{{ f.id }}')"{% if blocked %} disabled{% endif %}>{{ '暂停' if active else '恢复' }}</button>
+            <form method="post" action="{{ P }}/del/fwd/{{ f.id }}" style="margin:0;" data-confirm="确定删除该转发规则？"><button type="submit" class="btn-sm-danger">删除</button></form>
           </div>
         </td>
       </tr>
       {% endfor %}
       </tbody>
     </table>
-    {% else %}<div class="empty-state">暂无中转</div>{% endif %}
+    {% else %}<div class="empty-state">暂无端口转发</div>{% endif %}
   </div>
+  {% endif %}
 
-</div>
-
+{% macro port_field(kind, id, label) %}
+  {% set lo, hi = ports[kind] %}
+  <div><label for="{{ id }}">{{ label }}（{{ lo }}-{{ hi }}）</label><input type="number" inputmode="numeric" name="port" id="{{ id }}" min="{{ lo }}" max="{{ hi }}" required></div>
+{% endmacro %}
+{% if 'vless' in allowed %}
 <div class="modal-backdrop" id="addVlessModal"><div class="modal-box" style="width:520px;">
-  <h3>添加 vless 节点</h3>
+  <h3>安装 VLESS-REALITY 节点</h3>
   <form method="post" action="{{ P }}/add/vless">
     <div class="form-grid">
-      <div class="full"><label>节点名称</label><input type="text" name="remark" id="avl-remark" required autocomplete="off" placeholder="vless1"></div>
-      <div><label>端口</label><input type="number" inputmode="numeric" name="port" id="avl-port" min="1" max="65535" required></div>
+      <div class="full"><label>节点名称</label><input type="text" name="remark" id="avl-remark" required autocomplete="off" placeholder="VLESS-REALITY 1"></div>
+      {{ port_field('vless', 'avl-port', 'TCP 端口') }}
       <div class="full"><label>域名 / SNI</label>
         <div style="display:flex;gap:8px;">
           <input type="text" name="sni" id="avl-sni" autocomplete="off" placeholder="www.amazon.com" style="flex:1;min-width:0;">
@@ -1035,17 +1063,19 @@ DASH_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
         </div>
       </div>
     </div>
-    <div class="hint" style="margin-top:10px;">安全 REALITY · 传输 TCP；该节点同时承载 TCP 与 UDP 流量。REALITY 密钥与 UUID 保存时自动生成。</div>
-    <div class="modal-actions" style="margin-top:16px;"><button type="button" class="btn-cancel" onclick="closeModal('addVlessModal')">取消</button><button type="submit" class="btn-sm">保存节点</button></div>
+    <div class="hint" style="margin-top:10px;">安装时自动生成 REALITY 密钥和 UUID，并在 UFW 放行 TCP 端口，备注节点名称和租户名称。</div>
+    <div class="modal-actions" style="margin-top:16px;"><button type="button" class="btn-cancel" onclick="closeModal('addVlessModal')">取消</button><button type="submit" class="btn-sm">安装节点</button></div>
   </form>
 </div></div>
+{% endif %}
 
+{% if 'hy2' in allowed %}
 <div class="modal-backdrop" id="addHy2Modal"><div class="modal-box" style="width:520px;">
-  <h3>添加 Hysteria2 节点</h3>
+  <h3>安装 Hysteria2 节点</h3>
   <form method="post" action="{{ P }}/add/hy2">
     <div class="form-grid">
       <div class="full"><label>节点名称</label><input type="text" name="name" id="ahy-name" required autocomplete="off" placeholder="hy21"></div>
-      <div><label>端口（UDP）</label><input type="number" inputmode="numeric" name="port" id="ahy-port" min="1" max="65535" required></div>
+      {{ port_field('hy2', 'ahy-port', 'UDP 端口') }}
       <div class="full"><label>域名 / SNI</label>
         <div style="display:flex;gap:8px;">
           <input type="text" name="sni" id="ahy-sni" autocomplete="off" placeholder="www.amazon.com" style="flex:1;min-width:0;">
@@ -1053,37 +1083,41 @@ DASH_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
         </div>
       </div>
     </div>
-    <div class="hint" style="margin-top:10px;">证书固定用自签证书，客户端需开启「信任自签证书」；伪装网站自动取 SNI。</div>
-    <div class="modal-actions" style="margin-top:16px;"><button type="button" class="btn-cancel" onclick="closeModal('addHy2Modal')">取消</button><button type="submit" class="btn-sm">保存节点</button></div>
+    <div class="hint" style="margin-top:10px;">节点使用自签证书。安装时自动在 UFW 放行 UDP 端口，备注节点名称和租户名称。</div>
+    <div class="modal-actions" style="margin-top:16px;"><button type="button" class="btn-cancel" onclick="closeModal('addHy2Modal')">取消</button><button type="submit" class="btn-sm">安装节点</button></div>
   </form>
 </div></div>
+{% endif %}
 
+{% if 'fwd' in allowed %}
 <div class="modal-backdrop" id="addFwdModal"><div class="modal-box" style="width:480px;">
-  <h3>添加中转</h3>
+  <h3>添加端口转发</h3>
   <form method="post" action="{{ P }}/add/fwd">
     <div class="form-grid">
       <div class="full"><label>名称</label><input type="text" name="name" id="afd-name" required autocomplete="off" placeholder="fwd1"></div>
-      <div><label>本机端口</label><input type="number" inputmode="numeric" name="port" id="afd-port" min="1" max="65535" required></div>
+      {{ port_field('fwd', 'afd-port', '本机端口') }}
       <div><label>目标端口</label><input type="number" inputmode="numeric" name="target_port" id="afd-tport" min="1" max="65535" required placeholder="443"></div>
       <div class="full"><label>目标 IP / 域名</label><input type="text" name="target_ip" id="afd-tip" required autocomplete="off" placeholder="1.2.3.4"></div>
     </div>
-    <div class="hint" style="margin-top:10px;">纯转发，自动 TCP + UDP，只搬运字节不处理数据。</div>
+    <div class="hint" style="margin-top:10px;">自动在 UFW 放行 TCP 和 UDP 端口，备注转发名称和租户名称。</div>
     <div class="modal-actions" style="margin-top:16px;"><button type="button" class="btn-cancel" onclick="closeModal('addFwdModal')">取消</button><button type="submit" class="btn-sm">保存</button></div>
   </form>
 </div></div>
+{% endif %}
+</main>
 
 <div class="modal-backdrop" id="secretModal"><div class="modal-box" style="width:480px;">
-  <h3 id="ssTitle">修改 uuid / 密码</h3>
+  <h3 id="ssTitle">修改 UUID / 密码</h3>
   <form method="post" id="ssForm">
     <div class="form-grid">
-      <div class="full"><label>新 uuid / 密码</label>
+      <div class="full"><label>新 UUID / 密码</label>
         <div style="display:flex;gap:8px;">
           <input type="text" name="newpass" id="ss-pass" required autocomplete="off" spellcheck="false" style="flex:1;min-width:0;font-family:'SFMono-Regular',Consolas,monospace;">
           <button type="button" class="btn-sm-reset" onclick="genSecret()" style="flex-shrink:0;margin-top:0;">生成</button>
         </div>
       </div>
     </div>
-    <div class="hint" style="margin-top:10px;" id="ssHint">vless 用 UUID 格式。</div>
+    <div class="hint" style="margin-top:10px;" id="ssHint"></div>
     <div class="modal-actions" style="margin-top:16px;"><button type="button" class="btn-cancel" onclick="closeModal('secretModal')">取消</button><button type="submit" class="btn-sm">确认修改</button></div>
   </form>
 </div></div>
@@ -1096,13 +1130,21 @@ DASH_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 </div></div>
 
 <script>
-var P = "{{ P }}";
+var P = {{ P|tojson }};
 var SITES = {{ sites | tojson }};
-function rndSite(){ return SITES[Math.floor(Math.random()*SITES.length)]; }
-function rndPort(kind){
-  var r = kind==='hy2' ? [30000,30999] : (kind==='fwd' ? [22000,29999] : [21000,21999]);
-  return r[0] + Math.floor(Math.random()*(r[1]-r[0]+1));
+const themeBtn=document.getElementById('themeBtn');
+function applyTheme(dark){
+  document.documentElement.classList.toggle('dark',dark);
+  themeBtn.textContent=dark?'☀':'☾';
+  themeBtn.setAttribute('aria-pressed',String(dark));
 }
+try { applyTheme(localStorage.getItem('panel_theme')==='dark'); } catch(e) { applyTheme(false); }
+themeBtn.onclick=function(){
+  const dark=!document.documentElement.classList.contains('dark');
+  applyTheme(dark);
+  try { localStorage.setItem('panel_theme',dark?'dark':'light'); } catch(e) {}
+};
+function rndSite(){ return SITES[Math.floor(Math.random()*SITES.length)]; }
 function showToast(msg, ok){
   if(!window._toastEl){ window._toastEl = document.createElement('div'); window._toastEl.id = 'async-toast'; document.body.appendChild(window._toastEl); }
   window._toastEl.textContent = msg;
@@ -1146,22 +1188,13 @@ async function copyYaml(kind, key){
 }
 function openModal(id){ document.getElementById(id).classList.add('open'); }
 function closeModal(id){ document.getElementById(id).classList.remove('open'); }
-function openAddVless(){
-  document.getElementById('addVlessModal').querySelector('form').reset();
-  document.getElementById('avl-port').value = rndPort('vless');
-  document.getElementById('avl-sni').value = rndSite();
-  openModal('addVlessModal');
-}
-function openAddHy2(){
-  document.getElementById('addHy2Modal').querySelector('form').reset();
-  document.getElementById('ahy-port').value = rndPort('hy2');
-  document.getElementById('ahy-sni').value = rndSite();
-  openModal('addHy2Modal');
-}
-function openAddFwd(){
-  document.getElementById('addFwdModal').querySelector('form').reset();
-  document.getElementById('afd-port').value = rndPort('fwd');
-  openModal('addFwdModal');
+function openAdd(id){
+  const form=document.getElementById(id).querySelector('form');
+  form.reset();
+  const port=form.elements.port;
+  port.value=Number(port.min)+Math.floor(Math.random()*(port.max-port.min+1));
+  if(form.elements.sni) form.elements.sni.value=rndSite();
+  openModal(id);
 }
 function genSecret(){
   var v = (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
@@ -1169,7 +1202,7 @@ function genSecret(){
   document.getElementById('ss-pass').value = v;
 }
 function openSetSecret(kind,key,val){
-  document.getElementById('ssTitle').textContent = (kind==='vless' ? '修改 vless UUID' : '修改 hy2 密码');
+  document.getElementById('ssTitle').textContent = (kind==='vless' ? '修改节点 UUID' : '修改节点密码');
   document.getElementById('ssHint').textContent = (kind==='vless' ? 'UUID 格式；点「生成」随机生成。' : '点「生成」随机生成密码。');
   document.getElementById('ss-pass').value = val || '';
   document.getElementById('ssForm').setAttribute('action', P + '/setsecret/' + kind + '/' + key);
@@ -1226,23 +1259,20 @@ document.addEventListener('submit',async function(e){
   if(submit) submit.disabled=true;
   try {
     const r=await fetch(f.action,{method:'POST',headers:{'X-Limit-Panel':'1'},body:new FormData(f)});
+    if(r.status===403){ location.reload(); return; }
     if(!r.ok){const d=await r.json(); throw Error(d.msg || '操作失败')}
     const dom=new DOMParser().parseFromString(await r.text(),'text/html');
     const result=dom.querySelector('#op-result');
     if(!result) throw Error('请刷新并重新登录');
     if(result.dataset.ok!=='1') throw Error(result.textContent);
-    const parts=new URL(f.action).pathname.split('/');
-    const kind=parts[3];
-    const panel=kind+'-panel';
-    document.getElementById(panel).replaceWith(dom.getElementById(panel));
-    renderSection();
-    const modal=f.closest('.modal-backdrop'); if(modal) closeModal(modal.id);
+    // Grants can change between requests; a deleted node may remove its whole panel.
+    document.getElementById('tenant-content').replaceWith(dom.getElementById('tenant-content'));
+    const modal=f.closest('.modal-backdrop'); if(modal) modal.classList.remove('open');
     showToast(result.textContent); pollTraffic();
   } catch(err){showToast(err.message || '请刷新核对状态',false)}
   finally{delete f.dataset.busy;if(submit)submit.disabled=false}
 },true);
 </script>
-<script>""" + SIDEBAR_JS + r"""</script>
 </body></html>"""
 
 
@@ -1271,7 +1301,9 @@ def index(pt):
             version = version_file.read(64).strip()
     except OSError:
         version = "版本未知"
+    blocked = _tenant_block(t)
     return render_template_string(DASH_TPL, version=version, css=BASE_CSS, t=t, P="/" + pt,
+                                  blocked=blocked, allowed=set() if blocked else _allowed_protocols(t), ports=PROTOCOL_PORTS,
                                   used_h=human(used), quota_h=human(q), pct=pct, sites=SITES,
                                   qrlib=QRLIB, human=human, flash_msg=flash_msg, flash_ok=flash_ok)
 
@@ -1303,8 +1335,9 @@ def login(pt):
 @app.route("/<pt>/logout")
 def logout(pt):
     t = _tenant_by_req(pt)
-    if t:
-        session.pop("auth:" + t["id"], None)
+    if not t:
+        return 'not found', 404
+    session.pop("auth:" + t["id"], None)
     return redirect("/%s/login" % pt)
 
 
@@ -1329,7 +1362,7 @@ def _mutate(tid, fn):
             return None
         import copy
         original = copy.deepcopy(ts)
-        fn(t)
+        fn(t, ts)
         if ts != original:
             try:
                 if _sig(ts) != _sig(original):
@@ -1341,6 +1374,8 @@ def _mutate(tid, fn):
                     apply_all(original)
                 except Exception:
                     app.logger.exception("Could not restore tenant services")
+                if isinstance(err, ApplyError):
+                    raise
                 raise ApplyError("操作失败，请核对节点和服务状态") from err
         return t
 
@@ -1365,7 +1400,7 @@ def toggle(pt, kind, key):
     if target not in ("0", "1") or not re.fullmatch(r"[a-f0-9]{32}", rid):
         return jsonify(ok=False, msg="请刷新面板后重试"), 400
     wanted = target == "1"
-    def fn(x):
+    def fn(x, _ts):
         node = _find_node(x, kind, key)
         if node is None:
             raise LookupError()
@@ -1391,7 +1426,7 @@ def del_node(pt, kind, key):
     t = _need(pt)
     if not t:
         return redirect("/%s/login" % pt)
-    def fn(x):
+    def fn(x, _ts):
         x["retired_up"] = int(x.get("retired_up", 0))
         x["retired_down"] = int(x.get("retired_down", 0))
         def _retire(item):
@@ -1417,48 +1452,103 @@ def del_node(pt, kind, key):
     return redirect("/%s/" % pt)
 
 
-@app.route("/<pt>/add/vless", methods=["POST"])
-def add_vless(pt):
+def _ensure_api_port(ts, t):
+    # A first installation may arrive before the collector assigns the stats API.
+    if not t.get("api_port"):
+        used = {int(x["api_port"]) for x in ts if x.get("api_port")}
+        for port in range(XRAY_API_BASE, XRAY_API_MAX + 1):
+            if port not in used and _port_free(port, udp=False):
+                t["api_port"] = port
+                return
+        raise RuntimeError("没有可用的统计端口，请联系管理员。")
+
+
+class InstallDenied(Exception):
+    pass
+
+
+def _check_install(t, kind):
+    block = _tenant_block(t)
+    if block:
+        raise InstallDenied(block)
+    if kind not in _allowed_protocols(t):
+        raise InstallDenied("未获授权，无法新增此类节点或端口转发。请联系管理员。")
+
+
+def _install(pt, kind, build):
     t = _need(pt)
     if not t:
         return redirect("/%s/login" % pt)
-    ts = load_tenants()
+
+    def add(current, ts):
+        # The admin and collector also write tenants.json. Check grants and reserve
+        # ports against their latest state, under the same lock as apply + save.
+        _check_install(current, kind)
+        port = check_port(ts, request.form.get("port"), tcp=kind != "hy2", udp=kind != "vless",
+                          rng=PROTOCOL_PORTS[kind])
+        node = build(ts, port)
+        node["ui_creator"] = current["name"]
+        if kind != "hy2":
+            _ensure_api_port(ts, current)
+        current.setdefault(kind, []).append(node)
+
     try:
-        port = check_port(ts, request.form.get("port"), tcp=True, udp=False, rng=VLESS_RANGE)
-    except Exception as e:
-        _set_flash(str(e), False); return redirect("/%s/" % pt)
-    rm = (request.form.get("remark") or "").strip() or ("vless%d" % port)
+        _check_install(t, kind)
+        origin = request.host_url.rstrip('/')
+        if (request.headers.get('X-Limit-Panel') != '1' or
+                request.headers.get('Sec-Fetch-Site', 'same-origin') != 'same-origin' or
+                request.headers.get('Origin', origin) != origin):
+            raise InstallDenied('请从租户面板重新发起操作')
+        if _mutate(t["id"], add) is None:
+            return redirect("/%s/login" % pt)
+    except InstallDenied as err:
+        _set_flash(str(err), False)
+        if request.headers.get("X-Limit-Panel"):
+            return jsonify(ok=False, msg=str(err)), 403
+        return index(pt), 403
+    except RuntimeError as err:
+        _set_flash(str(err), False)
+    else:
+        _set_flash("已添加端口转发" if kind == "fwd" else "节点已安装")
+    return redirect("/%s/" % pt)
+
+
+def _node_sni():
     sni = (request.form.get("sni") or "").strip() or _rand_site()
-    security = "reality"
-    priv = pub = ""
+    if len(sni) > 253 or not all(re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label)
+                                 for label in sni.split(".")):
+        raise RuntimeError("请填写有效的 SNI 域名")
+    return sni
+
+
+@app.route("/<pt>/add/vless", methods=["POST"])
+def add_vless(pt):
+    return _install(pt, "vless", _new_vless)
+
+
+def _new_vless(_ts, port):
+    rm = (request.form.get("remark") or "").strip() or ("VLESS-REALITY %d" % port)
+    sni = _node_sni()
     try:
         priv, pub = gen_reality_keys()
+        if not priv or not pub:
+            raise ValueError()
     except Exception:
-        security = "none"
-    node = {"port": port, "remark": rm, "security": security, "network": "tcp", "sni": sni,
+        raise RuntimeError("生成 REALITY 密钥失败，未安装节点。请联系管理员检查 Xray。") from None
+    return {"port": port, "remark": rm, "security": "reality", "network": "tcp", "sni": sni,
+            "reality_private": priv, "reality_public": pub, "short_id": secrets.token_hex(8),
             "dest": sni + ":443", "uuid": str(uuid.uuid4()), "enabled": True,
             "last_up": 0, "last_down": 0, "used_up": 0, "used_down": 0}
-    if security == "reality":
-        node["reality_private"] = priv
-        node["reality_public"] = pub
-        node["short_id"] = secrets.token_hex(8)
-    _mutate(t["id"], lambda x: x.setdefault("vless", []).append(node))
-    _set_flash("节点已添加")
-    return redirect("/%s/" % pt)
 
 
 @app.route("/<pt>/add/hy2", methods=["POST"])
 def add_hy2(pt):
-    t = _need(pt)
-    if not t:
-        return redirect("/%s/login" % pt)
-    ts = load_tenants()
-    try:
-        port = check_port(ts, request.form.get("port"), tcp=False, udp=True, rng=HY2_RANGE)
-    except Exception as e:
-        _set_flash(str(e), False); return redirect("/%s/" % pt)
+    return _install(pt, "hy2", _new_hy2)
+
+
+def _new_hy2(ts, port):
     name = (request.form.get("name") or "").strip() or ("hy2%d" % port)
-    sni = (request.form.get("sni") or "").strip() or _rand_site()
+    sni = _node_sni()
     used_stats = set()
     for t2 in ts:
         for h2 in t2.get("hy2", []):
@@ -1473,38 +1563,30 @@ def add_hy2(pt):
         sp += 1
         if sp > 31999:
             sp = 31000
+    else:
+        raise RuntimeError("没有可用的 Hysteria2 统计端口，请联系管理员。")
     nid = uuid.uuid4().hex[:6]
-    node = {"id": nid, "name": name, "port": port, "sni": sni, "masquerade": "https://" + sni,
+    return {"id": nid, "name": name, "port": port, "sni": sni, "masquerade": "https://" + sni,
             "listen": "127.0.0.1:%d" % sp,
             "secret": secrets.token_hex(16), "password": uuid.uuid4().hex, "enabled": True,
             "last_up": 0, "last_down": 0, "used_up": 0, "used_down": 0}
-    _mutate(t["id"], lambda x: x.setdefault("hy2", []).append(node))
-    _set_flash("节点已添加")
-    return redirect("/%s/" % pt)
 
 
 @app.route("/<pt>/add/fwd", methods=["POST"])
 def add_fwd(pt):
-    t = _need(pt)
-    if not t:
-        return redirect("/%s/login" % pt)
+    return _install(pt, "fwd", _new_fwd)
+
+
+def _new_fwd(_ts, port):
     tip = (request.form.get("target_ip") or "").strip()
     tp = (request.form.get("target_port") or "").strip()
-    if not tip or not tp.isdigit():
-        _set_flash("目标 IP / 端口必填", False); return redirect("/%s/" % pt)
-    ts = load_tenants()
-    try:
-        port = check_port(ts, request.form.get("port"), tcp=True, udp=True, rng=FWD_RANGE)
-    except Exception as e:
-        _set_flash(str(e), False); return redirect("/%s/" % pt)
+    if not tip or not re.fullmatch(r"[0-9]{1,5}", tp) or not 1 <= int(tp) <= 65535:
+        raise RuntimeError("请填写目标 IP 或域名，目标端口必须在 1-65535 范围内")
     name = (request.form.get("name") or "").strip() or ("fwd%d" % port)
     fid = uuid.uuid4().hex[:8]
-    rule = {"id": fid, "name": name, "listen_port": port, "target_ip": tip, "target_port": int(tp),
+    return {"id": fid, "name": name, "listen_port": port, "target_ip": tip, "target_port": int(tp),
             "tcp": True, "udp": True, "enabled": True,
             "last_up": 0, "last_down": 0, "used_up": 0, "used_down": 0}
-    _mutate(t["id"], lambda x: x.setdefault("fwd", []).append(rule))
-    _set_flash("中转已添加")
-    return redirect("/%s/" % pt)
 
 
 @app.route("/<pt>/setsecret/<kind>/<key>", methods=["POST"])
@@ -1514,7 +1596,7 @@ def set_secret(pt, kind, key):
         return redirect("/%s/login" % pt)
     val = (request.form.get("newpass") or "").strip()
     if val:
-        def fn(x):
+        def fn(x, _ts):
             n = _find_node(x, kind, key)
             if n is None:
                 return
@@ -1538,7 +1620,7 @@ def export_yaml(pt, kind, key):
     lines = ["proxies:"]
     if kind == "vless":
         sec = n.get("security", "none")
-        nm = (n.get("remark") or ("vless%d" % n["port"])).replace(":", "-")
+        nm = (n.get("remark") or ("VLESS-REALITY %d" % n["port"])).replace(":", "-")
         lines += ["  - name: \"%s\"" % nm, "    type: vless", "    server: %s" % SERVER_IP,
                   "    port: %d" % int(n["port"]), "    uuid: %s" % n["uuid"],
                   "    network: %s" % n.get("network", "tcp"), "    udp: true",

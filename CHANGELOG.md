@@ -1,5 +1,46 @@
 # 更新日志
 
+## v1.1.7 · 2026-12-18
+
+### 节点安装与租户权限
+
+- **按需安装节点**：全新部署只准备公共引擎和面板，不再创建默认节点、示例用户或预开放节点端口。管理员可在「节点管理」安装 VLESS-REALITY 和 Hysteria2，升级保留原有节点及用户。
+- **租户创建权限**：创建或编辑租户时分别授权 VLESS-REALITY、Hysteria2 和端口转发。新租户默认未授权，旧租户保留原权限。租户面板改为单页，撤销新增权限不删除已有节点。
+- **节点防火墙**：新节点按监听协议自动放行，备注标明协议、名称及创建者。删除节点时只移除仍符合托管标记的规则，不覆盖手动访问限制。
+
+### 安全管理与访问日志
+
+- **Limit 租户**：开启时检查共享端口放行状态，展示每个入口的本机转发情况。防火墙标注共享端口，删除放行规则前明确警告。新增可撤销的「仅租户入口转发」策略，支持限制 IPv4 来源；新装不再自动向公网开放共享端口。
+- **Fail2ban**：计划任务支持立即或定时单次卸载，保留配置。新增中文全局和 SSH 防护设置，可以调整端口、最大尝试次数、发现周期、封禁时间、白名单和 SSH 防护开关。保存前后检查配置，重载失败尝试回滚。
+- **访问日志**：按来源和 IP 查看主面板、租户面板、SSH 登录和 UFW 已记录的入站事件，使用本地数据库估算 IP 归属地。面板访问记录从升级后开始收集。
+
+### 升级提示
+
+先创建服务器快照或备份，再以 root 执行 `huilang v1.1.7`。无需卸载，升级会短暂重启部分服务。升级后请核对租户创建权限、共享端口策略和云安全组。详见[服务器更新说明](DEPLOY.md#5-更新与卸载)。
+
+### v1.1.7 界面预览
+
+以下截图均使用演示数据，点击图片可查看原图。
+
+| 创建租户 · 分配协议权限 | 租户首页 · 查看流量与节点 |
+| --- | --- |
+| ![电脑端创建租户，授权 VLESS-REALITY 和 Hysteria2](docs/screenshots/v1.1.7/grant-desktop.png) | ![电脑端租户单页首页](docs/screenshots/v1.1.7/tenant-home-desktop.png) |
+| **防火墙 · 查看节点和创建者** | **Limit 租户 · 检查入口放行策略** |
+| ![电脑端开放端口和节点备注](docs/screenshots/v1.1.7/node-ports-desktop.png) | ![电脑端租户入口与共享端口状态](docs/screenshots/v1.1.7/tenant-access-desktop.png) |
+| **Fail2ban · 设置 SSH 防护** | **访问日志 · 按来源和 IP 筛选** |
+| ![电脑端 Fail2ban 全局和 SSH 设置](docs/screenshots/v1.1.7/config-desktop.png) | ![电脑端访问日志与 IP 归属地](docs/screenshots/v1.1.7/logs-desktop.png) |
+
+<details>
+<summary>展开手机端预览（6 张）</summary>
+
+| 创建租户 | 租户首页 | 节点端口 |
+| --- | --- | --- |
+| ![手机端租户协议授权](docs/screenshots/v1.1.7/grant-mobile.png) | ![手机端租户单页首页](docs/screenshots/v1.1.7/tenant-home-mobile.png) | ![手机端开放端口和节点备注](docs/screenshots/v1.1.7/node-ports-mobile.png) |
+| **租户入口** | **Fail2ban** | **访问日志** |
+| ![手机端共享端口状态](docs/screenshots/v1.1.7/tenant-access-mobile.png) | ![手机端 SSH 防护设置](docs/screenshots/v1.1.7/config-mobile.png) | ![手机端访问日志与 IP 归属地](docs/screenshots/v1.1.7/logs-mobile.png) |
+
+</details>
+
 ## v1.1.6 · 2026-12-18
 
 ### 修复 Limit 租户登录地址打不开的问题

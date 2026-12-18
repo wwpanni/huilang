@@ -4,7 +4,7 @@ from pathlib import Path as P
 from unittest.mock import patch
 
 assert os.stat('/proc/self/ns/net').st_ino != os.stat('/proc/1/ns/net').st_ino
-sys.path[:0] = [str(P('recovery').resolve()), str(P('limit').resolve())]
+sys.path[:0] = [str(P('recovery').resolve()), str(P('limit').resolve()), str(P.cwd())]
 import firewall as fw
 
 def cmd(*args):

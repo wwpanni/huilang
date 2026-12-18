@@ -9,8 +9,11 @@
   <div class="ops-note" id="task-clock"></div>
   <div class="ops-bar install-card">
     <div><strong>Fail2ban</strong><p id="install-info">正在检查安装状态…</p></div>
-    <button id="install-btn" class="btn-sm" type="button" disabled>一键安装 Fail2ban</button>
-    <a id="guard-link" href="#fail2ban" hidden>管理 Fail2ban →</a>
+    <div class="ops-actions">
+      <button id="install-btn" class="btn-sm" type="button" disabled>一键安装 Fail2ban</button>
+      <button id="uninstall-btn" class="btn-sm-danger" type="button" hidden>卸载 Fail2ban</button>
+      <a id="guard-link" href="#fail2ban" hidden>管理 Fail2ban →</a>
+    </div>
   </div>
   <div class="tab-strip" id="task-tabs">
     <button type="button" data-tab="list" aria-pressed="true">任务列表</button>
@@ -29,6 +32,7 @@
             <option value="firewall_save">保存防火墙快照</option>
             <option value="cert_renew">检查面板证书续期</option>
             <option value="install_fail2ban">安装 Fail2ban</option>
+            <option value="uninstall_fail2ban">卸载 Fail2ban（保留配置）</option>
           </select>
         </div>
         <div class="full"><label for="task-name">任务名称</label><input type="text" id="task-name" name="name" maxlength="60" placeholder="选填，默认使用任务类型"></div>
@@ -55,9 +59,14 @@
 
 <section class="panel ops-panel" id="guard-panel" hidden>
   <div class="panel-head"><span>Fail2ban</span><span id="guard-state" class="tag"></span>
-    <div class="ph-actions"><button type="button" class="btn-sm-reset" onclick="loadGuard()">刷新</button></div>
+    <div class="ph-actions"><button type="button" class="btn-sm-reset" onclick="loadGuard()">刷新状态</button></div>
   </div>
   <div class="ops-note" id="guard-info"></div>
+  <div class="tab-strip" id="guard-tabs" hidden>
+    <button type="button" data-tab="overview" aria-pressed="true">服务与封禁</button>
+    <button type="button" data-tab="config" aria-pressed="false">防护配置</button>
+  </div>
+  <div id="guard-overview">
   <div class="ops-bar" id="guard-controls"></div>
   <div id="guard-jails"></div>
   <form id="guard-ban" class="ops-bar" hidden>
@@ -66,4 +75,78 @@
     <button class="btn-sm-danger">封禁 IP</button>
   </form>
   <div id="guard-bans"></div>
+  </div>
+  <div id="guard-config" hidden>
+    <div class="ops-bar">
+      <div class="ops-copy"><strong>防护参数</strong><p>只修改下方字段。封禁方式和日志源沿用当前系统配置。</p></div>
+      <button type="button" id="config-example" class="btn-sm-reset" disabled>填入示例值</button>
+      <button type="button" id="config-read" class="btn-sm-reset">重新读取</button>
+    </div>
+    <div id="config-message" class="ops-note" role="status"></div>
+    <form id="config-form" hidden>
+      <div class="settings-grid">
+        <fieldset class="settings-card">
+          <legend>全局默认值 <small>DEFAULT</small></legend>
+          <p>对未单独设定参数的防护规则生效。</p>
+          <div class="form-grid">
+            <div class="full"><label for="defaults-maxretry">最大尝试次数</label><input id="defaults-maxretry" type="number" min="1" max="10000" required></div>
+            <div><label for="defaults-findtime">发现周期（秒）</label><input id="defaults-findtime" type="number" min="1" max="315360000" required></div>
+            <div><label for="defaults-bantime">封禁时间（秒）</label><input id="defaults-bantime" type="number" min="-1" max="315360000" required></div>
+          </div>
+          <p class="settings-preview" id="defaults-preview"></p>
+        </fieldset>
+        <fieldset class="settings-card">
+          <legend>SSH 登录防护 <small>sshd</small></legend>
+          <p>端口应与 SSH 服务一致，修改这里不会更改 SSH 监听端口。</p>
+          <div class="form-grid">
+            <div><label for="sshd-enabled">防护状态</label><select id="sshd-enabled"><option value="on">启用</option><option value="off">停用</option></select></div>
+            <div><label for="sshd-port">端口（逗号分隔，最多 15 个）</label><input id="sshd-port" type="text" required maxlength="512" placeholder="22,2222"></div>
+            <div class="full"><label for="sshd-maxretry">最大尝试次数</label><input id="sshd-maxretry" type="number" min="1" max="10000" required></div>
+            <div><label for="sshd-findtime">发现周期（秒）</label><input id="sshd-findtime" type="number" min="1" max="315360000" required></div>
+            <div><label for="sshd-bantime">封禁时间（秒）</label><input id="sshd-bantime" type="number" min="-1" max="315360000" required></div>
+            <div class="full"><label for="sshd-ignoreip">白名单（IP 或网段，空格分隔）</label><input id="sshd-ignoreip" type="text" maxlength="4096" placeholder="127.0.0.1/8 ::1" autocomplete="off"></div>
+          </div>
+          <p class="settings-preview" id="sshd-preview"></p>
+        </fieldset>
+      </div>
+      <div class="ops-bar"><div class="ops-copy"><strong>封禁时间填 -1 表示永久封禁</strong><p>保存前请核对 SSH 端口和白名单，避免将自己锁在服务器外。服务未运行时，配置在下次启动后生效。</p></div>
+        <button type="submit" class="btn-sm">检查并保存</button>
+      </div>
+    </form>
+  </div>
 </section>
+
+<section class="panel ops-panel" id="access-panel" hidden>
+  <div class="panel-head"><span>访问日志</span><span class="count" id="access-count"></span>
+    <div class="ph-actions"><button type="button" class="btn-sm-reset" onclick="loadAccessLogs()">刷新</button></div>
+  </div>
+  <form class="ops-bar" id="access-filter">
+    <select aria-label="日志来源" name="source">
+      <option value="all">全部来源</option><option value="panel">主面板</option><option value="tenant">租户面板</option>
+      <option value="ssh">SSH 登录</option><option value="firewall">UFW 防火墙</option>
+    </select>
+    <input name="ip" type="text" aria-label="来源 IP" maxlength="45" placeholder="按完整 IPv4 或 IPv6 筛选" autocomplete="off">
+    <select name="limit" aria-label="显示条数"><option value="50">最近 50 条</option><option value="100">最近 100 条</option><option value="200">最近 200 条</option></select>
+    <button class="btn-sm" type="submit">查询</button><button class="btn-sm-reset" type="reset">重置</button>
+  </form>
+  <div class="ops-note">记录主面板与租户面板访问、SSH 登录和 UFW 已记录的入站事件，不包含所有网络连接。IP 归属地为离线估算，不代表访客实际位置。</div>
+  <div id="access-info" class="ops-note" role="status"></div>
+  <div id="access-results"></div>
+</section>
+
+<div class="modal-backdrop" id="limit-modal" role="dialog" aria-modal="true" aria-labelledby="limit-title">
+  <div class="modal-box">
+    <h3 id="limit-title">Limit 租户共享端口</h3>
+    <form id="limit-form">
+      <div class="form-grid">
+        <div id="limit-explain" class="full hint"></div>
+        <div class="full"><label for="limit-mode">共享端口访问策略</label>
+          <select id="limit-mode"><option value="restricted">仅租户入口转发 · 指定来源</option><option value="any">仅租户入口转发 · 所有 IPv4 来源</option><option value="disable">移除专用策略 · 恢复普通 UFW 规则</option></select>
+        </div>
+        <div class="full"><label for="limit-source">允许的来源 IPv4 或 CIDR 网段</label><input type="text" id="limit-source" maxlength="18" required autocomplete="off"></div>
+        <div id="limit-effect" class="full hint"></div>
+      </div>
+      <div class="modal-actions"><button class="btn-cancel" type="button" onclick="closeOpenModal()">取消</button><button class="btn-sm" type="submit">确认策略</button></div>
+    </form>
+  </div>
+</div>

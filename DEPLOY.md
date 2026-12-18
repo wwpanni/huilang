@@ -2,8 +2,8 @@
 
 本文说明如何把 HuiLang 部署到一台全新的 Debian/Ubuntu VPS。安装脚本会安装并配置：
 
-- Xray-core（VLESS/REALITY，默认 443）
-- Hysteria2（默认 443/UDP）
+- Xray-core（VLESS-REALITY、端口转发，初始只有本机统计接口）
+- Hysteria2（公共引擎、证书和服务模板，初始没有节点实例）
 - 主面板 `huilang-main`（root 运行，随机端口 + 随机路径）
 - 多租户（Limit）面板 `huilang-limit`（非 root 用户 `limitpanel`）
 - 防火墙快照服务 `huilang-firewall.service`
@@ -20,9 +20,9 @@
 - 云厂商安全组/防火墙放行：
   - SSH 端口；
   - `80/tcp`（Let's Encrypt HTTP-01 验证和后续自动续期都需要；没有这个端口时会退回自签证书）；
-  - `443/tcp`、`443/udp`；
   - 安装输出里的主面板端口；
-  - 租户节点端口（后端会自动调整 ufw，但云安全组需要你自行放行）。
+  - 启用 Limit 后，为各租户授权来源放行其实际登录入口 TCP 端口，而非共享端口；
+  - 创建节点后按需放行实际监听端口。无需预开 `443` 或整段租户端口。面板只管理本机 UFW，不会修改云安全组。
 - 内核支持网络命名空间（`unshare --net`），系统使用 `iptables`/`ip6tables`；不要启用原生的 `nftables.service`（脚本会检测并拒绝）。
 - 把代码放到你的 GitHub 仓库 `wwpanni/huilang` 的 `main` 分支，或者按下面“方式 B”直接上传源码。
 
@@ -102,7 +102,8 @@ chmod +x /usr/local/bin/huilang
 ```bash
 # 核心单元
 systemctl is-active xray huilang-main huilang-limit-helper huilang-firewall.service
-systemctl is-active huilang-hysteria@hy2-443
+# 仅查看已创建的实例；全新安装没有输出是正常的
+systemctl list-units --all 'huilang-hysteria@*.service'
 
 # Limit 面板默认暂停，需要到主面板打开“limit 总开关”
 systemctl is-active huilang-limit || true
@@ -121,9 +122,13 @@ openssl x509 -in /opt/huilang/main/tls.crt -noout -issuer -enddate
 
 1. 打开主面板地址，用安装输出里的用户名/密码登录；
 2. 登录后可在右上角「修改账号」中修改登录用户名和密码（只改一项时，另一项留空即可）；
-3. 确认状态卡片正常，VLESS/Hysteria2 节点存在；
-4. 在主面板添加用户/节点；需要多租户时再打开 Limit 总开关、创建租户；
-5. 尽快在「安全 → 防火墙」中把面板端口限制为自己的 IP。
+3. 先在「安全 → 防火墙」中确认自己的管理 IP 可以访问，再按需限制面板端口；
+4. 全新安装时，默认没有节点或代理用户。「节点管理 → VLESS-REALITY / Hysteria2 → 安装节点」后，在「用户管理」创建并绑定用户。Hysteria2 在绑定首位可用用户前显示「待绑定用户」；
+5. 需要多租户时，开启「Limit 租户」总开关，点击「创建租户」，勾选允许创建的协议。租户登录后直接在首页安装获准的节点，不需要单独绑定用户。
+
+**验证节点授权与防火墙**：新租户默认没有新增权限。可先只选 Hysteria2，确认空租户首页只显示流量和 Hysteria2；然后用「创建权限」修改并刷新租户首页。旧租户保留原有权限。撤销权限只阻止新增，不停用或删除已有节点。
+
+在「安全 → 防火墙 → 开放端口」或 `ufw status numbered` 核对节点备注和创建者。VLESS-REALITY 放行 TCP，Hysteria2 放行 UDP，端口转发放行 TCP 和 UDP。自动规则面向所有来源；如要限制来源，请先核对云安全组。已有手动端口规则不会自动放宽。主面板如提示 UFW 同步失败，节点可能已经保存，请不要重复创建；租户安装失败会尝试回滚。删除节点后请检查手动修改的规则和云安全组。
 
 ## 5. 更新与卸载
 
@@ -148,7 +153,7 @@ huilang
 **更新到指定版本**（仅在 GitHub 已创建对应标签时可用，修改页面版本号不会自动创建标签）：
 
 ```bash
-huilang v1.1.6
+huilang v1.1.7
 ```
 
 如果提示 `huilang: command not found`，可重新运行[一键安装命令](#2-方式-a发布到-github-后一键安装)更新到 `main`。更新完成后执行 `systemctl is-active huilang-main xray`，两项都应显示 `active`。如已开启 Limit，再检查 `systemctl is-active huilang-limit`。刷新原面板地址，确认版本号和用户、节点、流量数据。
@@ -156,8 +161,15 @@ huilang v1.1.6
 **验证 Limit 租户登录**：如已开启 Limit，执行 `systemctl is-active huilang-limit huilang-limit-helper`，两项都应显示 `active`。在主面板的「Limit 租户管理」中点击已有租户的端口号，再用「复制地址」在新窗口打开。两种方式应进入同一 HTTPS 登录页，无需重建租户。
 
 - 如果显示端口同步未确认，说明租户变更已保存。稍后再试，仍失败可查看 `journalctl -u huilang-limit -u huilang-limit-helper -n 50 --no-pager`。
+- 「Limit 租户」中的入口端口下方应显示指向共享端口的箭头。如果没有 UFW 放行规则，点击「设置放行策略」。例如浏览器访问 `44768`，本机重定向到 `59310` 后才进入 UFW 入站过滤，所以只放行 `44768` 通常无效。两个端口均为示例，实际值见面板。
 - 如果连接超时，核对链接里的主机名或 IPv4 地址以及云安全组。云安全组收到的是链接中的租户 TCP 端口，而不是服务器内部重定向后的共享端口。只允许需要的来源和端口，不要开放整个端口段。
 - 如果浏览器提示证书错误，核对证书是否有效并覆盖链接中的地址。请勿忽略证书警告后输入密码。
+
+**Limit 共享端口策略**：新装不再直接对所有来源放行共享端口。升级保留普通规则，不自动扩大访问范围。开启总开关只检查，放行需管理员确认。
+
+- 仅支持本项目标准 IPv4 入口（40000–49999）及共享端口（50000–60000）。选择「仅租户入口转发」后，直连共享端口会被拦截；指定来源时，只接受一个 IPv4 地址或规范 CIDR 网段。若多个租户的公网来源不同，先确认策略涵盖所有授权来源；选择「所有 IPv4 来源」会扩大入口的访问范围，务必核对云安全组。
+- 面板在 `/etc/ufw/after.rules` 的 `filter` 表中追加带标记的托管段，不覆盖普通 UFW 规则。专用策略拦截直接入站，允许符合条件的重定向流量，已有拒绝规则仍可能阻止连接。普通放行规则匹配、转发映射和实际公网连通是不同的检查，请用授权客户端验证。
+- UFW 重置可能删除托管段。发现失配时，核对来源再重新应用。撤销专用策略后原有 UFW 规则仍在，可能恢复直连或导致无法登录；卸载 HuiLang 会先尝试撤销专用策略。更改前请保留可用 SSH 会话和云控制台访问，并备份 `/etc/ufw`。
 
 **验证侧边栏和计划任务**：主面板应显示「计划任务」与「安全」菜单。执行：
 
@@ -169,6 +181,12 @@ systemctl list-timers --all huilang-tasks.timer
 计时器应为 `active`。后台服务是单次运行模式（oneshot），空闲时显示 `inactive` 正常。任务与最近 100 条结果保存在 `/opt/huilang/main/panel_tasks.sqlite3`，请一并备份。若任务未执行，可检查 `journalctl -u huilang-tasks.service -n 50 --no-pager`。
 
 **按需安装 Fail2ban**：通过「计划任务 → 一键安装 Fail2ban」确认操作，等待任务完成，再检查「安全 → Fail2ban」中实际启用的防护规则。无需预先安装。系统需要能够访问 apt 软件源；无 `auth.log` 且默认 sshd 找不到日志时，安装任务会尝试配置 systemd 日志源，不覆盖自定义设置。失败时检查执行记录、`systemctl status fail2ban` 和 `fail2ban-client status`。卸载 HuiLang 不会卸载 Fail2ban 或清除其配置。
+
+**编辑或卸载 Fail2ban**：修改前备份 `/etc/fail2ban`。「防护配置」按磁盘配置读取，变更写入 `/etc/fail2ban/jail.d/zz-huilang.local`，不修改发行版主配置。全局设置会影响所有继承该值的 Jail。白名单支持 IP/CIDR，会显示规范网段；如 `127.0.0.1/8` 显示为 `127.0.0.0/8`。特殊表达式、同名手工文件或并发改动可能需要先人工核对。保存时自动执行配置检查，运行中才重载；若提示回滚未确认，请先核对原配置、`fail2ban-client -t` 和服务状态。卸载要单独在计划任务中确认，仅移除由 dpkg 管理的 `fail2ban` 包，不清理配置或依赖。
+
+**验证访问日志与归属地**：从授权客户端打开登录页，再到「安全 → 访问日志」按来源查询。面板使用 systemd journal，保留时间、轮转和限速遵循主机策略，不追溯更新前的面板访问。只有已由系统记录的 SSH 成功/失败和 UFW 入站事件会出现。请按当地法规管理 IP 日志并限制管理员访问。
+
+安装器尝试安装 `geoip-database`、`python3-geoip` 及可选的 `python3-maxminddb`。可将合法取得的 `GeoLite2-City.mmdb` 或 `GeoLite2-Country.mmdb` 放到 `/usr/share/GeoIP/`（由 root 管理），下次查询优先读取城市库、其次国家库，最后尝试发行版 GeoIP 库。库版本和地址分配会影响准确性，未安装时仍可查看 IP。不会通过第三方接口补查。
 
 **卸载（会删除面板目录和租户数据，更新时请勿执行）**：
 

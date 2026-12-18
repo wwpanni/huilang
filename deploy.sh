@@ -1,8 +1,8 @@
 #!/bin/bash
 # HuiLang main-panel deployer (fresh install or in-place update).
-# Installs Xray (VLESS/REALITY) + Hysteria2 + the web panel: generates the
-# config, a fallback self-signed TLS cert, hashed panel credentials and the systemd
-# units. Re-running preserves existing data, port, path and credentials.
+# Installs the shared Xray and Hysteria2 engines, certificates, systemd units
+# and a web panel with hashed credentials. Nodes are created in the panel only.
+# Re-running preserves existing data, port, path and credentials.
 # See README.md.
 set -e
 
@@ -54,16 +54,7 @@ port_in_use() {
     ss -ltn 2>/dev/null | awk 'NR>1 {print $4}' | grep -E "[:.]$1\$" >/dev/null
 }
 
-# Masquerade / REALITY target: pick a random popular site per install so every
-# deployment doesn't share the same fingerprint. Override with HUILANG_MASQ=example.com
-#
-# Pool rules (v1.0.5, 50 entries) - every entry below was verified to answer
-# TLS 1.3 with ALPN h2 on :443, belongs to a large and long-lived global brand,
-# and is NOT filtered from mainland China (a blocked SNI would make the node
-# unusable, since the client sends it in the clear).
-# Deliberately excluded: Google- and Apple-owned domains (Xray itself warns that
-# their shared REALITY fingerprint gets blocked faster), and domains that are
-# blocked in CN (wikipedia / netflix / twitter / reddit / ...).
+# The shared self-signed certificate's CN only; nodes choose their own SNI.
 SITES=(
     # big tech, cloud and enterprise software
     www.microsoft.com www.bing.com www.cloudflare.com www.adobe.com www.oracle.com
@@ -87,7 +78,6 @@ SITES=(
     # payments, marketplaces and gaming
     www.paypal.com www.ebay.com www.stripe.com www.xbox.com
 )
-MASQ="${HUILANG_MASQ:-${SITES[$(gen_port 0 $(( ${#SITES[@]} - 1 )))]}}"
 
 echo -e "${GREEN}========================================${NC}"
 echo -e "${GREEN}  HuiLang Deploy (Xray + Hysteria2)${NC}"
@@ -107,15 +97,15 @@ if ! command -v openssl >/dev/null 2>&1 || ! command -v ss >/dev/null 2>&1; then
     apt-get install -y -qq openssl iproute2 >/dev/null 2>&1 || true
 fi
 
-KEEP_FW=0
-[ ! -f /opt/huilang/main/app.py ] || KEEP_FW=1
 RESET_FW=0
 for a in "$@"; do [ "$a" = "--reset-firewall" ] && RESET_FW=1; done
 
 UNIT_DIR=/etc/systemd/system
 DEST=/opt/huilang/main
 FRESH=1
-[ -f "$DEST/app.py" ] && FRESH=0
+if [ -f "$DEST/app.py" ] || [ -f "$DEST/panel_auth.json" ] || [ -f "$UNIT_DIR/huilang-main.service" ]; then
+    FRESH=0
+fi
 if [ "$FRESH" -eq 0 ]; then
     echo -e "${YELLOW}[*] Existing installation detected - updating (data preserved)${NC}"
 fi
@@ -231,7 +221,7 @@ done
 echo -e "${YELLOW}[*] Server IP: ${SERVER_IP}${NC}"
 
 mkdir -p "$DEST"
-if [ "$FRESH" -eq 1 ] || [ ! -f "$DEST/tls.crt" ]; then
+if [ ! -f "$DEST/tls.crt" ]; then
     echo -e "${YELLOW}[*] Generating fallback self-signed panel certificate...${NC}"
     openssl req -x509 -nodes -newkey rsa:2048 \
         -keyout "$DEST/tls.key" -out "$DEST/tls.crt" \
@@ -248,28 +238,12 @@ echo -e "${YELLOW}[*] Installing dependencies...${NC}"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq python3 python3-pip curl unzip ufw openssl socat iproute2 >/dev/null 2>&1
+# Optional offline databases. Never send visitor IPs to a network lookup service.
+apt-get install -y -qq --no-remove --no-install-recommends geoip-database python3-geoip >/dev/null 2>&1 || \
+    echo '[!] 系统源未提供传统 GeoIP 库，仍可使用本地 GeoLite2 数据库。'
+apt-get install -y -qq --no-remove --no-install-recommends python3-maxminddb >/dev/null 2>&1 || \
+    echo '[!] 未能安装可选的 GeoLite2 读取模块，访问日志仍可使用。'
 pip3 install flask gunicorn --break-system-packages >/dev/null 2>&1 || pip3 install flask gunicorn >/dev/null 2>&1
-
-echo -e "${YELLOW}[*] Installing Xray...${NC}"
-if [ ! -x "/usr/local/bin/xray" ]; then
-    bash <(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh) >/dev/null 2>&1
-fi
-XRAY_BIN="/usr/local/bin/xray"
-
-if [ "$FRESH" -eq 1 ] || [ ! -f /usr/local/etc/xray/config.json ]; then
-KEYS=$($XRAY_BIN x25519)
-REALITY_PRIVATE_KEY=$(echo "$KEYS" | grep -ioE "PrivateKey:[[:space:]]*[A-Za-z0-9+/_-]+" | awk '{print $2}')
-if [ -z "$REALITY_PRIVATE_KEY" ]; then
-    REALITY_PRIVATE_KEY=$(echo "$KEYS" | grep -iE "Private" | awk '{print $NF}')
-fi
-REALITY_PUBLIC_KEY=$(echo "$KEYS" | grep -ioE "\(PublicKey\)[[:space:]]*[A-Za-z0-9+/_-]+" | awk '{print $2}')
-if [ -z "$REALITY_PUBLIC_KEY" ]; then
-    REALITY_PUBLIC_KEY=$(echo "$KEYS" | grep -iE "Public" | awk '{print $NF}')
-fi
-UUID_ADMIN=$($XRAY_BIN uuid)
-SHORT_ID=$(openssl rand -hex 8)
-echo -e "${GREEN}[*] Reality keys generated.${NC}"
-fi
 
 if [ ! -x /usr/local/bin/hysteria ]; then
 echo -e "${YELLOW}[*] Installing Hysteria2 (apernet/hysteria ${HYSTERIA_VER}, checksum-verified)...${NC}"
@@ -301,8 +275,9 @@ getent group xrayconf >/dev/null 2>&1 || groupadd -r xrayconf
 getent group hy2main >/dev/null 2>&1 || groupadd -r hy2main
 usermod -aG hy2main hysteria 2>/dev/null || true
 
-mkdir -p /etc/hysteria
-if [ "$FRESH" -eq 1 ] || [ ! -f /etc/hysteria/server.crt ]; then
+mkdir -p /etc/hysteria/conf.d
+if [ ! -f /etc/hysteria/server.crt ]; then
+    MASQ="${HUILANG_MASQ:-${SITES[$(gen_port 0 $(( ${#SITES[@]} - 1 )))]}}"
     echo -e "${YELLOW}[*] Generating Hysteria2 self-signed certificate...${NC}"
     openssl req -x509 -nodes -newkey ec:<(openssl ecparam -name prime256v1) \
         -keyout /etc/hysteria/server.key \
@@ -310,53 +285,32 @@ if [ "$FRESH" -eq 1 ] || [ ! -f /etc/hysteria/server.crt ]; then
         -subj "/CN=${MASQ}" -days 36500 >/dev/null 2>&1
 fi
 
-HY2_STATS_PORT=9999
-HY2_STATS_SECRET=$(openssl rand -hex 16)
+chown root:hy2main /etc/hysteria /etc/hysteria/conf.d /etc/hysteria/server.{key,crt}
+chmod 750 /etc/hysteria /etc/hysteria/conf.d
+chmod 640 /etc/hysteria/server.{key,crt}
 
-mkdir -p /opt/huilang/main
-mkdir -p /usr/local/etc/xray
-# The official Xray installer creates /usr/local/etc/xray as 0750 root:xray, but
-# xray runs as `nobody` (plus SupplementaryGroups=xrayconf) and cannot even
-# traverse a 0750 directory - it died on first start with:
-#   open /usr/local/etc/xray/config.json: permission denied
-# The directory only needs to be traversable; the json files stay 0640 root:xrayconf.
-chmod 755 /usr/local/etc/xray 2>/dev/null || true
-mkdir -p /etc/hysteria/conf.d
+# Seed the loopback API before the upstream installer can create a placeholder
+# config. Never replace an operator's config, even if the panel itself is missing.
+init_node_data() {
+    local dir="$1"
+    mkdir -p "$dir"
+    # A missing users.json on older installs is significant: get_users() in
+    # app.py must migrate the VLESS clients, disabled clients and HY2 bindings.
+    if [ "$FRESH" -eq 1 ] && [ ! -e "$dir/config.json" ] && [ ! -e "$dir/hy2_nodes.json" ] &&
+       [ ! -e "$dir/disabled_clients.json" ] && [ ! -e "$dir/disabled_inbounds.json" ] && [ ! -e "$dir/users.json" ]; then
+        echo '{"users": []}' > "$dir/users.json"
+    fi
+    [ -e "$dir/hy2_nodes.json" ] || echo '[]' > "$dir/hy2_nodes.json"
+    [ -e "$dir/disabled_clients.json" ] || echo '[]' > "$dir/disabled_clients.json"
+    [ -e "$dir/disabled_inbounds.json" ] || echo '[]' > "$dir/disabled_inbounds.json"
+    [ -e "$dir/traffic_totals.json" ] || echo '{}' > "$dir/traffic_totals.json"
+    [ -e "$dir/fwd.json" ] || echo '[]' > "$dir/fwd.json"
 
-if [ "$FRESH" -eq 1 ] || [ ! -f /usr/local/etc/xray/config.json ]; then
-echo -e "${YELLOW}[*] Generating Xray config...${NC}"
-cat > /usr/local/etc/xray/config.json << XRAYEOF
+    if [ ! -e "$dir/config.json" ]; then
+        cat > "$dir/config.json" <<'XRAYEOF'
 {
   "log": { "loglevel": "warning", "access": "/dev/null" },
   "inbounds": [
-    {
-      "listen": "0.0.0.0",
-      "port": 443,
-      "protocol": "vless",
-      "settings": {
-        "clients": [
-          {
-            "id": "${UUID_ADMIN}",
-            "flow": "xtls-rprx-vision",
-            "email": "admin"
-          }
-        ],
-        "decryption": "none"
-      },
-      "streamSettings": {
-        "network": "tcp",
-        "security": "reality",
-        "realitySettings": {
-          "show": false,
-          "dest": "${MASQ}:443",
-          "xver": 0,
-          "serverNames": ["${MASQ}"],
-          "privateKey": "${REALITY_PRIVATE_KEY}",
-          "shortIds": ["${SHORT_ID}"]
-        }
-      },
-      "sniffing": { "enabled": true, "destOverride": ["http", "tls"] }
-    },
     {
       "listen": "127.0.0.1",
       "port": 10085,
@@ -375,185 +329,22 @@ cat > /usr/local/etc/xray/config.json << XRAYEOF
     "levels": { "0": { "statsUserUplink": true, "statsUserDownlink": true } },
     "system": { "statsInboundUplink": true, "statsInboundDownlink": true, "statsOutboundUplink": true, "statsOutboundDownlink": true }
   },
-  "api": { "tag": "api", "services": ["StatsService"] },
+  "api": { "tag": "api", "services": ["StatsService", "HandlerService"] },
   "routing": { "rules": [{ "type": "field", "inboundTag": ["api"], "outboundTag": "api" }] }
 }
 XRAYEOF
-fi
-
-if [ "$FRESH" -eq 1 ] || [ ! -f /usr/local/etc/xray/hy2_nodes.json ]; then
-echo -e "${YELLOW}[*] Generating hy2_nodes.json (v3)...${NC}"
-cat > /usr/local/etc/xray/hy2_nodes.json << HYNODEEOF
-[
-  {
-    "id": "hy2-443",
-    "name": "",
-    "port": 443,
-    "protocol": "Hysteria2",
-    "network": "UDP",
-    "sni": "${MASQ}",
-    "dest": "${MASQ}:443",
-    "auth": "信任自签证书",
-    "enabled": true,
-    "cert": "/etc/hysteria/server.crt",
-    "key": "/etc/hysteria/server.key",
-    "masquerade": "https://${MASQ}",
-    "stats": {
-      "listen": "127.0.0.1:${HY2_STATS_PORT}",
-      "secret": "${HY2_STATS_SECRET}"
-    },
-    "users": [
-      {
-        "name": "admin",
-        "password": "${UUID_ADMIN}"
-      }
-    ]
-  }
-]
-HYNODEEOF
-fi
-
-if [ "$FRESH" -eq 1 ] || [ ! -f /usr/local/etc/xray/users.json ]; then
-echo -e "${YELLOW}[*] Generating users.json (unified user model)...${NC}"
-cat > /usr/local/etc/xray/users.json << USERSEOF
-{
-  "users": [
-    {
-      "name": "admin",
-      "uuid": "${UUID_ADMIN}",
-      "flow": "xtls-rprx-vision",
-      "password": "${UUID_ADMIN}",
-      "hy2_name": "admin",
-      "disabled": false,
-      "bindings": [
-        { "proto": "vless", "node": 443 },
-        { "proto": "hy2", "node": "hy2-443" }
-      ]
-    }
-  ]
+    fi
 }
-USERSEOF
+
+init_node_data /usr/local/etc/xray
+echo -e "${YELLOW}[*] Installing Xray...${NC}"
+if [ ! -x /usr/local/bin/xray ]; then
+    bash <(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh) >/dev/null 2>&1
 fi
 
-if [ "$FRESH" -eq 1 ] || [ ! -f /etc/hysteria/conf.d/hy2-443.yaml ]; then
-echo -e "${YELLOW}[*] Generating Hysteria2 node config...${NC}"
-cat > /etc/hysteria/conf.d/hy2-443.yaml << HYEOF
-listen: :443
-
-tls:
-  cert: /etc/hysteria/server.crt
-  key: /etc/hysteria/server.key
-
-auth:
-  type: userpass
-  userpass:
-    admin: ${UUID_ADMIN}
-
-masquerade:
-  type: proxy
-  proxy:
-    url: https://${MASQ}
-    rewriteHost: true
-
-trafficStats:
-  listen: 127.0.0.1:${HY2_STATS_PORT}
-  secret: ${HY2_STATS_SECRET}
-HYEOF
-fi
-
-# Reconcile the Hysteria2 node config with hy2_nodes.json (the panel is the
-# source of truth) before starting the unit. Two failure modes this avoids:
-#   * an empty `auth.userpass:` block - hysteria refuses to start on it
-#     ("invalid config: auth.userpass: empty auth userpass") and
-#     Restart=on-failure + StartLimitIntervalSec=0 then restart it forever. That
-#     is what a node whose last user was unbound leaves behind.
-#   * a config that drifted away from hy2_nodes.json (e.g. users exist in the
-#     panel but the yaml still has none, or the node was deleted in the panel
-#     while its yaml survived).
-# Prints the number of real users of the hy2-443 node (0 = nothing to serve).
-HY2_USERS=$(python3 - <<'PYEOF'
-import json, os, secrets, sys
-
-NODES = '/usr/local/etc/xray/hy2_nodes.json'
-CONF = '/etc/hysteria/conf.d/hy2-443.yaml'
-
-def q(v):
-    return json.dumps(str(v), ensure_ascii=False)
-
-def yaml_user_count(path):
-    n, inside = 0, False
-    try:
-        for line in open(path, encoding='utf-8'):
-            if line.strip() == 'userpass:':
-                inside = True
-                continue
-            if inside:
-                if line.startswith('    ') and line.strip():
-                    n += 1
-                elif line.strip():
-                    inside = False
-    except Exception:
-        return -1
-    return n
-
-try:
-    nodes = json.load(open(NODES))
-except Exception:
-    nodes = []
-node = next((n for n in nodes if isinstance(n, dict) and n.get('id') == 'hy2-443'), None)
-if node is None:
-    print(0)
-    sys.exit(0)
-
-users = []
-for u in (node.get('users') or []):
-    name = (u.get('name') or '').strip()
-    password = u.get('password') or ''
-    if name and password:
-        users.append((name, password))
-
-need_write = True
-if not users and os.path.exists(CONF) and yaml_user_count(CONF) > 0:
-    # No real users: the file only needs to stay valid, so keep an existing
-    # placeholder instead of rewriting it on every update.
-    need_write = False
-
-if need_write:
-    stats = node.get('stats') or {}
-    lines = ['listen: :%d' % int(node.get('port') or 443), '', 'tls:',
-             '  cert: %s' % (node.get('cert') or '/etc/hysteria/server.crt'),
-             '  key: %s' % (node.get('key') or '/etc/hysteria/server.key'), '',
-             'auth:', '  type: userpass', '  userpass:']
-    for name, password in (users or [('_unused', secrets.token_hex(24))]):
-        lines.append('    %s: %s' % (q(name), q(password)))
-    lines += ['', 'masquerade:', '  type: proxy', '  proxy:',
-              '    url: %s' % q(node.get('masquerade') or 'https://www.microsoft.com'),
-              '    rewriteHost: true', '', 'trafficStats:',
-              '  listen: %s' % (stats.get('listen') or '127.0.0.1:9999'),
-              '  secret: %s' % q(stats.get('secret') or secrets.token_hex(16))]
-    os.makedirs(os.path.dirname(CONF), exist_ok=True)
-    tmp = CONF + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
-        f.write('\n'.join(lines) + '\n')
-    os.replace(tmp, CONF)
-    os.chmod(CONF, 0o640)
-
-print(len(users))
-PYEOF
-)
-
-chown -R root:hy2main /etc/hysteria
-chmod 750 /etc/hysteria /etc/hysteria/conf.d 2>/dev/null || true
-chmod 640 /etc/hysteria/server.key /etc/hysteria/server.crt /etc/hysteria/conf.d/*.yaml 2>/dev/null || true
-
-[ -f /usr/local/etc/xray/disabled_clients.json ] || echo "[]" > /usr/local/etc/xray/disabled_clients.json
-[ -f /usr/local/etc/xray/disabled_inbounds.json ] || echo "[]" > /usr/local/etc/xray/disabled_inbounds.json
-[ -f /usr/local/etc/xray/traffic_totals.json ] || echo "{}" > /usr/local/etc/xray/traffic_totals.json
-[ -f /usr/local/etc/xray/fwd.json ] || echo "[]" > /usr/local/etc/xray/fwd.json
 # xray runs as an unprivileged user; keep the config (Reality private key, UUIDs)
 # readable only by root and the xrayconf group that xray itself belongs to.
-# The containing directory must stay traversable for `nobody` (see the chmod 755
-# above) or every start fails with "permission denied".
+# The upstream installer can leave a 0750 directory that `nobody` cannot traverse.
 chmod 755 /usr/local/etc/xray 2>/dev/null || true
 chown root:xrayconf /usr/local/etc/xray/*.json 2>/dev/null || true
 chmod 640 /usr/local/etc/xray/*.json 2>/dev/null || true
@@ -590,7 +381,8 @@ else:
 PYEOF
 
 install -m 0644 "$SCRIPT_DIR/mobile.css" "$SCRIPT_DIR/sidebar.js" "$SCRIPT_DIR/admin.js" "$SCRIPT_DIR/admin.html" "$DEST/"
-install -m 0600 "$SCRIPT_DIR/fail2ban_admin.py" "$SCRIPT_DIR/panel_tasks.py" "$DEST/"
+install -m 0600 "$SCRIPT_DIR/fail2ban_admin.py" "$SCRIPT_DIR/panel_tasks.py" \
+    "$SCRIPT_DIR/access_log.py" "$SCRIPT_DIR/limit_firewall.py" "$SCRIPT_DIR/node_firewall.py" "$DEST/"
 install -m 0644 "$SCRIPT_DIR/huilang-tasks.service" "$SCRIPT_DIR/huilang-tasks.timer" /etc/systemd/system/
 cp "$SCRIPT_DIR/app.py" /opt/huilang/main/app.py
 cp "$SCRIPT_DIR/traffic_store.py" /opt/huilang/main/traffic_store.py
@@ -660,6 +452,7 @@ StartLimitIntervalSec=0
 [Service]
 Type=simple
 WorkingDirectory=/opt/huilang/main
+StandardError=journal
 Environment=HOME=/opt/huilang/main
 Environment=MALLOC_ARENA_MAX=2
 Environment=PYTHONUNBUFFERED=1
@@ -740,20 +533,14 @@ MemoryDenyWriteExecute=yes
 WantedBy=multi-user.target
 HSVCEOF
 
-if systemctl list-unit-files hysteria-server.service >/dev/null 2>&1 && \
-   [ -f /etc/systemd/system/hysteria-server.service ]; then
-    echo -e "${YELLOW}[*] Legacy hysteria-server.service found, migrating...${NC}"
-    systemctl disable --now hysteria-server >/dev/null 2>&1 || true
-    mv /etc/systemd/system/hysteria-server.service /etc/systemd/system/hysteria-server.service.disabled.bak 2>/dev/null || true
-    systemctl daemon-reload || true
-fi
-
+# Install the Hysteria2 template only. The panel owns per-node YAML and unit
+# state; do not start, disable or replace existing instances or manual services.
 echo -e "${YELLOW}[*] Configuring firewall...${NC}"
 if [ "$RESET_FW" -eq 1 ]; then
     echo -e "${YELLOW}[*] --reset-firewall given: resetting ufw to a clean state${NC}"
     ufw --force reset >/dev/null 2>&1 || true
 fi
-if [ "$KEEP_FW" = 0 ] || [ "$RESET_FW" = 1 ]; then
+if [ "$FRESH" -eq 1 ] || [ "$RESET_FW" -eq 1 ]; then
 # Never lock ourselves out: always allow the SSH port(s) actually in use (config + live session).
 SSH_PORTS="22"
 if [ -f /etc/ssh/sshd_config ]; then
@@ -767,35 +554,26 @@ fi
 for p in $(echo "$SSH_PORTS" | tr ' ' '\n' | grep -E '^[0-9]+$' | sort -u); do
     ufw allow "${p}/tcp" >/dev/null 2>&1 || true
 done
-ufw allow 443/tcp >/dev/null 2>&1 || true
-ufw allow 443/udp >/dev/null 2>&1 || true
 ufw allow "${PANEL_PORT}/tcp" >/dev/null 2>&1 || true
 ufw --force enable >/dev/null 2>&1 || true
-echo -e "${YELLOW}[*] ufw: panel port ${PANEL_PORT}/tcp allowed (Anywhere); existing rules preserved${NC}"
+echo -e "${YELLOW}[*] ufw: 仅添加 SSH 和面板 ${PANEL_PORT}/tcp 放行规则，不预开节点端口。${NC}"
+else
+echo -e "${YELLOW}[*] ufw: 保留现有规则，不自动放宽访问范围。${NC}"
 fi
 
 echo -e "${YELLOW}[*] Starting services...${NC}"
 systemctl daemon-reload
-if [ "$HY2_USERS" -gt 0 ]; then
-    systemctl enable --now huilang-hysteria@hy2-443 >/dev/null 2>&1 || true
-else
-    # Nothing to authenticate: keep the unit stopped so it does not restart-loop.
-    systemctl disable --now huilang-hysteria@hy2-443 >/dev/null 2>&1 || true
-    echo -e "${YELLOW}[*] hy2-443 has no user bound (or is gone from the panel) - Hysteria2 left stopped; bind a user to it in the panel to start it${NC}"
-fi
-systemctl enable --now xray >/dev/null 2>&1 || true
-systemctl enable --now huilang-main >/dev/null 2>&1 || true
-# restart so an updated unit (ExecStart etc.) actually takes effect on upgrade
-[ "$HY2_USERS" -gt 0 ] && systemctl restart huilang-hysteria@hy2-443 >/dev/null 2>&1 || true
 # Reconcile the forwarding (dokodemo) tunnels from fwd.json into the xray config
 # before restarting, so a restart never leaves the "fwd-*" inbounds missing.
-python3 - <<'PYEOF'
-import json, os, re
-cfg_path = '/usr/local/etc/xray/config.json'
-fwd_path = '/usr/local/etc/xray/fwd.json'
-with open(cfg_path) as f:
-    cfg = json.load(f)
-inbounds = cfg.setdefault('inbounds', [])
+python3 - /usr/local/etc/xray <<'XRAY_SYNC'
+import json, re, sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+cfg_path = root / 'config.json'
+original = cfg_path.read_text()
+cfg = json.loads(original)
+inbounds = cfg.get('inbounds', [])
 api = cfg.get('api', {})
 listeners = [ib for ib in inbounds if ib.get('tag') == api.get('tag')]
 if (len(listeners) == 1 and listeners[0].get('listen') == '127.0.0.1'
@@ -813,34 +591,45 @@ if (len(listeners) == 1 and listeners[0].get('listen') == '127.0.0.1'
                 tag += '-v'
             tags.add(tag)
             ib['tag'] = tag
-keep = [ib for ib in inbounds if not (ib.get('protocol') == 'dokodemo-door' and str(ib.get('tag', '')).startswith('fwd-'))]
-fwd = json.load(open(fwd_path)) if os.path.exists(fwd_path) else []
-for r in fwd:
+# Only a matching rule identifies a managed tag. A custom 'fwd-*' listener
+# may have its own bind address and settings; never turn it into a wildcard.
+managed = set()
+enabled = {}
+for r in json.loads((root / 'fwd.json').read_text()):
+    prefix = 'fwd-' + re.sub(r'[^A-Za-z0-9_.@-]', '-', str(r['id'])) + '-'
+    managed.update((prefix + 'tcp', prefix + 'udp'))
     if not r.get('enabled'):
         continue
     lport, tip, tport = r.get('listen_port'), r.get('target_ip', ''), r.get('target_port')
     if not (lport and tip and tport):
         continue
     for proto in ('tcp', 'udp'):
-        if (proto == 'tcp' and r.get('tcp')) or (proto == 'udp' and r.get('udp')):
-            keep.append({
+        if r.get(proto):
+            enabled[prefix + proto] = {
                 'listen': '0.0.0.0',
                 'port': int(lport),
                 'protocol': 'dokodemo-door',
                 'settings': {'address': tip, 'port': int(tport), 'network': proto},
-                'tag': 'fwd-' + re.sub(r'[^A-Za-z0-9_.\-]', '-', str(r['id'])) + '-' + proto,
-            })
-cfg['inbounds'] = keep
-with open(cfg_path, 'w') as f:
-    json.dump(cfg, f)
-PYEOF
+                'tag': prefix + proto,
+            }
+keep = [ib for ib in inbounds if ib.get('protocol') != 'dokodemo-door'
+        or ib.get('tag') not in managed or ib.get('tag') in enabled]
+present = {ib.get('tag') for ib in keep}
+keep.extend(ib for tag, ib in enabled.items() if tag not in present)
+if keep != inbounds:
+    cfg['inbounds'] = keep
+if cfg != json.loads(original):
+    cfg_path.write_text(json.dumps(cfg))
+XRAY_SYNC
+systemctl enable xray huilang-main >/dev/null 2>&1 || true
+# Restart also starts an inactive service, and picks up updated unit files.
 systemctl restart xray >/dev/null 2>&1 || true
 systemctl restart huilang-main >/dev/null 2>&1 || true
 systemctl enable --now huilang-tasks.timer
 
 for i in 1 2 3 4 5 6 7 8; do
     if systemctl is-active --quiet xray && systemctl is-active --quiet huilang-main; then
-        { [ "$HY2_USERS" -eq 0 ] || systemctl is-active --quiet huilang-hysteria@hy2-443; } && break
+        break
     fi
     sleep 1
 done
@@ -869,40 +658,22 @@ echo ""
 
 XRAY_STATUS=$(systemctl is-active xray || true)
 VIEWER_STATUS=$(systemctl is-active huilang-main || true)
-HYSTERIA_STATUS=$(systemctl is-active huilang-hysteria@hy2-443 || true)
-if [ "$HY2_USERS" -eq 0 ]; then
-    HYSTERIA_STATUS="stopped (no users bound)"
-fi
 
 echo -e "  Xray:             ${XRAY_STATUS}"
 echo -e "  HuiLang panel:    ${VIEWER_STATUS}"
-echo -e "  Hysteria2 (443):  ${HYSTERIA_STATUS}"
+echo -e "  Hysteria2:        已安装公共引擎，由面板按节点管理实例。"
 echo ""
 
-if [ "$FRESH" -eq 1 ]; then
-echo -e "${GREEN}--- Xray VLESS+Reality 节点 (443) ---${NC}"
-echo -e "  Server:     ${SERVER_IP}"
-echo -e "  Port:       443"
-echo -e "  Network:    tcp / TLS: reality / SNI: ${MASQ} / ShortID: ${SHORT_ID}"
-echo -e "  PublicKey:  ${REALITY_PUBLIC_KEY}"
-echo ""
-echo -e "  [admin]  (vless + hy2 双协议，vless uuid == hy2 密码)"
-echo -e "    UUID:   ${UUID_ADMIN}"
-echo -e "    Link:   ${YELLOW}vless://${UUID_ADMIN}@${SERVER_IP}:443?encryption=none&flow=xtls-rprx-vision&network=tcp&security=reality&sni=${MASQ}&fp=chrome&pbk=${REALITY_PUBLIC_KEY}&sid=${SHORT_ID}#admin_vless${NC}"
-echo -e "    hy2 密码(uuid): ${UUID_ADMIN}"
-echo ""
-
-echo -e "${GREEN}--- Hysteria2 节点 (443) ---${NC}"
-echo -e "  Server:     ${SERVER_IP} / Port: 443 (UDP) / SNI: ${MASQ} (客户端信任自签证书)"
-echo -e "  [admin]  用户名: admin  密码: ${UUID_ADMIN}"
-echo ""
-else
 echo -e "${GREEN}--- 节点配置 ---${NC}"
-echo -e "  已保留原有节点/用户配置（UUID、密钥、节点端口均未改动）"
-echo ""
+if [ "$FRESH" -eq 1 ]; then
+    echo "  本次未创建默认节点或代理用户。请登录主面板，按需添加节点，再创建并绑定用户。"
+    echo "  如需中转，可直接在面板添加中转规则。请按需核对防火墙与云安全组。"
+else
+    echo "  已保留原有节点和用户配置，不补建默认节点。"
 fi
+echo ""
 
-echo -e "${GREEN}--- HuiLang Web Panel (v1.1.6) ---${NC}"
+echo -e "${GREEN}--- HuiLang Web Panel (v1.1.7) ---${NC}"
 echo -e "  URL:        ${YELLOW}https://${SERVER_IP}:${PANEL_PORT}${PANEL_PATH}/login${NC}"
 if [ "$AUTH_MISSING" -eq 1 ]; then
     printf '  Username:   %s\n' "$PANEL_USER"
@@ -912,5 +683,5 @@ else
 fi
 echo -e "  Panel Port: ${PANEL_PORT}"
 echo -e "  Panel Path: ${PANEL_PATH}"
-echo -e "  ${YELLOW}安全提示：面板端口 ${PANEL_PORT} 已对 Anywhere 放行，建议尽快在面板『防火墙』卡片中改为只放行你的固定 IP。${NC}"
+echo -e "  ${YELLOW}安全提示：请在面板『防火墙』中核对 ${PANEL_PORT}/tcp 的访问范围，建议仅放行你的固定 IP。${NC}"
 echo ""

@@ -1,12 +1,18 @@
-"""本机 Fail2ban 管理。install 仅供独立的 root 安装任务调用。"""
+"""本机 Fail2ban 管理。安装和卸载仅供独立的 root 计划任务调用。"""
 
+import configparser
+import fcntl
+from functools import wraps
+import hashlib
 import ipaddress
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
+import tempfile
 import time
 
 
@@ -17,6 +23,22 @@ _JAIL = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.@-]{0,127}')
 _SERVICE = {'start': '启动', 'stop': '停止', 'restart': '重启',
             'enable': '启用开机自启', 'disable': '关闭开机自启'}
 _CONF = Path('/etc/fail2ban')
+_LOCK = '/run/huilang-fail2ban.lock'
+_MANAGED = 'zz-huilang.local'
+_HEADER = '# Managed by HuiLang. Edit through the panel.\n'
+
+
+def _exclusive(fn):
+    """短时非阻塞锁，Web 线程与独立的安装/卸载进程共用。"""
+    @wraps(fn)
+    def guarded(*args, **kwargs):
+        with open(_LOCK, 'a') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise RuntimeError('Fail2ban 正在执行其他操作，请稍后重试') from None
+            return fn(*args, **kwargs)
+    return guarded
 
 
 def _run(*args, timeout=3, ok=(0,)):
@@ -169,6 +191,7 @@ def _wait_ready():
             time.sleep(0.3)
 
 
+@_exclusive
 def manage(action, jail='', ip='', current_ip='') -> str:
     if not isinstance(action, str) or (action not in _SERVICE and action not in ('ban', 'unban')):
         raise ValueError('不支持的 Fail2ban 操作')
@@ -230,6 +253,7 @@ def _check_config(journal):
     return True
 
 
+@_exclusive
 def install() -> str:
     installed = _installed()
     active, enabled = _service() if installed else (False, False)
@@ -254,3 +278,270 @@ def install() -> str:
     if not names:
         return 'Fail2ban 已启动并设为开机自启，当前未加载任何 Jail，请检查配置'
     return f'Fail2ban 已启动并设为开机自启，已加载 {len(names)} 个 Jail'
+
+
+@_exclusive
+def uninstall() -> str:
+    """只移除 Debian 的 fail2ban 包。dpkg 不会为满足依赖而移除其他包。"""
+    client = shutil.which(_CLIENT, path=_PATH)
+    if not client:
+        raise RuntimeError('未检测到 Fail2ban，未执行卸载')
+    query = ('dpkg-query', '-W', '-f=${db:Status-Status}', 'fail2ban')
+    if (client != '/usr/bin/fail2ban-client' or _run(*query, ok=(0, 1)) != 'installed'
+            or _run('dpkg-query', '-S', client, ok=(0, 1)) != 'fail2ban: ' + client):
+        raise RuntimeError('仅支持卸载由 APT/dpkg 管理的 fail2ban 软件包')
+    _run('dpkg', '--no-act', '--remove', 'fail2ban', timeout=30)
+    _run('dpkg', '--remove', 'fail2ban', timeout=600)
+    if (_installed() or _run(*query, ok=(0, 1)) not in ('', 'config-files', 'not-installed')
+            or _run('systemctl', 'is-active', _UNIT, ok=(0, 3, 4)) not in ('inactive', 'failed', 'unknown')):
+        raise RuntimeError('Fail2ban 卸载状态异常，请检查软件包和服务状态')
+    return '已卸载 Fail2ban，已保留配置和依赖。自动封禁防护已停止'
+
+
+_LIMITS = ('maxretry', 'findtime', 'bantime')
+_FIELDS = {'defaults': _LIMITS, 'sshd': ('enabled', 'port', *_LIMITS, 'ignoreip')}
+
+
+def _number(key, value):
+    if type(value) in (int, str) and re.fullmatch(r'-?[0-9]{1,9}', str(value)):
+        value = int(value)
+        if key == 'bantime' and value == -1:
+            return value
+        if 1 <= value <= (10000 if key == 'maxretry' else 315360000):
+            return value
+    if key == 'maxretry':
+        raise ValueError('最大尝试次数须为 1–10000 的整数')
+    if key == 'findtime':
+        raise ValueError('发现周期须为 1–315360000 秒')
+    raise ValueError('封禁时间须为 1–315360000 秒，或 -1 表示永久封禁')
+
+
+def _seconds(value):
+    # 仅转换能精确表示为秒的常用配置，如发行版默认的 10m、1h 30m。
+    if re.fullmatch(r'-?[0-9]+', value):
+        return value
+    scales = {'s': 1, 'm': 60, 'h': 3600, 'd': 86400, 'w': 604800}
+    if not re.fullmatch(r'(?:[0-9]{1,9}\s*[smhdw]\s*)+', value):
+        raise ValueError('不支持的时间格式')
+    return sum(int(n) * scales[u] for n, u in re.findall(r'([0-9]+)\s*([smhdw])', value))
+
+
+def _ports(value):
+    if isinstance(value, str) and len(value) <= 512:
+        parts = [p.strip() for p in value.split(',')]
+        if len(parts) <= 64 and all(re.fullmatch('[0-9]{1,5}', p) and 1 <= int(p) <= 65535 for p in parts):
+            return ','.join(dict.fromkeys(str(int(p)) for p in parts))
+    raise ValueError('SSH 端口须为 1–65535 的数字，多端口用逗号分隔，最多 64 个')
+
+
+def _ignoreip(value):
+    if not isinstance(value, str) or len(value) > 4096:
+        raise ValueError('SSH 白名单长度不能超过 4096 个字符')
+    addresses = []
+    for item in re.split(r'[\s,]+', value.strip()):
+        if not item:
+            continue
+        try:
+            if not re.fullmatch(r'[a-fA-F0-9:.]+(?:/[0-9]{1,3})?', item):
+                raise ValueError
+            if '/' in item:
+                ip = ipaddress.ip_network(item, strict=False)
+                if ip.prefixlen == 0:
+                    raise ValueError
+            else:
+                ip = ipaddress.ip_address(item)
+            addresses.append(str(ip))
+        except ValueError:
+            raise ValueError('SSH 白名单仅允许 IP 或 CIDR 网段，不允许 /0，请用空格或逗号分隔') from None
+    result = ' '.join(dict.fromkeys(addresses))
+    if len(result) > 4096:
+        raise ValueError('SSH 白名单过长')
+    return result
+
+
+def _validate(data):
+    if not isinstance(data, dict) or data.keys() - {'revision', 'defaults', 'sshd', 'warning', 'inherited'}:
+        raise ValueError('无效的配置参数')
+    result = {}
+    for section, fields in _FIELDS.items():
+        values = data.get(section)
+        if not isinstance(values, dict) or set(values) != set(fields):
+            raise ValueError('只允许编辑面板列出的配置项，请刷新后重试')
+        result[section] = {key: _number(key, values[key]) for key in _LIMITS}
+    sshd = data['sshd']
+    if type(sshd['enabled']) is not bool:
+        raise ValueError('无效的 SSH 防护开关')
+    result['sshd'].update(enabled=sshd['enabled'], port=_ports(sshd['port']),
+                          ignoreip=_ignoreip(sshd['ignoreip']))
+    return result
+
+
+def _render(overrides):
+    lines = [_HEADER]
+    for key, fields in _FIELDS.items():
+        if overrides[key]:
+            lines.append('[DEFAULT]\n' if key == 'defaults' else '[sshd]\n')
+            for field in fields:
+                if field in overrides[key]:
+                    lines.append(f'{field} = {str(overrides[key][field]).lower()}\n')
+    return ''.join(lines).encode('utf-8')
+
+
+def _parser():
+    # Fail2ban 的 action、logpath 等大量使用扩展插值；仅解析表单对应的键。
+    return configparser.ConfigParser(strict=False, inline_comment_prefixes=('#', ';'))
+
+
+def _read_jail_file(path, parser, digest, parents=()):
+    """尊重 [INCLUDES] 的前后顺序，将被引用的文件也纳入版本校验。"""
+    if not path.is_file():  # 发行版常引用尚未创建的 paths-overrides.local。
+        return None
+    resolved = path.resolve()
+    resolved.relative_to(_CONF.resolve())
+    if resolved in parents or len(parents) >= 16:
+        raise RuntimeError('Fail2ban 配置存在循环或过深的文件引用')
+    raw = path.read_bytes()
+    digest.update(os.fsencode(path) + b'\0' + hashlib.sha256(raw).digest())
+    text = raw.decode('utf-8')
+    local = _parser()
+    local.read_string(text)
+    for where in ('before', 'after'):
+        if where == 'after':
+            parser.read_string(text)
+        for name in local.get('INCLUDES', where, raw=True, fallback='').splitlines():
+            if name.strip():
+                if any(ch in name for ch in '*?[%'):
+                    raise RuntimeError('无法安全解析 Fail2ban 动态文件引用，未修改配置')
+                _read_jail_file(path.parent / name.strip(), parser, digest, (*parents, resolved))
+    return raw
+
+
+def _load_config():
+    """读取磁盘而非运行时的临时参数；其余 jail 和动作原样交给 Fail2ban。"""
+    if not _installed():
+        raise RuntimeError('请先安装 Fail2ban')
+    directory = _CONF / 'jail.d'
+    target = directory / _MANAGED
+    if target.is_symlink() or (target.exists() and not target.is_file()):
+        raise RuntimeError(f'{_MANAGED} 不是普通文件，已拒绝修改')
+    parser = _parser()
+    digest = hashlib.sha256()
+    previous = None
+    overrides = {key: {} for key in _FIELDS}
+    try:
+        # Fail2ban 加载次序：jail.conf → jail.d/*.conf → jail.local → jail.d/*.local。
+        files = [_CONF / 'jail.conf', *sorted(directory.glob('*.conf')),
+                 _CONF / 'jail.local', *sorted(directory.glob('*.local'))]
+        for path in files:
+            raw = _read_jail_file(path, parser, digest)
+            if path == target and raw is not None:
+                # 比对托管格式，拒绝覆盖同名文件或额外设置。
+                own = _parser()
+                own.read_string(raw.decode('utf-8'))
+                overrides['defaults'] = dict(own.defaults())
+                if own.has_section('sshd'):
+                    own.defaults().clear()  # 防止把继承的默认值变成 SSH 的显式覆盖。
+                    overrides['sshd'] = dict(own.items('sshd', raw=True))
+                if _render(overrides) != raw:
+                    raise RuntimeError(f'{_MANAGED} 内容不属于面板或已被手工修改，请先检查文件')
+                previous = raw
+        if not parser.has_section('sshd'):
+            raise RuntimeError('未找到 [sshd] 配置，请检查 Fail2ban 安装')
+        values = {}
+        for name, key in (('DEFAULT', 'defaults'), ('sshd', 'sshd')):
+            section = parser[name]
+            values[key] = {field: (section[field] if field == 'maxretry' else _seconds(section[field]))
+                           for field in _LIMITS}
+        ports = [p.strip() for p in parser.get('sshd', 'port').split(',')]
+        ports = [str(socket.getservbyname('ssh', 'tcp')) if p == 'ssh' else p for p in ports]
+        values['sshd'].update(port=','.join(ports), enabled=parser.getboolean('sshd', 'enabled', fallback=False),
+                              ignoreip=parser.get('sshd', 'ignoreip', fallback=''))
+        config = _validate(values)
+        # All effective values have been resolved. Remove inherited options from
+        # this temporary parser to distinguish an explicit, equal SSH value.
+        parser.defaults().clear()
+        config['inherited'] = [key for key in _LIMITS if not parser.has_option('sshd', key)]
+    except (configparser.Error, KeyError, OSError, ValueError) as exc:
+        raise RuntimeError('无法安全解析 Fail2ban 配置，请检查端口、时长、白名单及自定义表达式') from exc
+    config.update(revision=digest.hexdigest(), warning='')
+    return config, overrides, target, previous
+
+
+@_exclusive
+def read_config() -> dict:
+    return _load_config()[0]
+
+
+def _write_config(target, content, expected):
+    if target.is_symlink() or (target.read_bytes() if target.exists() else None) != expected:
+        raise RuntimeError('配置文件已被其他程序修改')
+    if content is None:
+        target.unlink()
+        return
+    # 同目录临时文件不匹配 *.local；只有完整写入后才会被 Fail2ban 读取。
+    tmp = tempfile.NamedTemporaryFile(dir=target.parent, prefix='.huilang-', delete=False)
+    try:
+        with tmp:
+            tmp.write(content)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        if expected is None:
+            os.link(tmp.name, target)  # 排他创建，不覆盖外部程序刚写入的文件。
+        else:
+            os.replace(tmp.name, target)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+def _apply_config(config, changed):
+    # iptables-multiport 等动作仅在启动时绑定端口。先用旧动作移除旧规则，
+    # 再用新端口启动 sshd Jail；不要重启 SSH 服务或其他 Jail。
+    enabled = config['sshd']['enabled']
+    rebuild = enabled and ('sshd', 'port') in changed and 'sshd' in _jails()
+    if rebuild:
+        _run(_CLIENT, 'reload', '--restart', 'sshd', timeout=10)
+    if not rebuild or any(section == 'defaults' for section, _ in changed):
+        _run(_CLIENT, 'reload', timeout=10)
+    if ('sshd' in _jails()) != enabled:
+        raise RuntimeError('SSH 防护状态与配置不一致')
+
+
+@_exclusive
+def save_config(data) -> str:
+    wanted = _validate(data)
+    before, overrides, target, previous = _load_config()
+    if data.get('revision') != before['revision']:
+        raise ValueError('配置已发生变化，请刷新后重试')
+    # 只写用户实际改动的字段。未指定的 SSH 参数继续随 DEFAULT 变化。
+    changed = [(section, key) for section, keys in _FIELDS.items() for key in keys
+               if wanted[section][key] != before[section][key]]
+    if not changed:
+        return '配置未变化'
+    if ('sshd', 'port') in changed and len(wanted['sshd']['port'].split(',')) > 15:
+        raise ValueError('为兼容多端口封禁规则，SSH 最多可设置 15 个不同端口')
+    for section, key in changed:
+        overrides[section][key] = wanted[section][key]
+    active, _ = _service()
+    content = _render(overrides)
+    reloading = False
+    # systemd 查询可能需要数秒，再确认管理员没有通过其他方式更改配置。
+    if _load_config()[0]['revision'] != before['revision']:
+        raise ValueError('配置已发生变化，请刷新后重试')
+    _write_config(target, content, previous)
+    try:
+        after = _load_config()[0]
+        if any(after[s][k] != wanted[s][k] for s, k in changed):
+            raise RuntimeError('配置项被其他配置文件覆盖')
+        _run(_CLIENT, '-t', timeout=10)
+        if active:
+            reloading = True
+            _apply_config(after, changed)
+    except (RuntimeError, OSError) as exc:
+        try:
+            _write_config(target, previous, content)
+            if reloading:
+                _apply_config(before, changed)
+        except (RuntimeError, OSError) as rollback:
+            raise RuntimeError(f'保存失败，无法确认已完全回滚，请检查配置和服务：{rollback}') from exc
+        raise RuntimeError(f'保存失败，已回滚：{exc}') from exc
+    return '配置已保存并重载' if active else '配置已保存，服务启动后生效'

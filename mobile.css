@@ -84,8 +84,6 @@
   .row-actions button { width: 100%; padding: 6px 3px; }
   tr[data-node] .row-actions { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   #fwd-panel .row-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  #admin-panel .row-actions > :nth-child(3) { grid-column: 1 / -1; }
-  .admin-add-form button { width: 100%; }
   .limit-switch::after { content: ""; position: absolute; inset: -10px 0; }
 
   /* 状态概览 */
@@ -130,7 +128,7 @@
   .modal-actions { margin-top: 16px; }
   .modal-actions button { flex: 1; min-height: 44px; font-size: 14px; }
   .login-card input, .modal-box input:not([type=checkbox]), .modal-box select,
-  .admin-add-form input, .fw-add input, .fw-add select, input.fw-cmt-input {
+  .fw-add input, .fw-add select, input.fw-cmt-input {
     font-size: 16px; min-height: 44px; background: var(--surface); color: inherit; border-color: var(--line);
   }
   .modal-box .btn-sm-reset { min-width: 44px; }
@@ -154,8 +152,21 @@
 /* 控制台：固定导航、独立内容区，窄屏切换为抽屉。 */
 .console {
   --side: 212px; --line: #e4e9ef; --muted: #637387; --surface: #fff; --wash: #f6f8fc;
-  --accent: #2865da; padding-left: var(--side); background: #f4f6fa;
+  --accent: #2865da; background: #f4f6fa;
 }
+.admin-console { padding-left: var(--side); }
+.tenant-console .topbar { padding-inline: clamp(14px, 3vw, 40px); }
+.tenant-console .tenant-name { min-width: 0; }
+.tenant-console .panel-head > button { margin-left: auto; }
+.tenant-create span { font-size: 13px; color: var(--muted); }
+.tenant-grants, .tenant-options { display: flex; flex-wrap: wrap; gap: 6px; }
+.tenant-grants span { padding: 3px 7px; font-size: 12px; border-radius: 5px; color: var(--accent); background: var(--wash); white-space: nowrap; }
+.tenant-options { margin: 18px 0 8px; border: 0; padding: 0; min-width: 0; }
+.tenant-options legend { font-size: 13px; margin-bottom: 8px; color: var(--muted); }
+#tenantForm .tenant-options label { display: flex; align-items: center; gap: 7px; border-radius: 7px; padding: 9px; min-height: 42px; margin: 0; font-size: 13px; cursor: pointer; border: 1px solid var(--line); }
+#tenantForm .tenant-options label:has(:checked) { background: var(--wash); border-color: var(--accent); color: var(--accent); }
+.tenant-options input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+#tenantForm .modal-actions { margin-top: 18px; }
 html.dark .console {
   --line: #343a44; --muted: #a4afbe; --surface: #1a1e24; --wash: #20252c; --accent: #85abff;
 }
@@ -218,7 +229,33 @@ html.dark .console {
 .ops-table td:first-child { font-weight: 600; }
 .ops-table th { font-size: 13px; }
 .ops-actions { gap: 6px; }
+.ops-copy { flex: 1 1 320px; min-width: 0; overflow-wrap: anywhere; }
+.ops-copy .tag { display: inline-block; margin: 4px 0 4px 10px; }
+.limit-route { display: block; color: var(--accent); font-size: 12px; line-height: 1.6; white-space: normal; }
+.limit-route.unmapped { color: #d67725; }
+.limit-access { background: var(--wash); font-size: 13px; }
+#limit-modal .modal-box { width: 446px; }
+#limit-modal .modal-actions { margin-top: 18px; }
+#limit-modal .hint, .settings-card p { color: var(--muted); font-size: 13px; line-height: 1.65; }
+.settings-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; padding: 20px; }
+.settings-card { min-width: 0; padding: 12px 18px 18px; margin: 0; border: 1px solid var(--line); border-radius: 10px; }
+.settings-card legend { font-size: 15px; padding: 0 7px; font-weight: 600; }
+.settings-card legend small { margin-left: 4px; font-size: 12px; color: var(--muted); font-weight: 400; }
+.settings-card p { margin: 0 0 16px; }
+.settings-card .settings-preview { color: var(--accent); background: var(--wash); border-radius: 6px; padding: 10px; margin: 14px 0 0; }
+.settings-card .form-grid { gap: 16px 12px; align-items: end; }
+.settings-card .form-grid label { font-size: 13px; color: inherit; margin-bottom: 6px; }
+.settings-card .form-grid :is(select,input) { font-size: 14px; min-height: 38px; color: inherit; background: var(--surface); border-color: var(--line); }
+.settings-card .form-grid :focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+#access-results td:first-child { font-variant-numeric: tabular-nums; }
+@media (max-width: 1120px) {
+  .settings-grid { grid-template-columns: minmax(0,1fr); padding: 14px; }
+}
 @media (min-width: 961px) {
+  #admin-panel td.tenant-label { white-space: normal; min-width: 70px; max-width: 180px; }
+  #admin-panel .tenant-grants { max-width: 140px; }
+  #admin-panel .row-actions { min-width: 170px; }
+  #admin-panel :is(td,th) { padding-inline: 10px; }
   .ops-table th, .ops-table td { padding-inline: 14px; }
   .ops-table th, .ops-actions button { white-space: nowrap; }
   .ops-table td:last-child { min-width: 96px; }
@@ -230,7 +267,10 @@ html.dark .console {
 }
 @media (max-width: 960px) {
   .console { padding-left: 0; }
+  .tenant-grants { justify-content: flex-end; }
+  .tenant-options label { flex: 1 1 100%; }
   .console .topbar { gap: 8px; padding: 6px 12px 6px 6px; min-height: 56px; }
+  .tenant-console .topbar { padding-left: 14px; }
   .console .topbar .brand { font-size: 14px; }
   .console .top-actions { gap: 8px; }
   .console .top-actions .tag { display: none; }
@@ -252,6 +292,12 @@ html.dark .console {
   .console .ops-table td[data-label] { padding-left: 86px; }
   .ops-table td:first-child { grid-column: 1 / -1; }
   .ops-table td:first-child small { margin-left: 0; }
+  .settings-card .form-grid :is(select,input) { font-size: 16px; min-height: 44px; }
+  .settings-card { padding-inline: 12px; }
+  .limit-access .ops-copy { flex-basis: 100%; }
+  .limit-access button { flex: 1; }
+  #access-filter { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); }
+  #access-filter input { grid-column: 1 / -1; grid-row: 2; width: 100%; }
 }
 @media (max-width: 400px) {
   .console .topbar .brand { font-size: 13px; }

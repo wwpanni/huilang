@@ -1,6 +1,5 @@
-// Both panels keep a single copy of each form/table; the URL selects the visible section.
+// Only the management panel uses section navigation. Tenants have a single page.
 const renderSection = (() => {
-  const admin = document.body.classList.contains('admin-console');
   const icons = {
     home: 'M3 3h7v8H3zM14 3h7v5h-7zM3 15h7v6H3zM14 12h7v9h-7z',
     nodes: 'M3 3h18v7H3zM3 14h18v7H3zM6 6.5h2M6 17.5h2',
@@ -11,15 +10,14 @@ const renderSection = (() => {
     security: 'M12 2 3 6v5c0 5 4 9 9 11 5-2 9-6 9-11V6zM8 12l3 3 5-6'
   };
   const menu = [
-    ['home', admin ? '概览' : '流量概览', admin ? 'sys-status' : 'quota-panel'],
-    ['nodes', '节点管理', [['vless','VLESS','vless-panel'], ['hy2','Hysteria2','hy2-panel']]],
-    ['fwd', '端口转发', 'fwd-panel']
-  ];
-  if (admin) menu.push(
+    ['home', '概览', 'sys-status'],
+    ['nodes', '节点管理', [['vless','VLESS-REALITY','vless-panel'], ['hy2','Hysteria2','hy2-panel']]],
+    ['fwd', '端口转发', 'fwd-panel'],
     ['users','用户管理','clients-panel'], ['tenants','Limit 租户','admin-panel'],
     ['tasks','计划任务','tasks-panel'],
-    ['security','安全', [['firewall','防火墙','fw-panel'], ['fail2ban','Fail2ban','guard-panel']]]
-  );
+    ['security','安全', [['firewall','防火墙','fw-panel'], ['fail2ban','Fail2ban','guard-panel'],
+      ['logs','访问日志','access-panel']]]
+  ];
   const pages = new Map();
   const icon = key => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[key]}"/></svg>`;
   const link = ([key, title, id], group) => {
@@ -33,7 +31,7 @@ const renderSection = (() => {
     <aside id="sidebar" aria-label="侧边栏">
       <a class="side-brand" href="#home"><span>H</span>HuiLang</a>
       <nav aria-label="功能导航">${links}</nav>
-      <div class="side-footer">${admin ? '管理面板' : '租户面板'} <span></span></div>
+      <div class="side-footer">管理面板 <span></span></div>
     </aside><button id="menu-shade" aria-label="关闭导航" tabindex="-1"></button>`);
   const side = document.getElementById('sidebar');
   const toggle = document.querySelector('.menu-toggle');
@@ -69,16 +67,17 @@ const renderSection = (() => {
     }
     document.getElementById('page-title').textContent = (current.group ? current.group + ' / ' : '') + current.title;
     document.title = current.title + ' · HuiLang';
-    if (!admin) return;
     const hint = document.getElementById('allowlist-hint');
     if (hint) hint.hidden = key !== 'home';
     const error = document.getElementById('config-error');
     if (error) error.hidden = key !== 'home' && !!document.getElementById(current.id);
     document.querySelector('.footer-note').hidden = key !== 'home';
     if (key === 'home') pollStatus();
+    if (key === 'tenants') loadTenantAccess();
     if (key === 'firewall') loadFirewall();
     if (key === 'tasks') loadTasks();
     if (key === 'fail2ban') loadGuard();
+    if (key === 'logs') loadAccessLogs();
   }
   window.addEventListener('hashchange', () => {
     drawer(false);

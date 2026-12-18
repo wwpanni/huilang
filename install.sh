@@ -29,13 +29,25 @@ if [ "$1" = "uninstall" ]; then
         systemctl enable --now huilang-tasks.timer
         exit 1
     fi
+    if [ -f /opt/huilang/main/limit_firewall.py ]; then
+        # Stop the shared listener before restoring any previous UFW access policy.
+        systemctl stop huilang-limit.service >/dev/null 2>&1 || true
+        if systemctl is-active --quiet huilang-limit.service || ! python3 -I /opt/huilang/main/limit_firewall.py remove; then
+            echo '无法安全撤销 Limit 专用策略，已中止卸载。请核对租户服务和 UFW 托管规则。'
+            systemctl enable --now huilang-tasks.timer
+            exit 1
+        fi
+    fi
     rm -f /etc/systemd/system/huilang-tasks.{service,timer}
     systemctl disable --now huilang-firewall-save.timer huilang-firewall.service || true
     systemctl disable --now huilang-cert-renew.timer >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/huilang-firewall{,-save}.service /etc/systemd/system/huilang-firewall-save.timer
     rm -f /etc/systemd/system/huilang-cert-renew.service /etc/systemd/system/huilang-cert-renew.timer
-    rm -f /usr/local/libexec/huilang/{firewall,huilang-limit-helper}.py /usr/local/libexec/huilang/apply-cert.sh /run/huilang-firewall.ready
-    systemctl disable --now huilang-main xray huilang-hysteria@hy2-443 huilang-limit huilang-limit-xray huilang-limit-helper >/dev/null 2>&1 || true
+    systemctl disable --now huilang-main xray huilang-limit huilang-limit-xray huilang-limit-helper >/dev/null 2>&1 || true
+    mapfile -t instances < <(systemctl list-unit-files 'huilang-hysteria@*' 'huilang-limit-xray@*' 'huilang-limit-hysteria@*' --state=enabled,enabled-runtime --no-legend --plain | awk '{print $1}')
+    if (( ${#instances[@]} )); then systemctl disable --now "${instances[@]}"; fi
+    systemctl stop 'huilang-hysteria@*.service' 'huilang-limit-xray@*.service' 'huilang-limit-hysteria@*.service' || true
+    rm -f /usr/local/libexec/huilang/{firewall,huilang-limit-helper,node_firewall}.py /usr/local/libexec/huilang/apply-cert.sh /run/huilang-firewall.ready
     rm -f /etc/systemd/system/{xray,huilang-main,huilang-hysteria@,huilang-limit,huilang-limit-xray,huilang-limit-xray@,huilang-limit-hysteria@,huilang-limit-helper}.service
     systemctl daemon-reload >/dev/null 2>&1 || true
     rm -rf /opt/huilang/main /opt/huilang/limit
@@ -66,6 +78,14 @@ SRC="$(find "$TMP" -maxdepth 1 -type d -name 'huilang-*' | head -n1)"
 # Check new release assets before touching the running services; older tags predate the scheduler.
 if [ -f "$SRC/huilang-tasks.timer" ]; then
     for file in mobile.css sidebar.js admin.html admin.js panel_tasks.py fail2ban_admin.py huilang-tasks.service; do
+        [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
+    done
+fi
+if grep -q '^import node_firewall$' "$SRC/app.py" && [ ! -s "$SRC/node_firewall.py" ]; then
+    echo 'Incomplete release: node_firewall.py'; exit 1
+fi
+if grep -q '^import access_log$' "$SRC/app.py"; then
+    for file in access_log.py limit_firewall.py; do
         [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
     done
 fi

@@ -10,6 +10,10 @@ See README.md.
 
 import json, os, re, socket, subprocess, threading, ipaddress, sys
 
+# python -I: use the root-owned helper directory, not the tenant application.
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import node_firewall
+
 SOCK = "/run/huilang-limit-helper.sock"
 SERVER_IP_FILE = "/opt/huilang/limit/server_ip"
 PANEL_PORT_FILE = "/opt/huilang/limit/panel_port"
@@ -19,7 +23,6 @@ UNIT_RE = re.compile(r"^huilang-limit-(xray@[A-Za-z0-9._-]+|xray|hysteria@[A-Za-
 # Only ports that belong to tenants may be touched through the helper, and only
 # in the ranges the panel hands out. Everything else (22, 443, the panel ports,
 # system ports, ...) is refused even if the tenant web app is compromised.
-TENANT_RANGES = ((21000, 21999), (22000, 29999), (30000, 30999), (40000, 49999))
 TENANT_PANEL_RANGE = (40000, 49999)
 BASE_RANGE = (50000, 60000)
 
@@ -109,18 +112,10 @@ def handle(req):
         args.append(unit)
         return _run(args)
     if op == "ufw":
-        action = req.get("action"); port = int(req.get("port")); proto = req.get("proto", "tcp")
-        if action not in ("allow", "delete"):
-            raise ValueError("bad action")
-        if not (1 <= port <= 65535) or not _port_owned(port, TENANT_RANGES):
-            raise ValueError("port %s not owned by a tenant" % port)
-        if proto not in ("tcp", "udp"):
-            raise ValueError("bad proto")
-        spec = "%d/%s" % (port, proto)
-        result = _run(["ufw"] + ([] if action == "allow" else ["delete"]) + ["allow", spec])
-        if not result[0]:
-            _run(["systemctl", "start", "--no-block", "huilang-firewall-save.service"])
-        return result
+        with node_firewall.lock():
+            node_firewall.change(req.get('action'), req.get('port'), req.get('proto'),
+                                 req.get('comment'), tenant=True)
+        return 0, 'ok', ''
     if op == "iptables_redir":
         base = int(req.get("base"))
         ports = [int(p) for p in (req.get("ports") or [])]
@@ -188,4 +183,3 @@ if __name__ == "__main__":
         _iptables_redir(0, [])
     else:
         main()
-

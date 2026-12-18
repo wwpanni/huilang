@@ -71,6 +71,7 @@ MOBILE_CSS = APP_DIR / "mobile.css"
 if not MOBILE_CSS.is_file():
     MOBILE_CSS = APP_DIR.parent / "mobile.css"
 BASE_CSS = (APP_DIR / "base.css").read_text(encoding="utf-8") + MOBILE_CSS.read_text(encoding="utf-8")
+SIDEBAR_JS = MOBILE_CSS.with_name('sidebar.js').read_text(encoding='utf-8')
 
 app = Flask(__name__)
 
@@ -882,9 +883,10 @@ LOGIN_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 
 DASH_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>HuiLang 租户面板</title><style>{{ css|safe }}</style><script>{{ qrlib|safe }}</script></head><body>
+<title>HuiLang 租户面板</title><style>{{ css|safe }}</style><script>{{ qrlib|safe }}</script></head><body class="console tenant-console">
 <div class="topbar">
-  <div class="brand"><span class="logo"></span><span>HuiLang · {{ t.name }}</span></div>
+  <button type="button" class="menu-toggle" aria-label="打开导航" aria-controls="sidebar" aria-expanded="false">☰</button>
+  <div class="brand"><span id="page-title">概览</span><span class="tenant-name">{{ t.name }}</span></div>
   <div class="top-actions">
     <span class="tag mono">{{ version }}</span>
     <a class="logout-link" href="{{ P }}/logout">退出登录</a>
@@ -1221,12 +1223,14 @@ document.addEventListener('submit',async function(e){
     const kind=parts[3];
     const panel=kind+'-panel';
     document.getElementById(panel).replaceWith(dom.getElementById(panel));
+    renderSection();
     const modal=f.closest('.modal-backdrop'); if(modal) closeModal(modal.id);
     showToast(result.textContent); pollTraffic();
   } catch(err){showToast(err.message || '请刷新核对状态',false)}
   finally{delete f.dataset.busy;if(submit)submit.disabled=false}
 },true);
 </script>
+<script>""" + SIDEBAR_JS + r"""</script>
 </body></html>"""
 
 

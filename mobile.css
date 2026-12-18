@@ -150,3 +150,113 @@
   .top-actions .tag { display: none; }
   .panel-head button { padding-inline: 7px; }
 }
+
+/* 控制台：固定导航、独立内容区，窄屏切换为抽屉。 */
+.console {
+  --side: 212px; --line: #e4e9ef; --muted: #637387; --surface: #fff; --wash: #f6f8fc;
+  --accent: #2865da; padding-left: var(--side); background: #f4f6fa;
+}
+html.dark .console {
+  --line: #343a44; --muted: #a4afbe; --surface: #1a1e24; --wash: #20252c; --accent: #85abff;
+}
+.console [hidden], .console .menu-toggle, #menu-shade { display: none !important; }
+.console .topbar { min-height: 62px; gap: 12px; padding-block: 9px; }
+.console .topbar .brand { flex: 1; }
+.tenant-name { font-size: 13px; font-weight: 400; color: var(--muted); }
+.tenant-console #page-title { flex: none; }
+.console .wrap { max-width: 1520px; margin-block: 20px 0; padding-bottom: 0; }
+.console .panel { border-color: var(--line); box-shadow: 0 2px 6px #152b5104; }
+.console .modal-backdrop { z-index: 100; }
+.console #async-toast { z-index: 110; }
+#sidebar {
+  position: fixed; inset: 0 auto 0 0; width: var(--side); background: #172439; color: #c5d1e2;
+  z-index: 90; display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain;
+  padding: 0 12px max(16px, env(safe-area-inset-bottom));
+}
+#sidebar .side-brand {
+  color: white; font-size: 20px; font-weight: 700; display: flex; gap: 10px; align-items: center;
+  min-height: 72px; margin: 0 10px 12px; letter-spacing: .3px;
+}
+.side-brand span {
+  width: 32px; height: 32px; background: #3879ed; border-radius: 9px; text-align: center;
+  line-height: 32px; font-size: 21px; font-style: italic; box-shadow: inset 0 1px 0 #ffffff40;
+}
+#sidebar nav { flex: 1; }
+#sidebar nav a, #sidebar summary {
+  display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 0 14px;
+  border-radius: 7px; margin: 4px 0; font-size: 14px; color: inherit; cursor: pointer;
+}
+#sidebar svg { width: 18px; height: 18px; stroke: currentColor; stroke-width: 1.7; fill: none; stroke-linejoin: round; stroke-linecap: round; }
+#sidebar summary::-webkit-details-marker { display: none; }
+#sidebar summary::after { content: ''; margin-left: auto; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+#sidebar details[open] summary::after { transform: rotate(45deg); }
+#sidebar details a { padding-left: 44px; min-height: 40px; font-size: 13px; color: #adc0d9; }
+#sidebar nav a:hover, #sidebar summary:hover { background: #21344e; color: #fff; }
+#sidebar nav a[aria-current] { background: #306ce1; color: #fff; font-weight: 600; }
+.side-footer { display: flex; justify-content: space-between; margin: 18px 10px 0; padding-top: 16px; border-top: 1px solid #324055; color: #94a7c1; font-size: 12px; }
+.console .ops-panel { margin: 0 auto 24px; max-width: 1480px; width: calc(100% - 40px); }
+.ops-note, .ops-bar, .tab-strip { padding: 14px 20px; border-bottom: 1px solid var(--line); }
+.ops-note { color: var(--muted); font-size: 13px; line-height: 1.7; background: var(--wash); overflow-wrap: anywhere; }
+.ops-bar, .ops-actions, .tab-strip { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.ops-bar { font-size: 14px; }
+.ops-bar a, .console .hint a { color: var(--accent); }
+.ops-bar input, .ops-bar select {
+  padding: 8px 10px; min-width: 0; border-radius: 6px; color: inherit;
+  border: 1px solid var(--line); background: var(--surface); font-size: 14px;
+}
+.ops-bar input { flex: 1 1 210px; max-width: 360px; }
+.ops-bar p { margin: 6px 0 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.install-card { justify-content: space-between; padding-block: 20px; }
+.tab-strip { padding-block: 0; gap: 20px; }
+.tab-strip button {
+  min-height: 46px; cursor: pointer; color: var(--muted); font: inherit; font-size: 14px;
+  background: transparent; border: none; border-bottom: 2px solid transparent; padding: 0 2px;
+}
+.tab-strip [aria-pressed=true] { color: var(--accent); font-weight: 600; border-color: currentColor; }
+.console button:disabled { opacity: .6; cursor: not-allowed; }
+.ops-table small { display: block; max-width: 28em; line-height: 1.6; margin-top: 4px; color: var(--muted); font-size: 12px; }
+.ops-table td:first-child { font-weight: 600; }
+.ops-table th { font-size: 13px; }
+.ops-actions { gap: 6px; }
+@media (min-width: 961px) {
+  .ops-table th, .ops-table td { padding-inline: 14px; }
+  .ops-table th, .ops-actions button { white-space: nowrap; }
+  .ops-table td:last-child { min-width: 96px; }
+  #task-results .ops-actions { min-width: 120px; }
+  #fw-panel .fw-src-cell { white-space: normal; }
+  .console .panel th { white-space: nowrap; }
+  .console .row-actions button { white-space: nowrap; }
+  .console .wrap { padding-inline: 20px; }
+}
+@media (max-width: 960px) {
+  .console { padding-left: 0; }
+  .console .topbar { gap: 8px; padding: 6px 12px 6px 6px; min-height: 56px; }
+  .console .topbar .brand { font-size: 14px; }
+  .console .top-actions { gap: 8px; }
+  .console .top-actions .tag { display: none; }
+  .console .menu-toggle { display: block !important; color: inherit; background: transparent; border: none; font-size: 20px; min-width: 40px; }
+  .console .wrap { margin-top: 12px; }
+  .console .ops-panel { width: calc(100% - 24px); }
+  #sidebar { visibility: hidden; width: min(268px,85vw); transform: translateX(-100%); }
+  .drawer-open { overflow: hidden; }
+  .drawer-open #sidebar { visibility: visible; transform: none; }
+  .drawer-open #menu-shade { display: block !important; position: fixed; inset: 0; z-index: 89; background: #09132588; border: none; }
+  .ops-bar, .ops-note, .tab-strip { padding-inline: 14px; }
+  .tab-strip { gap: 12px; }
+  .tab-strip button { font-size: 13px; padding: 0; }
+  .ops-actions { margin-top: 6px; }
+  .ops-actions button { flex: 1; }
+  .ops-bar input, .ops-bar select { min-height: 44px; font-size: 16px; max-width: 100%; }
+  .ops-bar input { flex-basis: 150px; }
+  .ops-table small { margin-left: auto; }
+  .console .ops-table td[data-label] { padding-left: 86px; }
+  .ops-table td:first-child { grid-column: 1 / -1; }
+  .ops-table td:first-child small { margin-left: 0; }
+}
+@media (max-width: 400px) {
+  .console .topbar .brand { font-size: 13px; }
+  .console .top-actions a { font-size: 12px; }
+  .console .ops-panel { width: calc(100% - 16px); }
+  .console .tab-strip { gap: 9px; padding-inline: 10px; }
+  #guard-ban select { width: 100%; }
+}

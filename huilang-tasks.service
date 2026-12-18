@@ -1,0 +1,14 @@
+[Unit]
+Description=Run due HuiLang maintenance tasks
+After=network-online.target huilang-firewall.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/huilang/main
+ExecStart=/usr/bin/python3 -E -s /opt/huilang/main/panel_tasks.py
+TimeoutStartSec=18min
+TimeoutStopSec=30s
+KillMode=control-group
+UMask=0022

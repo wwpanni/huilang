@@ -47,6 +47,7 @@ fi
 echo "[*] app files"
 install -m 0644 "$SCRIPT_DIR/VERSION" "$BASE/VERSION"
 install -m 0644 "$SCRIPT_DIR/../mobile.css" "$BASE/mobile.css"
+install -m 0644 "$SCRIPT_DIR/../sidebar.js" "$BASE/sidebar.js"
 cp "$SCRIPT_DIR/app.py" "$BASE/app.py"
 cp "$SCRIPT_DIR/traffic_store.py" "$BASE/traffic_store.py"
 cp "$SCRIPT_DIR/base.css" "$BASE/base.css"

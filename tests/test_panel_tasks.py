@@ -1,0 +1,286 @@
+"""Run with python3 -B -m unittest discover -s tests -p test_panel_tasks.py."""
+
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from pathlib import Path
+from threading import Barrier, Event
+from unittest.mock import Mock, call, patch
+
+import panel_tasks as tasks
+
+
+class PanelTasksTest(unittest.TestCase):
+    def mocked(self, patcher):
+        result = patcher.start()
+        self.addCleanup(patcher.stop)
+        return result
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.mocked(patch.object(tasks, "DB_PATH", Path(temp.name) / "tasks.sqlite3"))
+        self.clock = self.mocked(patch.object(tasks, "time", wraps=time))
+        self.at("2026-01-05 12:30:01")  # Monday, in server local time
+        self.signal = self.mocked(patch.object(tasks, "signal"))
+        self.admin = Mock()
+        self.admin.install.return_value = "已安装"
+        self.mocked(patch.dict(sys.modules, fail2ban_admin=self.admin))
+        self.start = self.mocked(patch.object(tasks.subprocess, "run"))
+        self.start.return_value = subprocess.CompletedProcess([], 0, "", "")
+
+    def at(self, local):
+        self.clock.time.return_value = datetime.fromisoformat(local).timestamp()
+
+    def add(self, kind="firewall_save", schedule="now", **kwargs):
+        tasks.change("add", dict(kind=kind, schedule=schedule, **kwargs))
+        return {"id": self.latest()["id"]}
+
+    def latest(self):
+        return tasks.snapshot()["tasks"][0]
+
+    def test_now_api_fixed_commands_and_history(self):
+        info = tasks.snapshot()
+        self.assertEqual(info["tasks"], [])
+        self.assertEqual(info["logs"], [])
+        self.assertEqual(info["now"], "2026-01-05 12:30:01")
+        self.assertTrue(info["timezone"])
+        first = self.add(name="  规则；仅显示  ", command="not a command")
+        self.assertEqual(self.latest(), dict(first, name="规则；仅显示", kind="firewall_save",
+                         schedule="now", at="", weekday=0, enabled=True, next_run=info["now"],
+                         status="waiting", last_run="", message=""))
+        self.add("cert_renew")
+        self.start.assert_not_called()
+        tasks.run_due()
+        tasks.run_due()
+        self.assertEqual([item.args[0] for item in self.start.call_args_list], [
+            ["systemctl", "start", "huilang-firewall-save.service"],
+            ["systemctl", "start", "huilang-cert-renew.service"],
+        ])
+        for item in self.start.call_args_list:
+            self.assertFalse(item.kwargs.get("shell"))
+            self.assertGreater(item.kwargs["timeout"], 0)
+        for row in tasks.snapshot()["tasks"]:
+            self.assertIs(row["enabled"], False)
+            self.assertEqual(row["next_run"], "")
+            self.assertEqual(row["last_run"], info["now"])
+            self.assertEqual(row["status"], "success")
+        tasks.change("delete", first)
+        self.assertEqual(len(tasks.snapshot()["tasks"]), 1)
+        logs = tasks.snapshot()["logs"]
+        self.assertEqual(len(logs), 2)
+        self.assertEqual(logs[1]["name"], "规则；仅显示")
+        self.assertEqual(logs[1]["time"], info["now"])
+        self.assertEqual(logs[1]["status"], "success")
+
+    def test_once_delayed_and_manual_retry(self):
+        install = self.add("install_fail2ban", "once", at="2026-01-06T13:00")
+        tasks.run_due()
+        self.admin.install.assert_not_called()
+        self.at("2026-01-11 14:01:09")
+        self.admin.install.side_effect = [RuntimeError("安装失败"), "重试成功"]
+        tasks.run_due()
+        self.assertEqual(self.latest()["status"], "failed")
+        self.assertEqual(self.latest()["message"], "安装失败")
+        with self.assertRaises(ValueError):
+            tasks.change("toggle", install)
+        tasks.change("run", install)
+        with self.assertRaises(ValueError):
+            tasks.change("run", install)
+        tasks.run_due()
+        self.assertEqual(self.latest()["message"], "重试成功")
+        self.assertEqual([log["status"] for log in tasks.snapshot()["logs"]], ["success", "failed"])
+        self.assertEqual(self.admin.install.call_count, 2)
+        self.start.assert_not_called()
+
+    def test_daily_pause_resume_and_manual_run(self):
+        daily = self.add(schedule="daily", at="12:30")
+        self.assertEqual(self.latest()["next_run"], "2026-01-06 12:30:00")
+        tasks.change("toggle", daily)
+        self.assertFalse(self.latest()["enabled"])
+        self.assertEqual(self.latest()["next_run"], "")
+        with self.assertRaises(ValueError):
+            tasks.change("run", daily)
+        self.at("2026-01-09 12:00")
+        tasks.run_due()
+        self.start.assert_not_called()
+        tasks.change("toggle", daily)
+        tasks.change("run", daily)
+        tasks.run_due()
+        self.assertEqual(self.latest()["next_run"], "2026-01-09 12:30:00")
+        self.at("2026-01-16 12:30")
+        tasks.run_due()
+        tasks.run_due()
+        self.assertEqual(self.start.call_count, 2)
+        self.assertEqual(self.latest()["next_run"], "2026-01-17 12:30:00")
+
+    def test_weekly_failure_does_not_cancel_schedule(self):
+        self.add("cert_renew", "weekly", weekday="7", at="00:15")
+        self.assertEqual(self.latest()["weekday"], 7)
+        self.assertEqual(self.latest()["next_run"], "2026-01-11 00:15:00")
+        self.start.return_value = subprocess.CompletedProcess([], 1, "", "服务失败\n")
+        self.at("2026-01-11 00:15")
+        tasks.run_due()
+        row = self.latest()
+        self.assertTrue(row["enabled"])
+        self.assertEqual(row["next_run"], "2026-01-18 00:15:00")
+        self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["message"], "服务失败")
+
+    def test_early_run_consumes_once_and_due_tasks_survive_worker_budget(self):
+        task = self.add("cert_renew", "once", at="2026-01-09T13:00")
+        tasks.change("run", task)
+        self.add()
+        self.clock.monotonic.side_effect = [0, 1, 61]
+        tasks.run_due()
+        self.assertEqual([t["status"] for t in tasks.snapshot()["tasks"]], ["waiting", "success"])
+        self.clock.monotonic.side_effect = None
+        self.at("2026-01-09 13:01")
+        tasks.run_due()
+        self.assertEqual(self.start.call_count, 2)
+        self.assertEqual(self.latest()["status"], "success")
+
+    def test_task_limit_and_db_failure(self):
+        self.mocked(patch.object(tasks, "MAX_TASKS", 1))
+        task = self.add()
+        with self.assertRaisesRegex(ValueError, "上限"):
+            self.add("cert_renew")
+        tasks.change("delete", task)
+        self.add("cert_renew")
+        with patch.object(tasks, "DB_PATH", tasks.DB_PATH.parent):
+            with self.assertRaisesRegex(RuntimeError, "数据库"):
+                tasks.snapshot()
+
+    def test_bad_input_never_dispatches(self):
+        for data in [None, {}, [], {"kind": "other"}, {"kind": []}, {"schedule": "cron"},
+                     {"schedule": []}, {"name": "\0"}, {"name": "a" * 61}, {"name": {}},
+                     {"schedule": "daily", "at": "24:00"}, {"schedule": "daily", "at": "1:00"},
+                     {"schedule": "weekly", "at": "10:00", "weekday": True},
+                     {"schedule": "weekly", "at": "10:00", "weekday": 8},
+                     {"schedule": "once", "at": "2026-01-05T12:30"},
+                     {"schedule": "once", "at": "2027-02-29T00:00"},
+                     {"schedule": "once", "at": "2027-01-01 00:00"},
+                     {"schedule": "once", "at": "2027-1-01T00:00"},
+                     {"kind": "install_fail2ban", "schedule": "daily", "at": "00:00"}]:
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                if isinstance(data, dict) and data:
+                    data = {"kind": "cert_renew", "schedule": "now", **data}
+                tasks.change("add", data)
+        for action, data in [("run", {"id": []}), ("delete", {"id": "a" * 32}), ("other", {})]:
+            with self.assertRaises(ValueError):
+                tasks.change(action, data)
+        tasks.run_due()
+        self.assertFalse(tasks.snapshot()["tasks"])
+        self.admin.install.assert_not_called()
+        self.start.assert_not_called()
+
+    def test_duplicate_check_includes_reenabling(self):
+        original = self.add(schedule="daily", at="11:00")
+        with self.assertRaises(ValueError):
+            self.add(schedule="daily", at="11:00", name="重复")
+        tasks.change("toggle", original)
+        self.add(schedule="daily", at="11:00")
+        with self.assertRaises(ValueError):
+            tasks.change("toggle", original)
+        install = self.add("install_fail2ban")
+        tasks.change("toggle", install)
+        self.add("install_fail2ban", "once", at="2027-01-01T12:00")
+        for action in ["toggle", "run"]:
+            with self.assertRaises(ValueError):
+                tasks.change(action, install)
+
+    def test_concurrent_install_submissions_only_queue_once(self):
+        barrier = Barrier(8)
+
+        def add_install(_):
+            barrier.wait(timeout=5)
+            try:
+                tasks.change("add", {"kind": "install_fail2ban", "schedule": "now"})
+                return True
+            except ValueError:
+                return False
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            self.assertEqual(sum(pool.map(add_install, range(8))), 1)
+        self.assertEqual(len(tasks.snapshot()["tasks"]), 1)
+
+    def test_install_does_not_lock_web_or_allow_another_worker(self):
+        current = self.add("install_fail2ban")
+        started, resume = Event(), Event()
+
+        def blocked_install():
+            started.set()
+            self.assertTrue(resume.wait(timeout=5))
+            return "安装完成"
+
+        self.admin.install.side_effect = blocked_install
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            worker = pool.submit(tasks.run_due)
+            try:
+                self.assertTrue(started.wait(timeout=5))
+                self.assertEqual(self.latest()["status"], "running")
+                for action in ["run", "delete", "toggle"]:
+                    with self.assertRaises(ValueError):
+                        tasks.change(action, current)
+                with self.assertRaises(ValueError):
+                    self.add("install_fail2ban")
+                self.add("cert_renew")
+                tasks.run_due()  # Non-blocking flock; neither recovery nor a second worker.
+                self.start.assert_not_called()
+                self.assertFalse(tasks.snapshot()["logs"])
+            finally:
+                resume.set()
+            worker.result(timeout=5)
+        self.start.assert_called_once()
+        self.admin.install.assert_called_once()
+        self.assertEqual(tasks.snapshot()["tasks"][1]["status"], "success")
+
+    def test_crash_recovery_marks_unknown_results_and_advances_recurrence(self):
+        self.add("install_fail2ban")
+        self.add(schedule="daily", at="12:31")
+        self.at("2026-01-05 12:31")
+        self.admin.install.side_effect = SystemExit
+        with self.assertRaises(SystemExit):
+            tasks.run_due()
+        self.assertEqual(tasks.snapshot()["tasks"][1]["status"], "running")
+        self.start.side_effect = SystemExit
+        with self.assertRaises(SystemExit):
+            tasks.run_due()
+        self.at("2026-01-07 13:00")
+        tasks.run_due()
+        daily, once = tasks.snapshot()["tasks"]
+        self.assertEqual(once["status"], "failed")
+        self.assertFalse(once["enabled"])
+        self.assertEqual(daily["status"], "failed")
+        self.assertTrue(daily["enabled"])
+        self.assertEqual(daily["next_run"], "2026-01-08 12:31:00")
+        self.assertEqual(len(tasks.snapshot()["logs"]), 2)
+        self.admin.install.assert_called_once()
+        self.start.assert_called_once()
+
+    def test_timeout_and_log_limits(self):
+        self.mocked(patch.object(tasks, "MAX_LOGS", 2))
+        self.add("install_fail2ban")
+        self.add("cert_renew")
+        self.admin.install.side_effect = lambda: self.signal.signal.call_args.args[1](None, None)
+        self.start.side_effect = subprocess.TimeoutExpired("systemctl", 660)
+        tasks.run_due()
+        self.assertEqual(self.signal.alarm.call_args_list, [call(900), call(0)])
+        for log in tasks.snapshot()["logs"]:
+            self.assertEqual(log["status"], "failed")
+            self.assertIn("超时", log["message"])
+        self.start.side_effect = RuntimeError("x" * 1000)
+        self.add(name="最后一条")
+        tasks.run_due()
+        logs = tasks.snapshot()["logs"]
+        self.assertEqual(len(logs), 2)
+        self.assertEqual(logs[0]["name"], "最后一条")
+        self.assertEqual(len(logs[0]["message"]), 500)
+
+
+if __name__ == "__main__":
+    unittest.main()

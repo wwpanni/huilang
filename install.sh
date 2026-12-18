@@ -23,6 +23,13 @@ fi
 
 if [ "$1" = "uninstall" ]; then
     echo -e "${YELLOW}[*] Uninstalling HuiLang...${NC}"
+    systemctl disable --now huilang-tasks.timer >/dev/null 2>&1 || true
+    if [[ "$(systemctl show -p ActiveState --value huilang-tasks.service)" =~ ^(activating|active|deactivating)$ ]]; then
+        echo '计划任务仍在执行，请等待完成后重试卸载。'
+        systemctl enable --now huilang-tasks.timer
+        exit 1
+    fi
+    rm -f /etc/systemd/system/huilang-tasks.{service,timer}
     systemctl disable --now huilang-firewall-save.timer huilang-firewall.service || true
     systemctl disable --now huilang-cert-renew.timer >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/huilang-firewall{,-save}.service /etc/systemd/system/huilang-firewall-save.timer
@@ -55,6 +62,13 @@ curl -fsSL "https://github.com/${REPO}/archive/refs/${REF_KIND}/${REF_NAME}.tar.
 tar -xzf "$TMP/huilang.tar.gz" -C "$TMP"
 SRC="$(find "$TMP" -maxdepth 1 -type d -name 'huilang-*' | head -n1)"
 [ -n "$SRC" ] && [ -f "$SRC/deploy.sh" ] || { echo -e "${RED}Download/extract failed${NC}"; exit 1; }
+
+# Check new release assets before touching the running services; older tags predate the scheduler.
+if [ -f "$SRC/huilang-tasks.timer" ]; then
+    for file in mobile.css sidebar.js admin.html admin.js panel_tasks.py fail2ban_admin.py huilang-tasks.service; do
+        [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
+    done
+fi
 
 bash "$SRC/recovery/install.sh" --preflight
 if [ -f /opt/huilang/main/app.py ]; then

@@ -1,0 +1,90 @@
+// Both panels keep a single copy of each form/table; the URL selects the visible section.
+const renderSection = (() => {
+  const admin = document.body.classList.contains('admin-console');
+  const icons = {
+    home: 'M3 3h7v8H3zM14 3h7v5h-7zM3 15h7v6H3zM14 12h7v9h-7z',
+    nodes: 'M3 3h18v7H3zM3 14h18v7H3zM6 6.5h2M6 17.5h2',
+    fwd: 'M3 7h17l-4-4M21 17H4l4 4',
+    users: 'M16 21v-2a5 5 0 0 0-5-5H8a5 5 0 0 0-5 5v2M13.5 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M17 4a4 4 0 0 1 0 7m1 3a5 5 0 0 1 3 5v2',
+    tenants: 'M4 21V4h11v17M15 10h5v11M2 21h20M8 8h3M8 12h3M8 16h3',
+    tasks: 'M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9M12 7v5l4 2',
+    security: 'M12 2 3 6v5c0 5 4 9 9 11 5-2 9-6 9-11V6zM8 12l3 3 5-6'
+  };
+  const menu = [
+    ['home', admin ? '概览' : '流量概览', admin ? 'sys-status' : 'quota-panel'],
+    ['nodes', '节点管理', [['vless','VLESS','vless-panel'], ['hy2','Hysteria2','hy2-panel']]],
+    ['fwd', '端口转发', 'fwd-panel']
+  ];
+  if (admin) menu.push(
+    ['users','用户管理','clients-panel'], ['tenants','Limit 租户','admin-panel'],
+    ['tasks','计划任务','tasks-panel'],
+    ['security','安全', [['firewall','防火墙','fw-panel'], ['fail2ban','Fail2ban','guard-panel']]]
+  );
+  const pages = new Map();
+  const icon = key => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[key]}"/></svg>`;
+  const link = ([key, title, id], group) => {
+    pages.set(key, {title, id, group});
+    return `<a href="#${key}">${group ? '' : icon(key)}${title}</a>`;
+  };
+  const links = menu.map(([key, title, target]) => Array.isArray(target)
+    ? `<details open><summary>${icon(key)}${title}</summary>${target.map(p => link(p, title)).join('')}</details>`
+    : link([key,title,target])).join('');
+  document.body.insertAdjacentHTML('afterbegin', `
+    <aside id="sidebar" aria-label="侧边栏">
+      <a class="side-brand" href="#home"><span>H</span>HuiLang</a>
+      <nav aria-label="功能导航">${links}</nav>
+      <div class="side-footer">${admin ? '管理面板' : '租户面板'} <span></span></div>
+    </aside><button id="menu-shade" aria-label="关闭导航" tabindex="-1"></button>`);
+  const side = document.getElementById('sidebar');
+  const toggle = document.querySelector('.menu-toggle');
+  const narrow = matchMedia('(max-width: 960px)');
+  side.querySelector('.side-footer span').textContent = document.querySelector('.top-actions .tag').textContent;
+  function drawer(open) {
+    document.body.classList.toggle('drawer-open', open);
+    toggle.setAttribute('aria-expanded', String(open));
+    if (open) side.querySelector('a[aria-current]')?.focus();
+  }
+  toggle.onclick = () => drawer(true);
+  document.getElementById('menu-shade').onclick = () => drawer(false);
+  side.addEventListener('click', e => { if (e.target.closest('a')) drawer(false); });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && document.body.classList.contains('drawer-open')) {
+      drawer(false); toggle.focus();
+    }
+  });
+  narrow.addListener(() => drawer(false));
+
+  function render() {
+    const hash = location.hash.slice(1);
+    const key = pages.has(hash) ? hash : 'home';
+    const current = pages.get(key);
+    for (const [code, page] of pages) {
+      const el = document.getElementById(page.id);
+      if (el) el.hidden = code !== key;
+      const item = side.querySelector(`nav a[href="#${code}"]`);
+      if (code === key) {
+        item.setAttribute('aria-current','page');
+        if (page.group) item.closest('details').open = true;
+      } else item.removeAttribute('aria-current');
+    }
+    document.getElementById('page-title').textContent = (current.group ? current.group + ' / ' : '') + current.title;
+    document.title = current.title + ' · HuiLang';
+    if (!admin) return;
+    const hint = document.getElementById('allowlist-hint');
+    if (hint) hint.hidden = key !== 'home';
+    const error = document.getElementById('config-error');
+    if (error) error.hidden = key !== 'home' && !!document.getElementById(current.id);
+    document.querySelector('.footer-note').hidden = key !== 'home';
+    if (key === 'home') pollStatus();
+    if (key === 'firewall') loadFirewall();
+    if (key === 'tasks') loadTasks();
+    if (key === 'fail2ban') loadGuard();
+  }
+  window.addEventListener('hashchange', () => {
+    drawer(false);
+    document.querySelectorAll('.modal-backdrop.open').forEach(m => m.classList.remove('open'));
+    render(); window.scrollTo(0,0);
+  });
+  render();
+  return render;
+})();

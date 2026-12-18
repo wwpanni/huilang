@@ -123,7 +123,7 @@ openssl x509 -in /opt/huilang/main/tls.crt -noout -issuer -enddate
 2. 登录后可在右上角「修改账号」中修改登录用户名和密码（只改一项时，另一项留空即可）；
 3. 确认状态卡片正常，VLESS/Hysteria2 节点存在；
 4. 在主面板添加用户/节点；需要多租户时再打开 Limit 总开关、创建租户；
-5. 尽快在防火墙卡片中把面板端口限制为自己的 IP。
+5. 尽快在「安全 → 防火墙」中把面板端口限制为自己的 IP。
 
 ## 5. 更新与卸载
 
@@ -148,10 +148,21 @@ huilang
 **更新到指定版本**（仅在 GitHub 已创建对应标签时可用，修改页面版本号不会自动创建标签）：
 
 ```bash
-huilang v1.1.4
+huilang v1.1.5
 ```
 
 如果提示 `huilang: command not found`，可重新运行[一键安装命令](#2-方式-a发布到-github-后一键安装)更新到 `main`。更新完成后执行 `systemctl is-active huilang-main xray`，两项都应显示 `active`。如已开启 Limit，再检查 `systemctl is-active huilang-limit`。刷新原面板地址，确认版本号和用户、节点、流量数据。
+
+**验证侧边栏和计划任务**：更新至 v1.1.5 后，主面板应显示「计划任务」与「安全」菜单。执行：
+
+```bash
+systemctl is-active huilang-tasks.timer
+systemctl list-timers --all huilang-tasks.timer
+```
+
+计时器应为 `active`。后台服务是单次运行模式（oneshot），空闲时显示 `inactive` 正常。任务与最近 100 条结果保存在 `/opt/huilang/main/panel_tasks.sqlite3`，请一并备份。若任务未执行，可检查 `journalctl -u huilang-tasks.service -n 50 --no-pager`。
+
+**按需安装 Fail2ban**：通过「计划任务 → 一键安装 Fail2ban」确认操作，等待任务完成，再检查「安全 → Fail2ban」中实际启用的防护规则。无需预先安装。系统需要能够访问 apt 软件源；无 `auth.log` 且默认 sshd 找不到日志时，安装任务会尝试配置 systemd 日志源，不覆盖自定义设置。失败时检查执行记录、`systemctl status fail2ban` 和 `fail2ban-client status`。卸载 HuiLang 不会卸载 Fail2ban 或清除其配置。
 
 **卸载（会删除面板目录和租户数据，更新时请勿执行）**：
 

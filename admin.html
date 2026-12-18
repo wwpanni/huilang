@@ -1,0 +1,69 @@
+<section class="panel ops-panel" id="tasks-panel" hidden>
+  <div class="panel-head">
+    <span>计划任务</span><span id="task-count" class="count"></span>
+    <div class="ph-actions">
+      <button type="button" class="btn-sm-reset" onclick="loadTasks()">刷新</button>
+      <button type="button" class="btn-sm" onclick="openTaskDialog()">+ 创建任务</button>
+    </div>
+  </div>
+  <div class="ops-note" id="task-clock"></div>
+  <div class="ops-bar install-card">
+    <div><strong>Fail2ban</strong><p id="install-info">正在检查安装状态…</p></div>
+    <button id="install-btn" class="btn-sm" type="button" disabled>一键安装 Fail2ban</button>
+    <a id="guard-link" href="#fail2ban" hidden>管理 Fail2ban →</a>
+  </div>
+  <div class="tab-strip" id="task-tabs">
+    <button type="button" data-tab="list" aria-pressed="true">任务列表</button>
+    <button type="button" data-tab="logs" aria-pressed="false">执行记录</button>
+  </div>
+  <div id="task-results" aria-live="polite"></div>
+</section>
+
+<div class="modal-backdrop" id="task-modal" role="dialog" aria-modal="true" aria-labelledby="task-title">
+  <div class="modal-box">
+    <h3 id="task-title">创建计划任务</h3>
+    <form id="task-form">
+      <div class="form-grid">
+        <div class="full"><label for="kind-select">任务类型</label>
+          <select name="kind" id="kind-select">
+            <option value="firewall_save">保存防火墙快照</option>
+            <option value="cert_renew">检查面板证书续期</option>
+            <option value="install_fail2ban">安装 Fail2ban</option>
+          </select>
+        </div>
+        <div class="full"><label for="task-name">任务名称</label><input type="text" id="task-name" name="name" maxlength="60" placeholder="选填，默认使用任务类型"></div>
+        <div class="full"><label for="schedule-select">执行周期</label>
+          <select name="schedule" id="schedule-select">
+            <option value="now">立即执行一次</option><option value="once">指定时间执行一次</option>
+            <option value="daily">每天</option><option value="weekly">每周</option>
+          </select>
+        </div>
+        <div class="full" hidden><label for="task-weekday">星期</label><select name="weekday" id="task-weekday">
+          <option value="1">周一</option><option value="2">周二</option><option value="3">周三</option>
+          <option value="4">周四</option><option value="5">周五</option><option value="6">周六</option><option value="7">周日</option>
+        </select></div>
+        <div class="full" hidden><label for="task-at">执行时间（服务器时区）</label><input type="time" name="at" id="task-at" required></div>
+        <div class="hint full" id="task-help"></div>
+      </div>
+      <div class="modal-actions" style="margin-top:18px;">
+        <button class="btn-cancel" type="button" onclick="closeOpenModal()">取消</button>
+        <button class="btn-sm" type="submit">确认创建</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<section class="panel ops-panel" id="guard-panel" hidden>
+  <div class="panel-head"><span>Fail2ban</span><span id="guard-state" class="tag"></span>
+    <div class="ph-actions"><button type="button" class="btn-sm-reset" onclick="loadGuard()">刷新</button></div>
+  </div>
+  <div class="ops-note" id="guard-info"></div>
+  <div class="ops-bar" id="guard-controls"></div>
+  <div id="guard-jails"></div>
+  <form id="guard-ban" class="ops-bar" hidden>
+    <select id="guard-jail" name="jail" aria-label="防护规则" required></select>
+    <input name="ip" type="text" placeholder="IPv4 或 IPv6 地址" maxlength="45" aria-label="封禁 IP" required autocomplete="off">
+    <button class="btn-sm-danger">封禁 IP</button>
+  </form>
+  <div id="guard-bans"></div>
+</section>

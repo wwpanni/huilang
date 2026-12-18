@@ -247,7 +247,7 @@ fi
 echo -e "${YELLOW}[*] Installing dependencies...${NC}"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq python3 python3-pip curl unzip ufw openssl socat >/dev/null 2>&1
+apt-get install -y -qq python3 python3-pip curl unzip ufw openssl socat iproute2 >/dev/null 2>&1
 pip3 install flask gunicorn --break-system-packages >/dev/null 2>&1 || pip3 install flask gunicorn >/dev/null 2>&1
 
 echo -e "${YELLOW}[*] Installing Xray...${NC}"
@@ -589,7 +589,9 @@ else:
     print("[*] Preserving existing panel credentials")
 PYEOF
 
-install -m 0644 "$SCRIPT_DIR/mobile.css" /opt/huilang/main/mobile.css
+install -m 0644 "$SCRIPT_DIR/mobile.css" "$SCRIPT_DIR/sidebar.js" "$SCRIPT_DIR/admin.js" "$SCRIPT_DIR/admin.html" "$DEST/"
+install -m 0600 "$SCRIPT_DIR/fail2ban_admin.py" "$SCRIPT_DIR/panel_tasks.py" "$DEST/"
+install -m 0644 "$SCRIPT_DIR/huilang-tasks.service" "$SCRIPT_DIR/huilang-tasks.timer" /etc/systemd/system/
 cp "$SCRIPT_DIR/app.py" /opt/huilang/main/app.py
 cp "$SCRIPT_DIR/traffic_store.py" /opt/huilang/main/traffic_store.py
 chmod 600 /opt/huilang/main/panel_auth.json 2>/dev/null || true
@@ -834,6 +836,7 @@ with open(cfg_path, 'w') as f:
 PYEOF
 systemctl restart xray >/dev/null 2>&1 || true
 systemctl restart huilang-main >/dev/null 2>&1 || true
+systemctl enable --now huilang-tasks.timer
 
 for i in 1 2 3 4 5 6 7 8; do
     if systemctl is-active --quiet xray && systemctl is-active --quiet huilang-main; then
@@ -899,7 +902,7 @@ echo -e "  已保留原有节点/用户配置（UUID、密钥、节点端口均�
 echo ""
 fi
 
-echo -e "${GREEN}--- HuiLang Web Panel (v1.1.4) ---${NC}"
+echo -e "${GREEN}--- HuiLang Web Panel (v1.1.5) ---${NC}"
 echo -e "  URL:        ${YELLOW}https://${SERVER_IP}:${PANEL_PORT}${PANEL_PATH}/login${NC}"
 if [ "$AUTH_MISSING" -eq 1 ]; then
     printf '  Username:   %s\n' "$PANEL_USER"

@@ -1,0 +1,152 @@
+/* 主面板和 Limit 使用同一套布局，异步替换的表格不需要 JS 二次处理。 */
+.top-actions { display: flex; flex: none; align-items: center; gap: 12px; }
+.topbar .brand { min-width: 0; overflow-wrap: anywhere; }
+.brand .logo { flex: none; }
+.modal-backdrop { padding: 12px; }
+.modal-box {
+  min-width: 0; max-width: 100%; max-height: 100%;
+  overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere;
+}
+#qrBox svg { max-width: 100%; height: auto; }
+.form-grid > * { min-width: 0; }
+.form-grid input, .form-grid select { min-width: 0; }
+#async-toast { width: max-content; max-width: min(640px, 92vw); overflow-wrap: anywhere; }
+
+@media (min-width: 961px) {
+  td[data-label="SNI"], td[data-label="目标"] { font-size: 11.5px; }
+  td[data-label="流量"] { white-space: nowrap; }
+  .panel { overflow-x: auto; }
+  .panel td { overflow-wrap: anywhere; }
+  .node-chip { max-width: 100%; white-space: normal; }
+}
+
+@media (max-width: 960px) {
+  :root { --line: #e5e9ef; --muted: #667384; --surface: #fff; --wash: #f6f8fb; }
+  :root.dark { --line: #343a44; --muted: #a4afbe; --surface: #1a1e24; --wash: #20252c; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { overflow-wrap: anywhere; }
+  .wrap { margin: 12px auto; padding: 0 12px max(24px, env(safe-area-inset-bottom)); }
+  .topbar { padding: 8px 14px; gap: 10px; }
+  .topbar .brand { gap: 6px; font-size: 15px; }
+  .top-actions { gap: 10px; }
+  .top-actions a { display: flex; align-items: center; min-height: 44px; color: var(--muted); }
+  .theme-btn { min-width: 40px; font-size: 16px; }
+  .panel { margin-bottom: 14px; }
+  .panel-head { padding: 10px 14px; gap: 6px; font-size: 15px; }
+  .panel-head .count { margin-right: auto; }
+  .panel-head .count:empty { display: none; }
+  #allowlist-hint .panel-head { flex-wrap: nowrap; }
+  #allowlist-hint button { flex: none; }
+  #allowlist-hint .hint { color: var(--muted); padding-inline: 14px; }
+  .empty-state { padding: 20px 12px; }
+  .ph-actions { flex-wrap: wrap; gap: 6px; }
+  .panel-head button { padding: 6px 10px; }
+  button { min-height: 40px; touch-action: manipulation; }
+  .btn-sm, .btn-sm-reset, .btn-sm-danger, .btn-sm-resume, .btn-sm-warn { font-size: 13px; }
+  .btn-sm:disabled, .row-actions button:disabled { opacity: .55; }
+
+  /* 表头保留给辅助技术；每行首部固定为名称和状态，详情、操作独占整行。 */
+  table, td { display: block; }
+  colgroup { display: none; }
+  thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  tbody {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(310px, 100%), 1fr));
+    gap: 1px;
+  }
+  tbody tr {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+    align-content: start; gap: 6px 10px; padding: 14px; box-shadow: 0 0 0 1px var(--line);
+  }
+  tbody tr td {
+    grid-column: 1 / -1; min-width: 0; padding: 0;
+    line-height: 1.5; font-size: 13px;
+  }
+  tbody tr td, html.dark tbody tr td { border: 0; background: transparent; }
+  tbody tr td:first-child, tbody tr td.row-state { grid-row: 1; grid-column: 1; }
+  tbody tr td:first-child, tbody tr td:first-child .mono { font-size: 15px; font-weight: 600; }
+  tbody tr td.row-state { grid-column: 2; }
+  .row-state .tag { font-size: 12px; margin: 0; }
+  tr.paused td { opacity: .75; }
+  tr.paused td:last-child, tr.paused .row-state { opacity: 1; }
+  td[data-label] { position: relative; min-height: 1.5em; padding-left: 80px; text-align: right; white-space: normal; }
+  td[data-label]::before {
+    content: attr(data-label); position: absolute; left: 0; color: var(--muted); font-family: system-ui, sans-serif;
+  }
+  td[data-label] br { display: none; }
+  td .traffic-up, td .traffic-down { display: inline-block; font-size: 13px; }
+  td .traffic-down { margin-left: 10px; }
+  .node-chips { justify-content: flex-end; }
+  .node-chip { max-width: 100%; white-space: normal; font-size: 12px; }
+  .row-actions {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+    border-top: 1px solid var(--line); padding-top: 12px; margin-top: 6px;
+  }
+  .row-actions button { width: 100%; padding: 6px 3px; }
+  tr[data-node] .row-actions { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  #fwd-panel .row-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #admin-panel .row-actions > :nth-child(3) { grid-column: 1 / -1; }
+  .admin-add-form button { width: 100%; }
+  .limit-switch::after { content: ""; position: absolute; inset: -10px 0; }
+
+  /* 状态概览 */
+  .sv-grid { gap: 14px 8px; padding: 14px 10px; }
+  .gauge { width: 84px; height: 84px; margin: 0 auto 8px; }
+  .gauge::before { inset: 7px; }
+  .gauge span { font-size: 14px; }
+  .gauge-label { font-size: 12px; }
+  .sv-grid-lines { gap: 0; padding: 0; border-top: 1px solid var(--line); }
+  .sv-grid-lines .kv { padding: 10px 12px; border-color: var(--line); font-size: 13px; }
+  .kv .k { color: var(--muted); }
+  .stat-inline { gap: 3px 10px; }
+
+  /* 防火墙：规则号、端口、动作和删除按钮同排，下面保留可编辑的备注。 */
+  .fw-table tr { grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 6px; }
+  .fw-table tr td:first-child { color: var(--muted); font-size: 12px; }
+  .fw-table td:first-child::before { content: "#"; }
+  .fw-table tr td:nth-child(2) { grid-area: 1 / 2; font-weight: 600; }
+  .fw-table tr td:nth-child(3) { grid-area: 1 / 3; font-size: 12px; }
+  .fw-table tr td:last-child { grid-area: 1 / 4; }
+  .fw-table td[data-label] { padding-left: 42px; }
+  .fw-table .fw-cmt-cell { padding-block: 0; padding-right: 0; }
+  .fw-cmt-cell::before { top: 50%; transform: translateY(-50%); }
+  .fw-cmt-wrap { max-width: none; }
+  .fw-cmt-ok, .fw-cmt-cancel { width: 40px; height: 40px; font-size: 16px; }
+  .fw-add { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); padding: 14px; }
+  .fw-add > span:not(.hint) { display: none; }
+  .fw-add .hint, .fw-add button, #fw-ip { grid-column: 1 / -1; }
+  #fw-ip, #fw-proto, #fw-port { min-width: 0; width: 100%; }
+
+  /* 登录和弹窗：16px 输入字号避免 iOS 聚焦时自动放大。 */
+  .login-shell { min-height: 100dvh; padding: 16px; }
+  .login-card { max-width: 100%; padding: 28px 22px; }
+  .btn-primary { font-size: 16px; min-height: 46px; }
+  .login-card .field-label, .modal-box label, .modal-box .hint { font-size: 13px; color: var(--muted); }
+  .modal-box label { display: block; margin-bottom: 5px; }
+  .modal-box .node-check-item { display: flex; min-height: 44px; margin: 0; }
+  .node-check-item input { flex: none; width: 18px; height: 18px; }
+  .modal-box .hint { line-height: 1.6; }
+  .modal-box { padding: 20px 16px; background: var(--surface); }
+  .modal-box h3 { font-size: 17px; color: inherit; }
+  .modal-actions { margin-top: 16px; }
+  .modal-actions button { flex: 1; min-height: 44px; font-size: 14px; }
+  .login-card input, .modal-box input:not([type=checkbox]), .modal-box select,
+  .admin-add-form input, .fw-add input, .fw-add select, input.fw-cmt-input {
+    font-size: 16px; min-height: 44px; background: var(--surface); color: inherit; border-color: var(--line);
+  }
+  .modal-box .btn-sm-reset { min-width: 44px; }
+  html.dark #hp-label, html.dark #qrLink { background: var(--wash) !important; }
+  #async-toast { bottom: max(16px, env(safe-area-inset-bottom)); }
+}
+
+@media (max-width: 640px) {
+  .sv-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sv-grid-lines .kv:nth-child(even) { border-right: none; }
+  .sv-grid-lines .kv:nth-last-child(3), .sv-grid-lines .kv:nth-last-child(4) { border-bottom: 1px solid var(--line); }
+  .form-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 374px) {
+  .wrap { padding-inline: 8px; }
+  .topbar { padding-inline: 10px; }
+  .top-actions .tag { display: none; }
+  .panel-head button { padding-inline: 7px; }
+}

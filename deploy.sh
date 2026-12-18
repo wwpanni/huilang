@@ -589,6 +589,7 @@ else:
     print("[*] Preserving existing panel credentials")
 PYEOF
 
+install -m 0644 "$SCRIPT_DIR/mobile.css" /opt/huilang/main/mobile.css
 cp "$SCRIPT_DIR/app.py" /opt/huilang/main/app.py
 cp "$SCRIPT_DIR/traffic_store.py" /opt/huilang/main/traffic_store.py
 chmod 600 /opt/huilang/main/panel_auth.json 2>/dev/null || true
@@ -898,7 +899,7 @@ echo -e "  已保留原有节点/用户配置（UUID、密钥、节点端口均�
 echo ""
 fi
 
-echo -e "${GREEN}--- HuiLang Web Panel (v1.1.3) ---${NC}"
+echo -e "${GREEN}--- HuiLang Web Panel (v1.1.4) ---${NC}"
 echo -e "  URL:        ${YELLOW}https://${SERVER_IP}:${PANEL_PORT}${PANEL_PATH}/login${NC}"
 if [ "$AUTH_MISSING" -eq 1 ]; then
     printf '  Username:   %s\n' "$PANEL_USER"

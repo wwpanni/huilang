@@ -1,5 +1,7 @@
 # HuiLang
 
+**当前版本：v1.1.4** · [更新日志](CHANGELOG.md) · [服务器更新说明](DEPLOY.md#5-更新与卸载)
+
 > **一台服务器，多个互不可见的租户。**
 > 多租户 Xray（VLESS/REALITY）+ Hysteria2 管理面板，按租户隔离进程、独立面板入口与流量配额。
 
@@ -24,6 +26,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/wwpanni/huilang/main/install
 
 ## 功能一览
 
+- **手机端适配**：主面板和 Limit 面板在窄屏下将表格切换为卡片，登录页、表单和二维码弹窗随屏幕大小调整，桌面端保留表格布局。
 - **主面板**：系统状态、VLESS（REALITY）节点、Hysteria2 节点、端口转发、用户与流量、ufw 防火墙、Limit 租户管理、自动 HTTPS 证书、登录账号设置。
 - **Limit 多租户面板**：每个租户拥有独立的面板地址（随机端口 + 随机路径 + 独立账号）、自己的 VLESS/Hysteria2/中转节点和独立的总流量配额。
 - **租户隔离**：每个租户的 Xray 和 Hysteria2 都是独立 systemd 进程，运行在各自沙箱中；租户 Web 进程非 root，只能通过受限 root helper 操作自己的单元和端口。

@@ -478,6 +478,14 @@ a { color: #2f6fed; text-decoration: none; }
   background: #eaf1fe; padding: 2px 9px; border-radius: 10px;
 }
 .ph-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+#allowlist-hint .hint { padding: 0 20px 14px; font-size: 13px; color: #5a6472; }
+.fw-add {
+  padding: 14px 20px; border-top: 1px solid #eceff2;
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.fw-add input, .fw-add select { padding: 7px 10px; border: 1px solid #dfe3e8; border-radius: 6px; }
+#fw-port { width: 120px; }
+#fw-ip { width: 150px; }
 .btn-sm {
   font-size: 12.5px; padding: 6px 14px; border-radius: 6px;
   background: #2f6fed; color: #fff; border: none; cursor: pointer; font-weight: 500;
@@ -702,11 +710,6 @@ form.async-form.busy button { opacity: 0.5; pointer-events: none; }
 .gauge-label b { color: #1f2329; font-weight: 600; }
 .stat-inline { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
 .k .note { color: #b0b6bd; font-size: 11px; font-weight: 400; margin-left: 4px; }
-@media (max-width: 760px) {
-  .sv-grid { grid-template-columns: repeat(2, 1fr); }
-  .sv-grid-lines { grid-template-columns: 1fr 1fr; }
-}
-
 /* ===== Dark theme ===== */
 .theme-btn {
   font-size: 13px; padding: 5px 10px; border-radius: 6px;
@@ -759,8 +762,12 @@ html.dark .gauge-label b { color: #e6e9ee; }
 html.dark .k .note { color: #7a828d; }
 """
 
+with open(os.path.join(os.path.dirname(__file__), "mobile.css"), encoding="utf-8") as css:
+    BASE_CSS += css.read()
+
 LOGIN_HTML = """
-<!doctype html><html><head><meta charset="utf-8">
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>HuiLang</title>
 <style>""" + BASE_CSS + r"""</style></head>
 <body>
@@ -802,11 +809,12 @@ USER_PANEL_HTML = r"""  <div class="panel" id="clients-panel">
     </div>
     {% if clients %}
     <table>
-      <tr><th>用户</th><th>绑定节点</th><th>流量（上传/下载）</th><th>状态</th><th>操作</th></tr>
+      <thead><tr><th>用户</th><th>绑定节点</th><th>流量（上传/下载）</th><th>状态</th><th>操作</th></tr></thead>
+      <tbody>
       {% for c in clients %}
       <tr class="{{ 'paused' if c.status == 'paused' else '' }}" data-cid="{{ c.id }}" data-type="user" data-admin="{{ '1' if c.is_admin else '' }}">
         <td><span class="mono">{{ c.label }}</span></td>
-        <td>
+        <td data-label="绑定节点">
           <div class="node-chips">
             {% for nc in c.nodes %}
               <span class="node-chip{{ ' chip-protected' if nc.protected else '' }}" data-kind="{{ nc.kind }}" data-key="{{ nc.key }}" title="{{ nc.title or nc.label }}">{{ nc.label }}</span>
@@ -815,11 +823,11 @@ USER_PANEL_HTML = r"""  <div class="panel" id="clients-panel">
             {% endfor %}
           </div>
         </td>
-        <td>
+        <td data-label="流量">
           <span class="traffic-up">↑ {{ c.up }}</span><br>
           <span class="traffic-down">↓ {{ c.down }}</span>
         </td>
-        <td>
+        <td class="row-state">
           {% if c.status == 'paused' %}
             <span class="tag status-pause">已暂停</span>
           {% else %}
@@ -851,6 +859,7 @@ USER_PANEL_HTML = r"""  <div class="panel" id="clients-panel">
         </td>
       </tr>
       {% endfor %}
+      </tbody>
     </table>
     {% else %}
       <div class="empty-state">暂无用户</div>
@@ -859,16 +868,17 @@ USER_PANEL_HTML = r"""  <div class="panel" id="clients-panel">
 """
 
 PANEL_HTML = r"""
-<!doctype html><html><head><meta charset="utf-8">
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>HuiLang</title>
 <style>""" + BASE_CSS + r"""</style>
 <script>""" + QRLIB + r"""</script></head>
 <body>
 <div class="topbar">
   <div class="brand"><span class="logo"></span> HuiLang</div>
-  <div style="display:flex;align-items:center;gap:12px;">
+  <div class="top-actions">
     <button type="button" class="theme-btn" id="themeBtn" onclick="toggleTheme()" title="切换日夜主题">☾</button>
-    <span class="tag mono" title="版本">v1.1.3</span>
+    <span class="tag mono" title="版本">v1.1.4</span>
     <a class="logout-link" href="javascript:void(0)" onclick="openPwModal()">修改账号</a>
     <a class="logout-link" href="{{ url_for('panel.logout') }}">退出登录</a>
   </div>
@@ -888,7 +898,7 @@ PANEL_HTML = r"""
       <span style="flex:1;"></span>
       <button type="button" class="btn-sm" onclick="ackAllowlist()">知道了</button>
     </div>
-    <div style="padding:0 20px 14px;font-size:13px;color:#5a6472;">
+    <div class="hint">
       建议尽快在下方『<b>防火墙</b>』卡片中「放行当前 IP」，并删除面板端口的 Anywhere 规则，把面板限制为白名单 IP 访问。
     </div>
   </div>
@@ -945,17 +955,18 @@ PANEL_HTML = r"""
     </div>
     {% if nodes %}
     <table>
-      <tr><th>名称</th><th>端口</th><th>安全 · 网络</th><th>SNI</th><th>状态</th><th>操作</th></tr>
       <colgroup>
         <col style="width:12%"><col style="width:10%"><col style="width:16%"><col style="width:28%"><col style="width:10%"><col style="width:24%">
       </colgroup>
+      <thead><tr><th>名称</th><th>端口</th><th>安全 · 网络</th><th>SNI</th><th>状态</th><th>操作</th></tr></thead>
+      <tbody>
       {% for n in nodes %}
       <tr class="{{ 'paused' if n.status == 'paused' else '' }}">
         <td><span class="mono" style="font-weight:600;">{{ n.seq_name }}</span></td>
-        <td class="mono">{{ n.port }}</td>
-        <td>{{ n.security }} · {{ n.network }}</td>
-        <td class="mono" style="font-size:11.5px;">{{ n.sni }}</td>
-        <td>
+        <td class="mono" data-label="端口">{{ n.port }}</td>
+        <td data-label="安全 · 网络">{{ n.security }} · {{ n.network }}</td>
+        <td class="mono" data-label="SNI">{{ n.sni }}</td>
+        <td class="row-state">
           {% if n.status == 'paused' %}
             <span class="tag status-pause">已暂停</span>
           {% else %}
@@ -978,6 +989,7 @@ PANEL_HTML = r"""
         </td>
       </tr>
       {% endfor %}
+      </tbody>
     </table>
     {% else %}
       <div class="empty-state">暂无 vless 入站</div>
@@ -992,17 +1004,18 @@ PANEL_HTML = r"""
     </div>
     {% if hy2_nodes %}
     <table>
-      <tr><th>名称</th><th>端口</th><th>安全 · 网络</th><th>SNI</th><th>状态</th><th>操作</th></tr>
       <colgroup>
         <col style="width:12%"><col style="width:10%"><col style="width:16%"><col style="width:28%"><col style="width:10%"><col style="width:24%">
       </colgroup>
+      <thead><tr><th>名称</th><th>端口</th><th>安全 · 网络</th><th>SNI</th><th>状态</th><th>操作</th></tr></thead>
+      <tbody>
       {% for h in hy2_nodes %}
       <tr class="{{ 'paused' if not h.enabled else '' }}">
         <td><span class="mono" style="font-weight:600;">{{ h.seq_name }}</span></td>
-        <td class="mono">{{ h.port }}</td>
-        <td>{{ h.security }} · {{ h.network }}</td>
-        <td class="mono" style="font-size:11.5px;">{{ h.sni }}</td>
-        <td>
+        <td class="mono" data-label="端口">{{ h.port }}</td>
+        <td data-label="安全 · 网络">{{ h.security }} · {{ h.network }}</td>
+        <td class="mono" data-label="SNI">{{ h.sni }}</td>
+        <td class="row-state">
           {% if h.enabled %}
             <span class="tag status-run">运行中</span>
           {% else %}
@@ -1025,6 +1038,7 @@ PANEL_HTML = r"""
         </td>
       </tr>
       {% endfor %}
+      </tbody>
     </table>
     {% else %}
       <div class="empty-state">暂无 Hysteria2 节点</div>
@@ -1039,21 +1053,22 @@ PANEL_HTML = r"""
     </div>
     {% if fwd_nodes %}
     <table>
-      <tr><th>名称</th><th>本机端口</th><th>目标</th><th>协议</th><th>流量</th><th>状态</th><th>操作</th></tr>
       <colgroup>
         <col style="width:12%"><col style="width:10%"><col style="width:22%"><col style="width:10%"><col style="width:16%"><col style="width:8%"><col style="width:22%">
       </colgroup>
+      <thead><tr><th>名称</th><th>本机端口</th><th>目标</th><th>协议</th><th>流量</th><th>状态</th><th>操作</th></tr></thead>
+      <tbody>
       {% for f in fwd_nodes %}
       <tr class="{{ 'paused' if not f.enabled else '' }}">
         <td><span class="mono" style="font-weight:600;">{{ f.seq_name }}</span></td>
-        <td class="mono">{{ f.listen_port }}</td>
-        <td class="mono" style="font-size:11.5px;">{{ f.target_ip }}:{{ f.target_port }}</td>
-        <td class="mono">{{ f.proto }}</td>
-        <td style="white-space:nowrap;">
+        <td class="mono" data-label="本机端口">{{ f.listen_port }}</td>
+        <td class="mono" data-label="目标">{{ f.target_ip }}:{{ f.target_port }}</td>
+        <td class="mono" data-label="协议">{{ f.proto }}</td>
+        <td data-label="流量">
           <span class="traffic-up">↑ {{ f.up }}</span><br>
           <span class="traffic-down">↓ {{ f.down }}</span>
         </td>
-        <td>
+        <td class="row-state">
           {% if f.enabled %}
             <span class="tag status-run">运行中</span>
           {% else %}
@@ -1076,6 +1091,7 @@ PANEL_HTML = r"""
         </td>
       </tr>
       {% endfor %}
+      </tbody>
     </table>
     {% else %}
       <div class="empty-state">暂无中转规则</div>
@@ -1086,11 +1102,12 @@ PANEL_HTML = r"""
     <style>
       #admin-panel{overflow:visible;}
       #admin-panel .admin-scroll{overflow-x:auto;}
-      #admin-panel .admin-actions{display:flex;flex-wrap:wrap;gap:6px;}
       #admin-panel .admin-add-form{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:14px 20px;border-top:1px solid #eceff2;margin:0;}
-      #admin-panel .admin-add-form input{padding:8px 10px;font-size:13px;border:1px solid #dfe3e8;border-radius:6px;min-width:190px;}
-      #admin-panel table{min-width:640px;}
-      #admin-panel td,#admin-panel th{vertical-align:middle;white-space:nowrap;}
+      #admin-panel .admin-add-form input{padding:8px 10px;border:1px solid #dfe3e8;border-radius:6px;}
+      @media (min-width:961px) {
+        #admin-panel .admin-add-form input{font-size:13px;min-width:190px;}
+        #admin-panel td,#admin-panel th{vertical-align:middle;white-space:nowrap;}
+      }
       .limit-switch{position:relative;display:inline-block;width:44px;height:24px;flex:0 0 auto;}
       .limit-switch input{opacity:0;width:0;height:0;}
       .limit-slider{position:absolute;cursor:pointer;inset:0;background:#cfd6df;border-radius:24px;transition:.2s;}
@@ -1111,16 +1128,17 @@ PANEL_HTML = r"""
       {% if tenants %}
       <div class="admin-scroll">
       <table>
-        <tr><th>名称</th><th>端口</th><th>账号</th><th>流量</th><th>状态</th><th>操作</th></tr>
+        <thead><tr><th>名称</th><th>端口</th><th>账号</th><th>流量</th><th>状态</th><th>操作</th></tr></thead>
+        <tbody>
         {% for t in tenants %}
         <tr class="{{ 'paused' if t.exhausted else '' }}">
           <td>{{ t.name }}</td>
-          <td class="mono">{{ t.port }}</td>
-          <td class="mono">{{ t.user }}</td>
-          <td style="white-space:nowrap;">{{ t.used_h }} / {{ t.quota_h }} ({{ t.pct }}%)</td>
-          <td>{% if t.exhausted %}<span class="tag status-pause">已耗尽</span>{% else %}<span class="tag status-run">正常</span>{% endif %}</td>
+          <td class="mono" data-label="端口">{{ t.port }}</td>
+          <td class="mono" data-label="账号">{{ t.user }}</td>
+          <td data-label="流量">{{ t.used_h }} / {{ t.quota_h }} ({{ t.pct }}%)</td>
+          <td class="row-state">{% if t.exhausted %}<span class="tag status-pause">已耗尽</span>{% else %}<span class="tag status-run">正常</span>{% endif %}</td>
           <td>
-            <div class="admin-actions">
+            <div class="row-actions">
               <button type="button" class="btn-sm-reset" onclick="copyText('{{ t.addr }}','已复制地址')">复制地址</button>
               <button type="button" class="btn-sm-reset" onclick="copyText('{{ t.pass }}','已复制密码')">复制密码</button>
               <button type="button" class="btn-sm-reset" onclick="openQuotaModal('{{ t.id }}','{{ t.name }}','{{ t.quota_gb }}')">调整配额</button>
@@ -1134,6 +1152,7 @@ PANEL_HTML = r"""
           </td>
         </tr>
         {% endfor %}
+        </tbody>
       </table>
       </div>
       {% else %}
@@ -1141,7 +1160,7 @@ PANEL_HTML = r"""
       {% endif %}
       <form class="async-form admin-add-form" method="post" action="{{ url_for('panel.admin_add') }}">
         <input type="text" name="name" placeholder="limit用户名称" required autocomplete="off">
-        <input type="text" name="quota_gb" placeholder="总流量配额(GB)" required autocomplete="off">
+        <input type="text" inputmode="decimal" name="quota_gb" placeholder="总流量配额(GB)" required autocomplete="off">
         <button type="submit" class="btn-sm">+ 增加limit用户</button>
       </form>
     </div>
@@ -1158,17 +1177,17 @@ PANEL_HTML = r"""
     <div id="fw-body">
       <div class="empty-state">正在读取 ufw 规则…</div>
     </div>
-    <div class="fw-add" style="padding:14px 20px;border-top:1px solid #eceff2;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+    <div class="fw-add">
       <span style="font-size:12px;color:#8a929e;">放行</span>
-      <input type="number" id="fw-port" min="1" max="65535" placeholder="端口" autocomplete="off" style="width:120px;padding:7px 10px;border:1px solid #dfe3e8;border-radius:6px;">
-      <select id="fw-proto" style="padding:7px 10px;border:1px solid #dfe3e8;border-radius:6px;">
+      <input type="number" id="fw-port" inputmode="numeric" min="1" max="65535" placeholder="端口" autocomplete="off">
+      <select id="fw-proto" aria-label="协议">
         <option value="tcp">tcp</option>
         <option value="udp">udp</option>
         <option value="both">tcp+udp</option>
       </select>
       <button type="button" class="btn-sm" onclick="fwAllowPort()">+ 放行端口</button>
       <span style="font-size:12px;color:#8a929e;">或</span>
-      <input type="text" id="fw-ip" placeholder="来源 IP" autocomplete="off" style="width:150px;padding:7px 10px;border:1px solid #dfe3e8;border-radius:6px;">
+      <input type="text" id="fw-ip" placeholder="来源 IP" autocomplete="off">
       <button type="button" class="btn-sm" onclick="fwAllowIp()">+ 放行 IP→端口</button>
       <span class="hint" style="margin-left:auto;font-size:11.5px;">删除会锁死当前 IP 的规则将被拒绝，面板端口由系统自动保护</span>
     </div>
@@ -1189,7 +1208,7 @@ PANEL_HTML = r"""
         </div>
         <div>
           <label>端口</label>
-          <input type="number" name="port" id="vl-port" min="1" max="65535" required>
+          <input type="number" inputmode="numeric" name="port" id="vl-port" min="1" max="65535" required>
         </div>
         <div id="vl-security-row">
           <label>安全</label>
@@ -1237,7 +1256,7 @@ PANEL_HTML = r"""
       <div class="form-grid">
         <div class="full">
           <label>总流量配额（GB）</label>
-          <input type="number" name="quota_gb" id="quota-gb" min="1" step="1" required autocomplete="off">
+          <input type="number" inputmode="numeric" name="quota_gb" id="quota-gb" min="1" step="1" required autocomplete="off">
           <div class="hint">调整后立即生效：用量低于新配额会自动恢复，达到或超过则立即停用。</div>
         </div>
       </div>
@@ -1260,11 +1279,11 @@ PANEL_HTML = r"""
         </div>
         <div>
           <label>端口（UDP）</label>
-          <input type="number" name="port" id="hy2-port" min="1" max="65535" required>
+          <input type="number" inputmode="numeric" name="port" id="hy2-port" min="1" max="65535" required>
         </div>
         <div id="hy2-stats-row">
           <label>流量统计端口</label>
-          <input type="number" name="stats_port" id="hy2-stats" min="1" max="65535" placeholder="留空自动" autocomplete="off">
+          <input type="number" inputmode="numeric" name="stats_port" id="hy2-stats" min="1" max="65535" placeholder="留空自动" autocomplete="off">
           <div class="hint">本机 127.0.0.1 上的独立端口</div>
         </div>
         <div class="full" id="hy2-masq-row">
@@ -1301,11 +1320,11 @@ PANEL_HTML = r"""
         </div>
         <div>
           <label>本机端口</label>
-          <input type="number" name="port" id="fwd-port" min="1" max="65535" required>
+          <input type="number" inputmode="numeric" name="port" id="fwd-port" min="1" max="65535" required>
         </div>
         <div>
           <label>目标端口</label>
-          <input type="number" name="target_port" id="fwd-tport" min="1" max="65535" required>
+          <input type="number" inputmode="numeric" name="target_port" id="fwd-tport" min="1" max="65535" required>
         </div>
         <div class="full">
           <label>目标 IP / 域名</label>
@@ -1931,14 +1950,14 @@ async function loadFirewall(){
       '</div>';
     if (!rules.length) { html += '<div class="empty-state">暂无 ufw 规则</div>'; }
     else {
-      html += '<table class="fw-table"><tr>' +
+      html += '<table class="fw-table"><thead><tr>' +
         '<th style="width:52px;">#</th>' +
         '<th style="width:150px;">端口/协议</th>' +
         '<th style="width:92px;">动作</th>' +
         '<th style="width:330px;">来源</th>' +
         '<th style="width:190px;">备注</th>' +
         '<th style="width:76px;">操作</th>' +
-        '</tr>';
+        '</tr></thead><tbody>';
       rules.forEach(function(r){
         var mine = FW.ip && r.from && r.from.indexOf(FW.ip) !== -1;
         var to = fwEsc(r.to), from = fwEsc(r.from);
@@ -1955,11 +1974,11 @@ async function loadFirewall(){
               '</span>' +
             '</span>';
         html += '<tr><td>' + r.num + '</td><td class="mono">' + to + '</td><td>' + r.action + (r.action === 'ALLOW' ? ' IN' : '') + '</td>' +
-          '<td class="mono fw-src-cell">' + from + (mine ? ' <span class="tag-hy2">当前IP</span>' : '') + '</td>' +
-          '<td class="fw-cmt-cell">' + cmtCell + '</td>' +
+          '<td class="mono fw-src-cell" data-label="来源">' + from + (mine ? ' <span class="tag-hy2">当前IP</span>' : '') + '</td>' +
+          '<td class="fw-cmt-cell" data-label="备注">' + cmtCell + '</td>' +
           '<td><button type="button" class="btn-sm-danger" onclick="fwDelete(' + r.num + ')">删除</button></td></tr>';
       });
-      html += '</table>';
+      html += '</tbody></table>';
     }
     box.innerHTML = html;
   } catch (e) { box.innerHTML = '<div class="empty-state">读取失败：' + e + '</div>'; }
@@ -4562,4 +4581,3 @@ _collector.start()
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=14325)
-

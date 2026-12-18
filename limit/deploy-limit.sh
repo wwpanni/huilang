@@ -46,6 +46,7 @@ fi
 
 echo "[*] app files"
 install -m 0644 "$SCRIPT_DIR/VERSION" "$BASE/VERSION"
+install -m 0644 "$SCRIPT_DIR/../mobile.css" "$BASE/mobile.css"
 cp "$SCRIPT_DIR/app.py" "$BASE/app.py"
 cp "$SCRIPT_DIR/traffic_store.py" "$BASE/traffic_store.py"
 cp "$SCRIPT_DIR/base.css" "$BASE/base.css"
@@ -161,4 +162,3 @@ echo "  huilang-limit: $(systemctl is-active huilang-limit)  (port ${PORT}, user
 echo "  面板地址   : https://${IP}:${PORT}/<租户路径>/login"
 echo "  租户由主面板“limit用户”卡片开通（会生成路径+账号+密码）"
 echo "=================================================="
-

@@ -127,19 +127,33 @@ openssl x509 -in /opt/huilang/main/tls.crt -noout -issuer -enddate
 
 ## 5. 更新与卸载
 
-已安装并推送仓库后，更新只需：
+已有 HuiLang 安装可以原地更新，**不要先卸载**。更新会重启面板和部分节点服务，建议在低峰期操作。以 root 登录 VPS，先创建服务器快照，或备份面板数据、节点配置和服务定义：
+
+```bash
+(
+  umask 077
+  tar -czf "/root/huilang-backup-$(date +%Y%m%d-%H%M%S).tar.gz" -C / \
+    opt/huilang usr/local/etc/xray etc/hysteria etc/systemd/system
+)
+```
+
+备份中包含密钥和账号信息，请勿上传到 GitHub。确认备份成功后，以下更新方式**任选一种**：
+
+**更新到 GitHub `main` 分支的最新代码**（先确认改动已推送到 `main`）：
 
 ```bash
 huilang
 ```
 
-指定版本（需要仓库里存在对应 tag）：
+**更新到指定版本**（仅在 GitHub 已创建对应标签时可用，修改页面版本号不会自动创建标签）：
 
 ```bash
-huilang v1.1.3
+huilang v1.1.4
 ```
 
-卸载：
+如果提示 `huilang: command not found`，可重新运行[一键安装命令](#2-方式-a发布到-github-后一键安装)更新到 `main`。更新完成后执行 `systemctl is-active huilang-main xray`，两项都应显示 `active`。如已开启 Limit，再检查 `systemctl is-active huilang-limit`。刷新原面板地址，确认版本号和用户、节点、流量数据。
+
+**卸载（会删除面板目录和租户数据，更新时请勿执行）**：
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/wwpanni/huilang/main/install.sh) uninstall

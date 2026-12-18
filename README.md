@@ -11,18 +11,33 @@ HuiLang 面向需要把一台 VPS 拆分给多个用户/租户使用的场景。
 
 ## 安装与卸载
 
+### 一键安装
+
+以 root 身份在全新的 Debian / Ubuntu 服务器上运行：
+
 ```bash
-# 安装（或重新运行以更新）
 bash <(curl -fsSL https://raw.githubusercontent.com/wwpanni/huilang/main/install.sh)
+```
 
-# 更新（安装后可用）
+全新安装时会依次提示输入面板用户名、密码、登录路径和端口，直接回车使用随机值。环境要求与详细说明见 [部署指南](DEPLOY.md)。
+
+### 一键更新
+
+已安装 HuiLang 时，先备份，再执行以下命令。保留原设置，**无需卸载**。
+
+```bash
 huilang
+```
 
-# 卸载
+### 一键卸载
+
+> **会删除面板和租户数据。** 请先备份，更新时不要执行此命令。
+
+```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/wwpanni/huilang/main/install.sh) uninstall
 ```
 
-全新安装时会依次提示输入面板用户名、密码、登录路径和端口，直接回车使用随机值；更新已有安装时保留原设置。环境要求与详细说明见 [DEPLOY.md](DEPLOY.md)。
+### 首次使用
 
 **首次使用没有默认节点**。部署程序只准备 Xray、Hysteria2 公共引擎、证书和服务模板，不创建代理用户或对外节点。登录主面板后，在「节点管理」选择协议，点击「安装节点」，再到「用户管理」创建或绑定用户。Hysteria2 绑定首位可用用户后才启动。升级不会删除已有节点，也不会补建默认节点。
 

@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -51,7 +52,7 @@ class TenantAccessTests(unittest.TestCase):
         self.main.update(CONFIG_PATH=str(base / 'config.json'), _auth=lambda: ('admin', ''),
                          _limit_on=lambda: True, _xray_running=lambda: True, _xray_version=lambda: '',
                          load_disabled=lambda: [], load_disabled_inbounds=lambda: [],
-                         load_hy2_nodes=lambda: [], load_fwd_rules=lambda: [],
+                         load_hy2_nodes=lambda: [],
                          get_users=lambda: {'users': []},
                          traffic_store=Mock(read_totals=lambda: {}, read_nodes=lambda: {}, user_key=lambda name: name),
                          _alloc_panel_port=lambda tenants, base: 41001 + len(tenants))
@@ -63,13 +64,13 @@ class TenantAccessTests(unittest.TestCase):
             session.update(logged_in=True, last_activity=time.time())
         self.replies = []
 
-    def post(self, action, name='demo', fail=False, allowed=()):
+    def post(self, action, name='demo', fail=False, allowed=(), **fields):
         with patch.object(socket, 'socket') as factory:
             stream = factory.return_value.__enter__.return_value
             stream.makefile.return_value = io.BytesIO(b'{"ok":false,"err":"offline"}\n' if fail else b'{"ok":true}\n')
             response = self.client.post(self.main['PANEL_PREFIX'] + '/admin/' + action, base_url=ORIGIN,
                                         headers={'X-HuiLang-Admin': '1'},
-                                        data={'name': name, 'quota_gb': '10', 'allowed_protocols': list(allowed)})
+                                        data={'name': name, 'quota_gb': '10', 'allowed_protocols': list(allowed), **fields})
             stream.connect.assert_called_once_with(self.main['LIMIT_HELPER_SOCK'])
             self.replies.append(json.loads(stream.sendall.call_args.args[0]))
         self.assertTrue(response.json['ok'])
@@ -125,6 +126,317 @@ class TenantAccessTests(unittest.TestCase):
         return self.client.post(self.main['PANEL_PREFIX'] + '/admin/' + action, base_url=ORIGIN,
                                 headers={'X-HuiLang-Admin': '1'}, **kwargs)
 
+    def test_calendar_term_expiry_quota_only_edit_and_renewal(self):
+        billing = self.main['billing']
+        clock = Mock()
+        clock.time.return_value = datetime(2028, 1, 31, 23, 15, 42, tzinfo=billing.BEIJING).timestamp()
+        billing.time = self.limit['billing'].time = clock
+        created = self.post('add', allowed=['vless'], validity='1m')
+        self.assertIn('2028-02-29 23:15:42', created['html'])
+        login = re.search(r'data-addr="([^"]+)"', created['html']).group(1)
+        t, = self.limit['load_tenants']()
+        end = t['expires_at']
+        self.assertEqual(end, clock.time.return_value + 29 * 86400)
+        key = 'setquota/' + t['id']
+        home = login[:-len('login')]
+        clock.time.return_value = end - 1
+        self.tenant.post(login, data=dict(username=t['user'], password=t['pass']))
+        view = self.tenant.get(home + 'traffic').json
+        self.assertFalse(view['blocked'])
+        self.assertIn('北京时间', view['expiry_note'])
+        clock.time.return_value = end
+        self.assertIn('租户已到期', self.tenant.get(home).get_data(as_text=True))
+        self.assertEqual(self.tenant.post(home + 'add/vless', headers={'X-Limit-Panel': '1'}).status_code, 403)
+        self.assertEqual(self.tenant.post(home + 'toggle/vless/21001').status_code, 403)
+        for params in [dict(quota_gb=11), dict(quota_gb=15, validity='keep')]:
+            self.assertTrue(self.admin(key, data=params).json['ok'])
+            held, = self.limit['load_tenants']()
+            self.assertEqual(held['expires_at'], end)
+            self.assertFalse(held['enabled'])
+            self.assertFalse(held['exhausted'])
+            self.assertTrue(held['expired'])
+        self.assertTrue(self.admin('reset/' + t['id']).json['ok'])
+        row = self.admin('usage', json=dict(scope='tenants')).json['rows'][t['id']]
+        self.assertEqual((row['status'], row['pct'], row['expired']), ('已到期', 0, True))
+        self.assertTrue(self.tenant.get(home + 'traffic').json['blocked'])
+        clock.time.return_value += 86400
+        for mode, expected in [('1m', '2028-04-01 23:15:42'), ('3m', '2028-07-01 23:15:42'),
+                               ('6m', '2029-01-01 23:15:42'), ('12m', '2030-01-01 23:15:42'),
+                               ('custom', '2028-11-04 10:30:00'), ('unlimited', '不限时')]:
+            data = dict(quota_gb=15, validity=mode, until='2028-11-04T10:30')
+            self.assertTrue(self.admin(key, data=data).json['ok'])
+            view = self.tenant.get(home + 'traffic').json
+            self.assertEqual(view['expiry'], expected)
+            self.assertFalse(view['blocked'])
+
+    def test_monthly_quota_replaces_limit_without_adding_unused_balance(self):
+        policy = self.limit['billing']
+        clock = Mock()
+        clock.time.return_value = datetime(2028, 3, 1, tzinfo=policy.BEIJING).timestamp()
+        policy.time = self.main['billing'].time = clock
+        created = self.post('add', quota_gb=100, validity='1m')
+        login = re.search(r'data-addr="([^"]+)"', created['html']).group(1)
+        t, = self.limit['load_tenants']()
+        self.tenant.post(login, data=dict(username=t['user'], password=t['pass']))
+        t.update(used_up=5 * policy.GIB, used_down=25 * policy.GIB)
+        clock.time.return_value = t['expires_at'] + 1
+        policy.reconcile(t)
+        self.assertTrue(t['expired'])
+        for reset, new_total, remaining in [(False, 100, 70), (False, 120, 90), (True, 100, 100)]:
+            with self.subTest(reset=reset, total=new_total):
+                self.limit['save_tenants']([t])
+                def view():
+                    return self.tenant.get(login[:-len('login')] + 'traffic').json
+                self.assertTrue(view()['blocked'])
+                if reset:
+                    self.assertTrue(self.admin('reset/' + t['id']).json['ok'])
+                    self.assertTrue(view()['blocked'])
+                result = self.admin('setquota/' + t['id'], data=dict(quota_gb=new_total, validity='1m'))
+                self.assertTrue(result.json['ok'])
+                data = view()
+                self.assertFalse(data['blocked'])
+                self.assertEqual(data['quota_gb'], new_total)
+                self.assertEqual(data['used_gb'], 0 if reset else 30)
+                self.assertEqual(data['remaining_h'], '%d.0GB' % remaining)
+
+    def test_prepaid_renewals_extend_and_apply_in_order_across_both_panels(self):
+        policy, clock = self.limit['billing'], Mock()
+        self.limit['_priv_reply'] = Mock(return_value={'ok': True})
+        policy.time = self.main['billing'].time = clock
+        clock.time.return_value = datetime(2028, 1, 19, 18, 30, tzinfo=policy.BEIJING).timestamp()
+        created = self.post('add', quota_gb=100, validity='1m')
+        login = re.search(r'data-addr="([^"]+)"', created['html']).group(1)
+        t, = self.limit['load_tenants']()
+        self.tenant.post(login, data=dict(username=t['user'], password=t['pass']))
+        t.update(used_up=10*policy.GIB, used_down=20*policy.GIB)
+        self.limit['save_tenants']([t])
+        key = 'setquota/' + t['id']
+        first = t['expires_at']
+        second = first + 29 * 86400
+        def row():
+            return self.admin('usage', json={'scope': 'tenants'}).json['rows'][t['id']]
+        def view():
+            return self.tenant.get(login[:-5] + 'traffic').json
+        data = dict(quota_gb=200, validity='1m', renewal='reset', revision=row()['revision'])
+        result = self.admin(key, data=data).json
+        self.assertTrue(result['ok'])
+        self.assertIn('下次重置：2028-02-19 18:30:00', result['html'])
+        self.assertIn('下次重置：2028-02-19 18:30:00', self.tenant.get(login[:-5]).get_data(as_text=True))
+        self.assertFalse(self.admin(key, data=data).json['ok'])  # double submit
+        self.assertEqual(view()['expiry'], '2028-03-19 18:30:00')
+        self.assertTrue(self.admin(key, data=dict(data, quota_gb=300, revision=row()['revision'])).json['ok'])
+        self.assertEqual(row()['reset_count'], 2)
+        self.assertEqual(row()['renewal_gb'], 300)
+        clock.time.return_value = first - 1
+        self.limit['_collect_once']()
+        pending = view()
+        self.assertNotIn('revision', pending)
+        self.assertEqual(pending['expiry'], '2028-04-19 18:30:00')
+        self.assertEqual(pending['reset_note'], row()['reset_note'])
+        self.assertEqual((pending['quota_gb'], pending['used_gb'], pending['remaining_h']), (100, 30, '70.0GB'))
+        for at, new_quota, following in [(first, 200, '2028-03-19 18:30:00'), (second, 300, '')]:
+            clock.time.return_value = at
+            self.limit['_collect_once']()
+            for item in (row(), view()):
+                self.assertEqual((item['quota_gb'], item['used_gb'], item['next_reset']), (new_quota, 0, following))
+                self.assertFalse(item['expired'])
+            current, = self.limit['load_tenants']()
+            current['used_down'] = 7 * policy.GIB
+            self.limit['save_tenants']([current])
+            self.limit['_collect_once']()
+            self.assertEqual(view()['used_gb'], 7)  # same timestamp is not a second reset
+        clock.time.return_value = current['expires_at']
+        self.limit['_collect_once']()
+        self.assertTrue(view()['blocked'])
+        self.assertEqual(view()['used_gb'], 7)
+
+    def test_edit_next_quota_after_renewal_updates_both_panels_without_buying_another_term(self):
+        policy, clock = self.limit['billing'], Mock()
+        self.limit['_priv_reply'] = Mock(return_value={'ok': True})
+        policy.time = self.main['billing'].time = clock
+        clock.time.return_value = datetime(2028, 1, 19, 18, 30, tzinfo=policy.BEIJING).timestamp()
+        created = self.post('add', quota_gb=100, validity='1m')
+        login = re.search(r'data-addr="([^"]+)"', created['html']).group(1)
+        t, = self.limit['load_tenants']()
+        self.tenant.post(login, data=dict(username=t['user'], password=t['pass']))
+        t['used_down'] = 30 * policy.GIB
+        self.limit['save_tenants']([t])
+        key = 'setquota/' + t['id']
+
+        def row():
+            return self.admin('usage', json={'scope': 'tenants'}).json['rows'][t['id']]
+
+        def view():
+            return self.tenant.get(login[:-5] + 'traffic').json
+
+        self.assertIsNone(view()['next_quota_gb'])
+        self.assertTrue(self.admin(key, data=dict(quota_gb=200, validity='1m', renewal='reset',
+                                                  revision=row()['revision'])).json['ok'])
+        self.assertEqual(view()['next_quota_gb'], 200)
+        self.assertIn('重置后流量：200 GB', self.tenant.get(login[:-5]).get_data(as_text=True))
+        for gb in (90.5, 200):
+            edit = dict(quota_gb=100, next_quota_gb=gb, validity='keep', revision=row()['revision'])
+            saved = self.admin(key, data=edit).json
+            self.assertTrue(saved['ok'])
+            self.assertIn('data-next-quota-gb="%s"' % gb, saved['html'])
+            self.assertFalse(self.admin(key, data=edit).json['ok'])
+            for item in (row(), view()):
+                self.assertEqual((item['quota_gb'], item['used_gb'], item['remaining_h']), (100, 30, '70.0GB'))
+                self.assertEqual(item['next_reset'], '2028-02-19 18:30:00')
+                self.assertEqual(item['next_quota_gb'], gb)
+                self.assertEqual(item['expiry'], '2028-03-19 18:30:00')
+                self.assertIn('重置后流量：%s GB' % gb, item['reset_note'])
+        clock.time.return_value = t['expires_at']
+        self.limit['_collect_once']()
+        after = view()
+        self.assertEqual((after['quota_gb'], after['used_gb'], after['remaining_h']), (200, 0, '200.0GB'))
+        self.assertIsNone(after['next_quota_gb'])
+        self.assertNotIn('重置后流量：', self.tenant.get(login[:-5]).get_data(as_text=True).split('<script>')[0])
+
+    def test_invalid_next_quota_edits_cannot_change_the_current_period(self):
+        policy, clock = self.limit['billing'], Mock()
+        policy.time = self.main['billing'].time = clock
+        clock.time.return_value = 1800000000
+        self.post('add', quota_gb=100, validity='3m')
+        t, = self.limit['load_tenants']()
+        key = 'setquota/' + t['id']
+        data = dict(quota_gb=120, next_quota_gb=200, validity='keep', revision=policy.admin_usage(t, str)['revision'])
+        for invalid in [dict(next_quota_gb=x) for x in ('', '0', '-100', 'NaN', '0.001', '1e90')] + [
+                dict(validity='1m'), dict(validity='unlimited'), dict(revision='')]:
+            self.assertFalse(self.admin(key, data={**data, **invalid}).json['ok'])
+            self.assertEqual(self.limit['load_tenants'](), [t])
+        clock.time.return_value = t['quota_next']
+        self.assertFalse(self.admin(key, data=data).json['ok'])
+        self.assertEqual(self.limit['load_tenants'](), [t])
+
+    def test_quarter_then_prepaid_year_switches_only_at_original_deadline(self):
+        policy, clock = self.limit['billing'], Mock()
+        self.limit['_priv_reply'] = Mock(return_value={'ok': True})
+        policy.time = self.main['billing'].time = clock
+
+        def at(year, month, day):
+            clock.time.return_value = datetime(year, month, day, 18, 30, 7, tzinfo=policy.BEIJING).timestamp()
+
+        at(2028, 1, 31)
+        created = self.post('add', quota_gb=100, validity='3m')
+        self.assertIn('下次重置：2028-02-29 18:30:07', created['html'])
+        login = re.search(r'data-addr="([^"]+)"', created['html']).group(1)
+        t, = self.limit['load_tenants']()
+        self.tenant.post(login, data=dict(username=t['user'], password=t['pass']))
+        t['used_down'] = 30 * policy.GIB
+        self.limit['save_tenants']([t])
+        key = 'setquota/' + t['id']
+
+        def row():
+            return self.admin('usage', json={'scope': 'tenants'}).json['rows'][t['id']]
+
+        self.assertEqual(row()['expiry'], '2028-04-30 18:30:07')
+        self.assertEqual(row()['renewal_day'], 31)
+        paid = dict(quota_gb=150, validity='12m', renewal='reset', revision=row()['revision'])
+        self.assertTrue(self.admin(key, data=paid).json['ok'])
+        revision = row()['revision']
+        for month, day, gb, used, following in [
+                (1, 31, 100, 30, '02-29'), (2, 29, 100, 0, '03-31'),
+                (3, 31, 100, 0, '04-30'), (4, 30, 150, 0, '05-31'), (5, 31, 150, 0, '06-30')]:
+            at(2028, month, day)
+            self.limit['_collect_once']()
+            admin = row()
+            view = self.tenant.get(login[:-5] + 'traffic').json
+            self.assertEqual(admin['reset_note'], view['reset_note'])
+            self.assertIn('GB/月', view['reset_note'])
+            for item in (admin, view):
+                self.assertEqual(item['expiry'], '2029-04-30 18:30:07')
+                self.assertEqual(item['next_reset'], '2028-' + following + ' 18:30:07')
+                self.assertEqual((item['quota_gb'], item['used_gb']), (gb, used))
+            if month == 2:
+                stale = dict(quota_gb=99, validity='keep', revision=revision)
+                self.assertFalse(self.admin(key, data=stale).json['ok'])
+            current, = self.limit['load_tenants']()
+            self.assertEqual(current.get('meter_epoch', 0), month - 1)
+            current['used_down'] = 7 * policy.GIB
+            self.limit['save_tenants']([current])
+
+    def test_expired_renewal_reset_or_keep_and_stale_dialog(self):
+        policy, clock = self.limit['billing'], Mock()
+        policy.time = self.main['billing'].time = clock
+        clock.time.return_value = 1000
+        self.post('add', quota_gb=100, validity='1m')
+        t, = self.limit['load_tenants']()
+        t.update(used_up=100 * policy.GIB, retired_up=100 * policy.GIB)
+        before = policy.admin_usage(t, str)['revision']
+        clock.time.return_value = t['expires_at']
+        policy.reconcile(t)
+        key = 'setquota/' + t['id']
+        self.limit['save_tenants']([t])
+        for bad in [dict(renewal='unknown'), dict(renewal='reset', validity='keep'),
+                    dict(renewal='reset', validity='unlimited'), dict(renewal='reset', revision=before)]:
+            self.assertFalse(self.admin(key, data={'quota_gb': 100, 'validity': '1m', **bad}).json['ok'])
+            self.assertEqual(self.limit['load_tenants'](), [t])
+        for choice in ('keep', 'reset'):
+            self.limit['save_tenants']([t])
+            self.assertTrue(self.admin(key, data=dict(quota_gb=100, validity='1m', renewal=choice)).json['ok'])
+            new, = self.limit['load_tenants']()
+            self.assertFalse(policy.expired(new))
+            self.assertNotIn('quota_resets', new)
+            self.assertEqual(new['enabled'], choice == 'reset')
+            self.assertEqual(new['retired_up'], 0 if choice == 'reset' else 100*policy.GIB)
+            self.assertEqual(policy.used_bytes(new), new['retired_up'])
+
+    def test_pending_resets_survive_quota_edit_and_manual_reset_but_not_shorter_deadline(self):
+        policy = self.main['billing']
+        self.post('add', validity='custom', until='2090-01-31T09:00')
+        t, = self.limit['load_tenants']()
+        key = 'setquota/' + t['id']
+        def edit(gb, mode, renewal='keep', until=''):
+            return self.admin(key, data=dict(quota_gb=gb, validity=mode, renewal=renewal, until=until)).json['ok']
+        self.assertFalse(edit(100, 'custom', 'reset', '2090-01-30T09:00'))
+        self.assertTrue(edit(100, '1m', 'reset'))
+        self.assertTrue(edit(150, 'custom', 'reset', '2090-03-31T09:00'))
+        self.assertTrue(edit(20, 'keep'))
+        self.assertTrue(self.admin('reset/' + t['id']).json['ok'])
+        a, = self.limit['load_tenants']()
+        self.assertEqual(a['quota_bytes'], 20*policy.GIB)
+        self.assertEqual(len(a['quota_resets']), 2)
+        self.assertEqual(policy.admin_usage(a, str)['last_reset'], '2090-02-28 09:00:00')
+        self.assertTrue(edit(20, 'custom', until='2090-02-28T09:00'))
+        a, = self.limit['load_tenants']()
+        self.assertEqual(len(a['quota_resets']), 1)
+        self.assertTrue(edit(20, 'unlimited'))
+        a, = self.limit['load_tenants']()
+        self.assertNotIn('quota_resets', a)
+
+    def test_bad_terms_do_not_create_or_change_tenant(self):
+        fields = [dict(validity='0m'), dict(validity='forever'), dict(validity='custom'),
+                  dict(validity='custom', until='2030-02-30T00:00'),
+                  dict(validity='custom', until='2000-01-01T00:00')]
+        for bad in fields + [dict(validity='keep')]:
+            self.assertEqual(self.admin('add', data=dict(name='bad', quota_gb=10, **bad)).status_code, 400)
+        self.assertEqual(self.limit['load_tenants'](), [])
+        self.post('add', validity='custom', until='2099-08-08T13:30')
+        before, = self.limit['load_tenants']()
+        for bad in fields:
+            result = self.admin('setquota/' + before['id'], data=dict(quota_gb=90, **bad))
+            self.assertEqual(result.status_code, 400)
+        self.assertEqual(self.limit['load_tenants'](), [before])
+
+    def test_renewal_keeps_consumption_and_cannot_release_quota_hold(self):
+        self.post('add')
+        t, = self.limit['load_tenants']()
+        self.assertEqual(t['expires_at'], 0)
+        t.update(used_down=t['quota_bytes'], expires_at=1)
+        self.limit['billing'].reconcile(t)
+        self.limit['save_tenants']([t])
+        key = 'setquota/' + t['id']
+        for mode in ['1m', 'unlimited']:
+            self.assertTrue(self.admin(key, data=dict(quota_gb=10, validity=mode)).json['ok'])
+            held, = self.limit['load_tenants']()
+            self.assertEqual(held['used_down'], t['quota_bytes'])
+            self.assertTrue(held['exhausted'])
+            self.assertFalse(held.get('expired'))
+            self.assertFalse(held['enabled'])
+        self.assertTrue(self.admin(key, data=dict(quota_gb=11)).json['ok'])
+        self.assertTrue(self.limit['load_tenants']()[0]['enabled'])
+
     def test_interval_live_rows_and_ignored_legacy_rates(self):
         settings = self.main['billing'].settings
         self.assertEqual(settings(), dict(interval=5))
@@ -153,16 +465,15 @@ class TenantAccessTests(unittest.TestCase):
         self.assertEqual(row, {'up':'16.0B', 'down':'4.0B', 'total':'20.0B'})
 
     def test_exact_quota_blocks_login_actions_but_allows_dashboard_and_admin_recovery(self):
-        created = self.post('add', allowed=['fwd'])
+        created = self.post('add', allowed=['vless'])
         login = re.search(r'data-addr="([^"]+)"', created['html']).group(1)
         t, = self.limit['load_tenants']()
         home = login[:-len('login')]
         gib = self.main['billing'].GIB
         t.update(used_up=2*gib, used_down=6*gib, retired_up=gib, retired_down=4*gib,
                  billed_bytes=16*gib, billing_factor=2,
-                 fwd=[dict(id='f', listen_port=22001, target_ip='example.org', target_port=80,
-                           tcp=True, udp=True, used_up=gib, used_down=2*gib,
-                           last_up=7, enabled=False)])
+                 vless=[dict(port=21001, uuid='demo', used_up=gib, used_down=2*gib,
+                             last_up=7, enabled=False)])
         self.limit['save_tenants']([t])
         self.tenant.post(login, data=dict(username=t['user'], password=t['pass']))
         quota = 'setquota/' + t['id']
@@ -175,8 +486,8 @@ class TenantAccessTests(unittest.TestCase):
             self.assertNotIn('factor', view)
             self.assertEqual((view['used_gb'],view['level']), (8,level))
         self.assertIn('已耗尽', self.tenant.get(home).get_data(as_text=True))
-        self.assertEqual(self.tenant.post(home+'toggle/fwd/f').status_code,403)
-        self.assertEqual(self.tenant.post(home+'add/fwd', headers={'X-Limit-Panel':'1'}).status_code,403)
+        self.assertEqual(self.tenant.post(home+'toggle/vless/21001').status_code,403)
+        self.assertEqual(self.tenant.post(home+'add/vless', headers={'X-Limit-Panel':'1'}).status_code,403)
         self.assertTrue(self.admin(quota, data=dict(quota_gb='8.1')).json['ok'])
         self.assertFalse(self.tenant.get(home+'traffic').json['blocked'])
         self.admin(quota, data=dict(quota_gb=7))
@@ -184,8 +495,25 @@ class TenantAccessTests(unittest.TestCase):
         t, = self.limit['load_tenants']()
         self.assertEqual((t['enabled'],t['exhausted'],t['used_up'],t['used_down']), (True,False,0,0))
         self.assertEqual((t['retired_up'], t['retired_down']), (0,0))
-        rule, = t['fwd']
+        rule, = t['vless']
         self.assertEqual((rule['enabled'],rule['used_up'],rule['used_down'],rule['last_up']), (False,0,0,7))
+
+    def test_admin_reset_before_first_tenant_sync_does_not_restore_legacy_usage(self):
+        self.post('add')
+        t, = self.limit['load_tenants']()
+        old = dict(id='old', listen_port=22001, used_up=50, used_down=100)
+        t.update(allowed_protocols=['vless','fwd'], used_up=60, used_down=120,
+                 retired_up=10, retired_down=20, fwd=[old])
+        self.limit['save_tenants']([t])
+        loaded, = self.main['_limit_load']()
+        self.assertEqual(loaded['allowed_protocols'], ['vless'])
+        self.assertEqual((loaded['retired_up'], loaded['retired_down']), (60, 120))
+        self.assertTrue(self.admin('reset/' + t['id']).json['ok'])
+        for load in (self.main['_limit_load'], self.limit['load_tenants']):
+            row, = load()
+            self.assertNotIn('fwd', row)
+            self.assertEqual(row['retired_fwd'], [old])
+            self.assertEqual((row['retired_up'], row['retired_down'], row['used_up'], row['used_down']), (0,0,0,0))
 
     def test_ip_fallback_excludes_admin_port_and_placeholder(self):
         self.ipfile.write_text('YOUR_SERVER_IP')
@@ -200,13 +528,12 @@ class TenantAccessTests(unittest.TestCase):
         addr = re.search(r'data-addr="([^"]+)"', result['html']).group(1)
         headers = {'X-Forwarded-For': '203.0.113.1'}
         self.tenant.get(addr, headers=headers)
-        self.record.assert_called_with('tenant','127.0.0.1','visit','41001')
+        self.record.assert_not_called()
         self.tenant.post(addr,headers=headers,data={'username':'private','password':'private'})
-        self.record.assert_called_with('tenant','127.0.0.1','login_fail','41001')
         self.tenant.get(addr.replace('41001','41002'))
-        self.record.assert_called_with('tenant','127.0.0.1','not_found','')
-        self.assertNotIn('private', str(self.record.call_args_list))
         self.assertEqual(self.tenant.post('/logs/access').status_code,404)
+        self.record.assert_called_once_with('tenant','127.0.0.1','login_fail','41001')
+        self.assertNotIn('private', str(self.record.call_args_list))
 
     def test_delayed_sync_retries_before_unrelated_service_failure(self):
         with self.assertLogs(self.main['app'].logger, 'ERROR'):
@@ -214,8 +541,8 @@ class TenantAccessTests(unittest.TestCase):
         self.assertIn('已保存', response['warning'])
         self.assertEqual(len(self.limit['load_tenants']()), 1)
         tenants = self.limit['load_tenants']()
-        tenants[0]['fwd'] = [dict(id='a1', listen_port=22333, target_ip='192.0.2.1',
-                                 target_port=443, tcp=True, udp=True)]
+        tenants[0]['vless'] = [dict(port=21001, uuid='demo')]
+        self.limit['_active'] = lambda unit: False
         self.limit['save_tenants'](tenants)
         calls = []
 
@@ -238,14 +565,14 @@ class TenantAccessTests(unittest.TestCase):
         self.assertEqual(calls, [self.replies[0]])
 
     def test_admin_grants_are_live_for_signed_in_tenant(self):
-        data = self.post('add', name="A's group", allowed=['fwd', 'vless', 'vless'])
+        data = self.post('add', name="A's group", allowed=['vless', 'vless'])
         tenant = self.limit['load_tenants']()[0]
-        self.assertEqual(tenant['allowed_protocols'], ['vless', 'fwd'])
+        self.assertEqual(tenant['allowed_protocols'], ['vless'])
         login = re.search(r'data-addr="([^"]+)"', data['html']).group(1)
         page = self.tenant.post(login, data=dict(username=tenant['user'], password=tenant['pass']),
                                 follow_redirects=True).get_data(as_text=True)
         self.assertIn('id="addVlessModal"', page)
-        self.assertIn('id="addFwdModal"', page)
+        self.assertNotIn('id="addFwdModal"', page)
         self.assertNotIn('id="addHy2Modal"', page)
         endpoint = self.main['PANEL_PREFIX'] + '/admin/protocols/' + tenant['id']
 
@@ -254,6 +581,7 @@ class TenantAccessTests(unittest.TestCase):
                                     data={'allowed_protocols': protocols, 'name': 'ignored'})
 
         self.assertEqual(change(['vless', 'unknown']).status_code, 400)
+        self.assertEqual(change(['fwd']).status_code, 400)
         self.assertEqual(self.limit['load_tenants']()[0], tenant)
         self.assertTrue(change(['hy2']).json['ok'])
         home = login[:-len('login')]
@@ -262,7 +590,7 @@ class TenantAccessTests(unittest.TestCase):
         self.assertIn('id="addHy2Modal"', self.tenant.get(home).get_data(as_text=True))
         self.assertTrue(change([]).json['ok'])
         self.assertEqual(self.limit['load_tenants']()[0], dict(tenant, allowed_protocols=[]))
-        self.assertEqual(self.main['_tenant_protocols']({}), ['vless','hy2','fwd'])
+        self.assertEqual(self.main['_tenant_protocols']({}), ['vless','hy2'])
         self.assertEqual(self.main['_tenant_protocols']({'allowed_protocols': None}), [])
 
 

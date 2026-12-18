@@ -14,22 +14,22 @@ def _stats(api_server):
     return json.loads(r.stdout or "{}").get("stat", []) or []
 
 
-def get_xray_maps(api_server):
-    """Read client and forwarding counters together. Missing is not a zero."""
-    maps = {"user": {}, "inbound": {}}
+def get_xray_users(api_server):
+    """Read client counters only. Missing is not a zero."""
+    users = {}
     try:
         for s in _stats(api_server):
             parts = s.get("name", "").split(">>>")
-            if len(parts) != 4 or parts[0] not in maps or parts[2] != "traffic":
+            if len(parts) != 4 or parts[0] != "user" or parts[2] != "traffic":
                 continue
             direction = {"uplink": "up", "downlink": "down"}.get(parts[3])
             # Xray can omit the value field for an explicit zero counter.
             value = int(s.get("value", 0))
             if direction and value >= 0:
-                maps[parts[0]].setdefault(parts[1], {})[direction] = value
+                users.setdefault(parts[1], {})[direction] = value
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError):
-        return {}, {}
-    return maps["user"], maps["inbound"]
+        return {}
+    return users
 
 
 def get_hy2_users(nodes):
@@ -59,38 +59,17 @@ def _delta(value, last):
     return value - last if value >= last else value
 
 
-def advance(node, counters, *, protocols=()):
-    """Return (up, down, changed); preserve unobserved directions and protocols."""
+def advance(node, counters):
+    """Return (up, down, changed); preserve unobserved directions."""
     changed = False
     deltas = {'up': 0, 'down': 0}
     for direction in deltas:
+        if direction not in counters:
+            continue
         key = 'last_' + direction
         last = node.get(key, 0)
-        if protocols:
-            observed = {p: counters[p][direction] for p in protocols
-                        if direction in counters.get(p, {})}
-            if not observed:
-                continue
-            # Old forwards only stored a combined TCP + UDP baseline. Do not
-            # split it on a partial reply; afterwards track resets separately.
-            prior = node.get('last_protocols', {}).get(direction)
-            if prior is None:
-                if last and len(observed) != len(protocols):
-                    continue
-                deltas[direction] = _delta(sum(observed.values()), last)
-            else:
-                deltas[direction] = sum(_delta(value, prior.get(p, 0))
-                                        for p, value in observed.items())
-            current = {**(prior or {}), **observed}
-            if current != prior:
-                node.setdefault('last_protocols', {})[direction] = current
-                changed = True
-            value = sum(current.values())
-        elif direction in counters:
-            value = counters[direction]
-            deltas[direction] = _delta(value, last)
-        else:
-            continue
+        value = counters[direction]
+        deltas[direction] = _delta(value, last)
         if value != last:
             node[key] = value
             changed = True  # persist an explicit zero even if its delta is zero

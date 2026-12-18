@@ -75,12 +75,13 @@ class MainBillingTests(unittest.TestCase):
         self.stats = (stat('user', 'alice', 15) + stat('inbound', 'fwd-fwd-7-tcp', 22)
                       + stat('inbound', 'fwd-fwd-7-udp', 25))
         m.accumulate_once()
-        self.assertEqual(m.read_totals(), {'alice': usage(305, 700), 'fwd:fwd-7': usage(47, 0)})
+        self.assertEqual(m.read_totals(), {'alice': usage(305, 700)})
         self.stats = stat('user', 'alice', 15, 60) + stat('inbound', 'fwd-fwd-7-tcp', 23)
         m.accumulate_once()
         self.stats += stat('inbound', 'fwd-fwd-7-udp', 26)
         m.accumulate_once()
-        self.assertEqual(m.read_totals(), {'alice': usage(305, 710), 'fwd:fwd-7': usage(49, 0)})
+        self.assertEqual(m.read_totals(), {'alice': usage(305, 710)})
+        self.assertEqual(json.loads(self.history.read_text())['accounts']['fwd:fwd-7']['total_up'], 40)
         self.assertEqual(m.read_nodes(), {})
 
     def test_independent_node_views_do_not_inflate_account_totals(self):
@@ -222,7 +223,7 @@ class MainBillingTests(unittest.TestCase):
         self.assertEqual(accounts['version'], usage(20, 0))
         self.assertEqual(accounts['nodes'], usage(6, 0))
         self.assertEqual(accounts['alice_hy2'], usage(4, 2))
-        self.assertEqual(accounts['fwd:fwd-1'], usage(30, 3))
+        self.assertNotIn('fwd:fwd-1', accounts)
         self.assertEqual(m.read_nodes(), {'hy2:a': usage(4, 2)})
 
 

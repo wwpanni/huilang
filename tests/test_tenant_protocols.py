@@ -15,8 +15,8 @@ else:
 
 
 URL = 'https://panel.example:41001/tenant/'
-PORTS = {'vless': 21001, 'hy2': 30001, 'fwd': 22001}
-MODALS = {'vless': 'addVlessModal', 'hy2': 'addHy2Modal', 'fwd': 'addFwdModal'}
+PORTS = {'vless': 21001, 'hy2': 30001}
+MODALS = {'vless': 'addVlessModal', 'hy2': 'addHy2Modal'}
 
 
 class TenantProtocolTests(unittest.TestCase):
@@ -42,7 +42,7 @@ class TenantProtocolTests(unittest.TestCase):
         self.save = self.panel['save_tenants']
         self.save([dict(id='one', name='租户甲', panel_port=41001, path='tenant', user='demo',
                         pass_hash=self.panel['sha256']('password'), quota_bytes=1024,
-                        used_up=1, used_down=2, vless=[], hy2=[], fwd=[]),
+                        used_up=1, used_down=2, vless=[], hy2=[]),
                    dict(id='two', name='乙', panel_port=41002, path='other', api_port=10185)])
         self.client = self.panel['app'].test_client()
         login = self.client.post(URL + 'login', data=dict(username='demo', password='password'))
@@ -57,8 +57,7 @@ class TenantProtocolTests(unittest.TestCase):
         return self.client.get(URL).get_data(as_text=True)
 
     def add(self, kind, **fields):
-        data = dict(port=PORTS[kind], target_ip='dest.example', target_port='443',
-                    allowed_protocols=list(PORTS), ui_creator='forged', security='none')
+        data = dict(port=PORTS[kind], allowed_protocols=list(PORTS), ui_creator='forged', security='none')
         data.update(fields)
         return self.client.post(URL + 'add/' + kind, data=data, headers={'X-Limit-Panel': '1'},
                                 follow_redirects=True)
@@ -70,10 +69,11 @@ class TenantProtocolTests(unittest.TestCase):
         self.assertIn('VLESS-REALITY', html)
         self.assertIn('Hysteria2', html)
         self.assertIn('>安装节点</button>', html)
-        self.assertIn('>端口转发<', html)
+        self.assertNotIn('端口转发', html)
         self.assertNotIn('在 UFW 放行', html)
         self.assertNotIn('备注节点名称和租户名称', html)
-        self.assertNotIn('复制订阅', html)
+        self.assertIn('>复制订阅</button>', html)
+        self.assertIn('id="subscription-modal"', html)
         self.assertNotIn('renderSection', html)
         self.assertNotIn('class="menu-toggle"', html)
         self.assertNotIn('id="sidebar"', html)
@@ -81,7 +81,7 @@ class TenantProtocolTests(unittest.TestCase):
         for kind in PORTS:
             self.assertIn('id="%s-panel"' % kind, html)
             self.assertIn('action="/tenant/add/%s"' % kind, html)
-        for selected in itertools.product((False, True), repeat=3):
+        for selected in itertools.product((False, True), repeat=len(PORTS)):
             allowed = list(itertools.compress(PORTS, selected))
             self.update(allowed_protocols=allowed)
             html = self.page()
@@ -91,6 +91,18 @@ class TenantProtocolTests(unittest.TestCase):
                     self.assertEqual('id="%s-panel"' % kind in html, kind in allowed)
                     self.assertEqual(modal in html, kind in allowed)
                     self.assertEqual('action="/tenant/add/%s"' % kind in html, kind in allowed)
+
+    def test_old_grants_keep_only_node_permissions_and_retired_endpoints_are_gone(self):
+        self.update(allowed_protocols=['fwd', 'hy2'], fwd=[dict(id='demo', listen_port=22001, target_ip='unused.example')])
+        html = self.page()
+        self.assertIn('addHy2Modal', html)
+        for marker in ['addFwdModal', 'fwd-panel', '端口转发', 'unused.example', 'addVlessModal']:
+            self.assertNotIn(marker, html)
+        for endpoint in ['add/fwd', 'toggle/fwd/demo', 'del/fwd/demo', 'setsecret/fwd/demo']:
+            self.assertEqual(self.client.post(URL + endpoint, headers={'X-Limit-Panel': '1'}).status_code, 404)
+        self.assertEqual(self.client.get(URL + 'yaml/fwd/demo').status_code, 404)
+        self.assertEqual(set(self.client.get(URL + 'traffic').json['rows']), set(PORTS))
+        self.apply.assert_not_called()
 
     def test_denied_disabled_exhausted_and_invalid_data_cannot_install(self):
         for bad in ([], None, 'vless', {'vless': True}, ['vless', 'unknown'], ['hy2', []]):
@@ -111,7 +123,7 @@ class TenantProtocolTests(unittest.TestCase):
         self.panel['_port_free'].assert_not_called()
 
     def test_partial_grants_and_api_port_on_first_xray_install(self):
-        for kind in ('hy2', 'vless', 'fwd'):
+        for kind in ('hy2', 'vless'):
             self.update(allowed_protocols=[kind])
             for denied in PORTS.keys() - {kind}:
                 reply = self.add(denied)
@@ -131,8 +143,7 @@ class TenantProtocolTests(unittest.TestCase):
         self.assertEqual(vless['security'], 'reality')
         self.assertEqual((vless['reality_private'], vless['reality_public']), ('priv', 'pub'))
         self.assertEqual(tenant['hy2'][0]['listen'], '127.0.0.1:31001')
-        self.assertEqual(tenant['fwd'][0]['listen_port'], 22001)
-        self.assertEqual(self.apply.call_count, 3)
+        self.assertEqual(self.apply.call_count, 2)
 
     def test_install_requires_tenant_panel_and_same_origin(self):
         for headers in [{}, {'X-Limit-Panel': '1', 'Origin': 'https://other.example'},
@@ -146,15 +157,15 @@ class TenantProtocolTests(unittest.TestCase):
         self.add('vless', remark='节点 A')
         helper.assert_called_once_with(op='ufw', action='allow', port=21001, proto='tcp',
                                        comment='HL VLESS-REALITY 节点 A · 租户:租户甲')
-        helper.side_effect = [{'ok': True}, {'ok': False}, {'ok': True}]
+        helper.side_effect = [{'ok': False}]
         with self.assertLogs(self.panel['app'].logger, 'ERROR'):
-            response = self.add('fwd', name='转发 B')
+            response = self.add('hy2', name='节点 B')
         self.assertEqual(response.status_code, 503)
         self.assertIn('防火墙', response.json['msg'])
-        self.assertFalse(self.read()[0]['fwd'])
+        self.assertFalse(self.read()[0]['hy2'])
         self.assertEqual(len(self.read()[0]['vless']), 1)
-        helper.assert_called_with(op='ufw', action='delete', port=22001, proto='tcp',
-                                  comment='HL 端口转发 转发 B · 租户:租户甲')
+        helper.assert_called_with(op='ufw', action='allow', port=30001, proto='udp',
+                                  comment='HL Hysteria2 节点 B · 租户:租户甲')
 
     def test_existing_nodes_remain_manageable_after_revocation(self):
         for kind in PORTS:
@@ -162,8 +173,8 @@ class TenantProtocolTests(unittest.TestCase):
         self.update(allowed_protocols=[])
         html = self.page()
         self.assertNotIn('/tenant/add/', html)
-        self.assertEqual(html.count('>运行中</span>'), 3)
-        self.assertIn('data-label="流量"', html)
+        self.assertEqual(html.count('>运行中</span>'), len(PORTS))
+        self.assertEqual(html.count('data-label="已用流量"'), len(PORTS))
         self.assertIn('security=reality', html)
         self.assertIn('hysteria2://', html)
         self.assertEqual(set(self.client.get(URL + 'traffic').json['rows']), set(PORTS))
@@ -175,10 +186,58 @@ class TenantProtocolTests(unittest.TestCase):
             self.assertFalse(toggle.json['enabled'])
             if kind == 'hy2':
                 self.client.post(URL + 'setsecret/' + key, data=dict(newpass='changed'))
-                self.assertIn('password: changed', self.client.get(URL + 'yaml/' + key).get_data(as_text=True))
+                self.assertIn('password: "changed"', self.client.get(URL + 'yaml/' + key).get_data(as_text=True))
             deleted = self.client.post(URL + 'del/' + key, follow_redirects=True).get_data(as_text=True)
             self.assertIn('id="quota-panel"', deleted)
             self.assertNotIn('id="%s-panel"' % kind, deleted)
+
+    def test_dashboard_and_authenticated_poll_only_expose_download_rate(self):
+        self.add('vless')
+        t = self.read()[0]
+        self.panel['billing'].save(2)
+        self.panel['_rate_samples'] = {
+            'one': dict(epoch=self.panel['_sample_epoch'](t), at=self.panel['time'].monotonic(),
+                        rate_down=1024 ** 2),
+            'two': dict(epoch=(0, 0), at=self.panel['time'].monotonic(), rate_down=8192)}
+        self.panel['_read_counters'] = Mock(side_effect=AssertionError('poll must reuse collector'))
+        before = self.read()
+        html = self.page()
+        self.assertNotIn('上传速率', html)
+        self.assertIn('↓ 下载速率', html)
+        self.assertNotIn('id="q-up"', html)
+        self.assertNotIn('rate_up', html)
+        self.assertIn('id="q-down">1.0 MB/s', html)
+        data = self.client.get(URL + 'traffic').json
+        self.assertNotIn('rate_up', data)
+        self.assertEqual((data['rate_down'], data['interval']), ('1.0 MB/s', 2))
+        self.assertEqual(self.read(), before)
+        other = self.client.get('https://panel.example:41002/other/traffic')
+        self.assertEqual(other.status_code, 403)
+        self.assertNotIn('rate_down', other.json)
+        self.update(meter_epoch=t.get('meter_epoch', 0) + 1)
+        self.assertEqual(self.client.get(URL + 'traffic').json['rate_down'], '—')
+
+    def test_tenant_usage_only_shows_used_and_remaining(self):
+        for kind in PORTS:
+            self.add(kind)
+        t = self.read()[0]
+        for kind in PORTS:
+            t[kind][0].update(used_up=2, used_down=7)
+        self.update(**{kind: t[kind] for kind in PORTS}, used_up=10, used_down=20)
+        html = self.page()
+        self.assertIn('已用流量<strong id="q-used">30.0B', html)
+        self.assertIn('剩余流量<strong id="q-left">994.0B', html)
+        self.assertEqual(html.count('class="traffic-used">9.0B'), len(PORTS))
+        for label in ('累计上传', '累计下载', '合计', '剩余配额', '上传 + 下载'):
+            self.assertNotIn(label, html)
+        self.update(used_down=25)
+        data = self.client.get(URL + 'traffic').json
+        self.assertEqual((data['used_h'], data['remaining_h']), ('35.0B', '989.0B'))
+        self.assertFalse({'up_h', 'down_h'} & data.keys())
+        for kind in PORTS:
+            self.assertEqual(list(data['rows'][kind].values()), ['9.0B'])
+        self.update(quota_bytes=0)
+        self.assertEqual(self.client.get(URL + 'traffic').json['remaining_h'], '不限')
 
     def test_revalidate_after_lock_and_keep_collector_updates(self):
         # Inject a completed admin/collector transaction between _need and the real lock.
@@ -197,27 +256,26 @@ class TenantProtocolTests(unittest.TestCase):
                 self.assertEqual(self.add(kind).status_code, 403)
         self.apply.assert_not_called()
         self.xray.assert_not_called()
-        self.update(allowed_protocols=['fwd'], enabled=True, exhausted=False)
-        change = dict(used_up=100, fwd=[dict(id='other', listen_port=22001, target_ip='example.org',
-                                            target_port=443, tcp=True, udp=True)])
-        self.assertIn('已被占用', self.add('fwd').get_data(as_text=True))
+        self.update(allowed_protocols=['vless'], enabled=True, exhausted=False)
+        change = dict(used_up=100, vless=[dict(port=21001, uuid='other')])
+        self.assertIn('已被占用', self.add('vless').get_data(as_text=True))
         self.apply.assert_not_called()
         change = dict(used_up=200)
-        self.add('fwd', port=22002)
+        self.add('vless', port=21002)
         tenant = self.read()[0]
         self.assertEqual(tenant['used_up'], 200)
-        self.assertEqual(len(tenant['fwd']), 2)
+        self.assertEqual(len(tenant['vless']), 2)
 
     def test_exhausted_stats_ports_do_not_install_or_save(self):
         # The requested UDP listener is free but every possible stats listener is busy.
         self.panel['_port_free'].side_effect = lambda port, *a, **kw: port == PORTS['hy2']
         self.assertIn('没有可用的 Hysteria2 统计端口', self.add('hy2').get_data(as_text=True))
-        self.panel['_port_free'].side_effect = lambda port, *a, **kw: port == PORTS['fwd']
-        self.assertIn('没有可用的统计端口', self.add('fwd').get_data(as_text=True))
+        self.panel['_port_free'].side_effect = lambda port, *a, **kw: port == PORTS['vless']
+        self.assertIn('没有可用的统计端口', self.add('vless').get_data(as_text=True))
         self.apply.assert_not_called()
         tenant = self.read()[0]
         self.assertNotIn('api_port', tenant)
-        self.assertFalse(tenant['hy2'] or tenant['fwd'])
+        self.assertFalse(tenant['hy2'] or tenant['vless'])
 
     def test_key_generation_fails_closed_and_handles_xray_labels(self):
         for rc, out in ((1, 'PrivateKey: confidential\nPassword: key'), (0, 'PrivateKey: confidential'),
@@ -232,14 +290,12 @@ class TenantProtocolTests(unittest.TestCase):
             self.xray.return_value = Mock(returncode=0, stdout=out, stderr='')
             self.assertEqual(self.panel['gen_reality_keys'](), ('priv', 'pub'))
 
-    def test_check_listener_and_forward_target_ranges(self):
+    def test_check_listener_ranges(self):
         html = self.page()
-        for kind, low, high in (('vless', 21000, 21999), ('hy2', 30000, 30999), ('fwd', 22000, 29999)):
+        for kind, low, high in (('vless', 21000, 21999), ('hy2', 30000, 30999)):
             self.assertIn('min="%d" max="%d"' % (low, high), html)
             for port in (low - 1, high + 1):
                 self.assertIn('端口必须在', self.add(kind, port=port).get_data(as_text=True))
-        for port in (0, 65536):
-            self.assertIn('目标端口必须在', self.add('fwd', target_port=port).get_data(as_text=True))
         self.assertIn('有效的 SNI', self.add('hy2', sni='invalid\ndomain').get_data(as_text=True))
         self.apply.assert_not_called()
 

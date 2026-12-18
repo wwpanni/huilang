@@ -1,11 +1,11 @@
 """HuiLang — main (admin) panel.
 
 A single Flask app (served by gunicorn over HTTPS) that manages the main
-Xray (VLESS/REALITY) and Hysteria2 instances, port-forwarding rules, end
+Xray (VLESS/REALITY) and Hysteria2 instances, end
 users, the ufw firewall, and the multi-tenant "limit" sub-panel.
 
 Runtime state lives under /usr/local/etc/xray/ (configs, users, hy2 nodes,
-fwd rules, traffic totals) and /opt/huilang/main/ (url_prefix, server_ip,
+traffic totals) and /opt/huilang/main/ (url_prefix, server_ip,
 secret_key, panel_auth.json, tls.crt/tls.key).
 
 See README.md.
@@ -235,8 +235,6 @@ PROTECTED_HY2_IDS = set()
 ADMIN_USERS = {"admin"}
 VLESS_PROTOCOLS = {"vless"}
 HY2_STATS_HOST = "127.0.0.1"
-FWD_RULES_PATH = "/usr/local/etc/xray/fwd.json"
-PROTECTED_FWD_IDS = set()
 
 EXCLUDED_PROTOCOLS = {"dokodemo-door"}
 
@@ -312,6 +310,8 @@ def _limit_load(*, strict=False):
         ts = d.get('tenants') if isinstance(d, dict) else d
         if not isinstance(ts, list):
             raise ValueError('租户数据格式错误')
+        for t in ts:
+            billing.retire_legacy_nodes(t)
         return ts
     except (OSError, ValueError):
         if strict:
@@ -360,23 +360,8 @@ def _alloc_panel_port(ts, base_port):
             return p
     return 0
 
-def _server_host(host):
-    """Accept a domain or a usable IPv4 address, never a URL or installer placeholder."""
-    if not host:
-        return ''
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        if len(host) <= 253 and re.fullmatch(r'(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}', host):
-            return host
-    else:
-        if ip.version == 4 and not (ip.is_loopback or ip.is_unspecified or ip.is_multicast):
-            return str(ip)
-    return ''
-
-
 def _limit_host():
-    return _server_host(_server_addr()) or _server_host(urlsplit(request.host_url).hostname)
+    return subscriptions.server_host(_server_addr()) or subscriptions.server_host(urlsplit(request.host_url).hostname)
 
 
 def _limit_login_url(host, port, path):
@@ -387,7 +372,7 @@ def _limit_login_url(host, port, path):
     return 'https://%s:%d/%s/login' % (host, int(port), quote(path, safe=''))
 
 
-TENANT_PROTOCOLS = {'vless': 'VLESS-REALITY', 'hy2': 'Hysteria2', 'fwd': '端口转发'}
+TENANT_PROTOCOLS = {'vless': 'VLESS-REALITY', 'hy2': 'Hysteria2'}
 
 
 def _tenant_protocols(t):
@@ -414,7 +399,7 @@ def _limit_view():
                     "user": t.get("user", ""), "pass": t.get("pass", ""), "port": pp,
                     "allowed_protocols": _tenant_protocols(t),
                     "addr": _limit_login_url(host, pp, t.get('path')),
-                    **billing.usage(t, human_bytes)})
+                    **billing.admin_usage(t, human_bytes)})
     return out
 
 _limit_state_cache = {"t": 0.0, "on": False}
@@ -848,6 +833,7 @@ BASE_CSS += (APP_DIR / 'mobile.css').read_text(encoding='utf-8')
 SIDEBAR_JS = (APP_DIR / 'sidebar.js').read_text(encoding='utf-8')
 ADMIN_JS = (APP_DIR / 'admin.js').read_text(encoding='utf-8')
 SUBSCRIPTION_JS = (APP_DIR / 'subscriptions.js').read_text(encoding='utf-8')
+SUBSCRIPTION_DIALOG = (APP_DIR / 'subscriptions.html').read_text(encoding='utf-8')
 ADMIN_PAGES = (APP_DIR / 'admin.html').read_text(encoding='utf-8')
 
 LOGIN_HTML = """
@@ -971,7 +957,7 @@ PANEL_HTML = METER_HTML + r"""
   <div class="brand" id="page-title">概览</div>
   <div class="top-actions">
     <button type="button" class="theme-btn" id="themeBtn" onclick="toggleTheme()" title="切换日夜主题">☾</button>
-    <span class="tag mono" title="版本">v1.1.8</span>
+    <span class="tag mono" title="版本">v1.1.9</span>
     <a class="logout-link" href="javascript:void(0)" onclick="openPwModal()">修改账号</a>
     <a class="logout-link" href="{{ url_for('panel.logout') }}">退出登录</a>
   </div>
@@ -1031,7 +1017,7 @@ PANEL_HTML = METER_HTML + r"""
       <div class="kv"><div class="k">系统负载</div><div class="v" id="sv-load">—</div></div>
       <div class="kv"><div class="k">连接数</div><div class="v"><span id="sv-tcp">0</span> tcp · <span id="sv-udp">0</span> udp</div></div>
       <div class="kv"><div class="k">实时速度</div><div class="v stat-inline"><span class="traffic-up">↑ <span id="sv-net-up">0 B/s</span></span><span class="traffic-down">↓ <span id="sv-net-down">0 B/s</span></span></div></div>
-      <div class="kv"><div class="k">主面板流量 <span class="note">用户与转发</span></div><div class="v stat-inline"><span class="traffic-up">↑ <span id="sv-tot-up">0</span></span><span class="traffic-down">↓ <span id="sv-tot-down">0</span></span></div></div>
+      <div class="kv"><div class="k">主面板流量 <span class="note">用户合计</span></div><div class="v stat-inline"><span class="traffic-up">↑ <span id="sv-tot-up">0</span></span><span class="traffic-down">↓ <span id="sv-tot-down">0</span></span></div></div>
       <div class="kv"><div class="k">网卡总流量 <span class="note">自开机</span></div><div class="v stat-inline"><span class="traffic-up">↑ <span id="sv-nic-up">0</span></span><span class="traffic-down">↓ <span id="sv-nic-down">0</span></span></div></div>
       <div class="kv"><div class="k">最后刷新</div><div class="v" id="sv-tick">—</div></div>
     </div>
@@ -1044,7 +1030,7 @@ PANEL_HTML = METER_HTML + r"""
       <label for="billing-interval">主面板和租户采集间隔（秒）</label>
       <input type="number" id="billing-interval" min="1" max="30" name="interval" value="{{ interval }}" required>
       <p>每轮采集结束后等待 1–30 秒，建议 5 秒。采集越频繁，服务器负担越大。超额停用存在采集延迟。</p>
-      <div class="billing-note">流量合计 = 上传 + 下载。租户的所有节点和转发共用一个配额，网卡流量不计入配额。<br>可在「<a href="#tenants">租户 → 调整配额</a>」修改上限。</div>
+      <div class="billing-note">流量合计 = 上传 + 下载。租户的所有节点共用一个配额，网卡流量不计入配额。<br>可在「<a href="#tenants">租户 → 调整配额</a>」修改上限和有效期。</div>
       <button type="submit" class="btn-sm">保存设置</button>
     </form>
   </div>
@@ -1155,56 +1141,6 @@ PANEL_HTML = METER_HTML + r"""
     {% endif %}
   </div>
 
-  <div class="panel" id="fwd-panel">
-    <div class="panel-head">
-      <span>端口转发</span>
-      <span class="count">{{ fwd_nodes|length }}</span>
-      <button type="button" class="btn-sm" onclick="openFwdModal()">+ 转 发</button>
-    </div>
-    {% if fwd_nodes %}
-    <table>
-      <colgroup>
-        <col style="width:12%"><col style="width:10%"><col style="width:22%"><col style="width:10%"><col style="width:16%"><col style="width:8%"><col style="width:22%">
-      </colgroup>
-      <thead><tr><th>名称</th><th>本机端口</th><th>目标</th><th>协议</th><th>流量</th><th>状态</th><th>操作</th></tr></thead>
-      <tbody>
-      {% for f in fwd_nodes %}
-      <tr class="{{ 'paused' if not f.enabled else '' }}">
-        <td><span class="mono" style="font-weight:600;">{{ f.seq_name }}</span></td>
-        <td class="mono" data-label="本机端口">{{ f.listen_port }}</td>
-        <td class="mono" data-label="目标">{{ f.target_ip }}:{{ f.target_port }}</td>
-        <td class="mono" data-label="协议">{{ f.proto }}</td>
-        {{ meter(f, 'fwd', f.id) }}
-        <td class="row-state">
-          {% if f.enabled %}
-            <span class="tag status-run">运行中</span>
-          {% else %}
-            <span class="tag status-pause">已暂停</span>
-          {% endif %}
-        </td>
-        <td>
-          <div class="row-actions">
-            <form class="async-form" method="post" action="{{ url_for('panel.fwd_toggle', rule_id=f.id) }}" style="margin:0;">
-              {% if f.enabled %}
-                <button type="submit" class="btn-sm-warn" {{ 'disabled' if f.protected else '' }}>暂停</button>
-              {% else %}
-                <button type="submit" class="btn-sm-resume">恢复</button>
-              {% endif %}
-            </form>
-            <form class="async-form" method="post" action="{{ url_for('panel.fwd_delete', rule_id=f.id) }}" style="margin:0;" data-confirm="确定删除中转 {{ f.seq_name }} (本机 :{{ f.listen_port }} → {{ f.target_ip }}:{{ f.target_port }})？">
-              <button type="submit" class="btn-sm-danger" {{ 'disabled' if f.protected else '' }}>删除</button>
-            </form>
-          </div>
-        </td>
-      </tr>
-      {% endfor %}
-      </tbody>
-    </table>
-    {% else %}
-      <div class="empty-state">暂无中转规则</div>
-    {% endif %}
-  </div>
-
   <div class="panel" id="admin-panel">
     <style>
       #admin-panel{overflow:visible;}
@@ -1236,19 +1172,21 @@ PANEL_HTML = METER_HTML + r"""
       {% if tenants %}
       <div class="admin-scroll">
       <table>
-        <thead><tr><th>名称</th><th>可创建</th><th>入口端口</th><th>账号</th><th>流量</th><th>状态</th><th>操作</th></tr></thead>
+        <thead><tr><th>名称</th><th>可创建</th><th>入口端口</th><th>账号</th><th>流量 / 有效期</th><th>状态</th><th>操作</th></tr></thead>
         <tbody>
         {% for t in tenants %}
-        <tr data-tenant="{{ t.id }}" data-level="{{ t.level }}" class="{{ 'paused' if t.exhausted else '' }}">
+        <tr data-tenant="{{ t.id }}" data-level="{{ t.level }}" class="{{ 'paused' if t.exhausted or t.expired else '' }}">
           <td class="tenant-label">{{ t.name }}</td>
           <td data-label="可创建"><div class="tenant-grants">{% for k in t.allowed_protocols %}<span>{{ protocol_labels[k] }}</span>{% else %}不允许新增{% endfor %}</div></td>
           <td class="mono" data-label="入口端口">{% if t.addr %}<a href="{{ t.addr }}" target="_blank" rel="noopener noreferrer" title="打开租户登录页">{{ t.port }} ↗</a>{% else %}{{ t.port }}{% endif %}<small class="limit-route" data-entry="{{ t.port }}"></small></td>
           <td class="mono" data-label="账号">{{ t.user }}</td>
-          <td data-label="流量" class="tenant-usage">
+          <td data-label="流量 / 有效期" class="tenant-usage">
             <div class="tenant-actual">↑ {{ t.up_h }} · ↓ {{ t.down_h }}</div>
             <strong class="tenant-total">已用 {{ t.used_h }} / {{ t.quota_h }}</strong>
             <div class="tenant-gauge"><span style="width:{{ t.pct }}%"></span></div>
             <span class="tenant-left">{{ t.pct }}% · 剩余 {{ t.remaining_h }}</span>
+            <div class="tenant-renewal" title="按北京时间重置">{{ t.reset_note }}</div>
+            <div class="tenant-expiry" title="到期时间（北京时间）">{{ t.expiry }}{% if t.expiry != '不限时' %} 到期{% endif %}</div>
           </td>
           <td class="row-state"><span class="tag {{ 'status-pause' if t.exhausted or not t.enabled else 'status-run' }}">{{ t.status }}</span></td>
           <td>
@@ -1256,11 +1194,14 @@ PANEL_HTML = METER_HTML + r"""
               <button type="button" class="btn-sm-reset" data-addr="{{ t.addr }}" onclick="copyText(this.dataset.addr,'已复制地址')">复制地址</button>
               <button type="button" class="btn-sm-reset" data-password="{{ t.pass }}" onclick="copyText(this.dataset.password,'已复制密码')">复制密码</button>
               <button type="button" class="btn-sm-reset" data-name="{{ t.name }}" data-action="{{ url_for('panel.admin_protocols', tid=t.id) }}" data-grants="{{ t.allowed_protocols|join(',') }}" onclick="openTenantModal(this)">创建权限</button>
-              <button type="button" class="btn-sm-reset" data-name="{{ t.name }}" data-id="{{ t.id }}" data-gb="{{ t.quota_gb }}" data-used="{{ t.used_gb }}" onclick="openQuotaModal(this.dataset)">调整配额</button>
-              <form class="async-form" method="post" action="{{ url_for('panel.admin_reset', tid=t.id) }}" style="margin:0;" data-confirm="清零租户 {{ t.name }} 的所有上传和下载用量？因配额耗尽而停止的节点将恢复。">
+              <button type="button" class="btn-sm-reset" data-name="{{ t.name }}" data-id="{{ t.id }}" data-gb="{{ t.quota_gb }}" data-used="{{ t.used_gb }}" data-expiry="{{ t.expiry }}"
+                data-expired="{{ 1 if t.expired else 0 }}" data-revision="{{ t.revision }}" data-reset-note="{{ t.reset_note }}" data-last-reset="{{ t.last_reset }}"
+                data-renewal-gb="{{ t.renewal_gb or '' }}" data-renewal-day="{{ t.renewal_day or '' }}" data-next-reset="{{ t.next_reset }}"
+                data-next-quota-gb="{{ t.next_quota_gb or '' }}" onclick="openQuotaModal(this.dataset)">调整配额</button>
+              <form class="async-form" method="post" action="{{ url_for('panel.admin_reset', tid=t.id) }}" style="margin:0;" data-confirm="清零租户 {{ t.name }} 的已用流量？此操作不改变有效期，已到期的租户不会恢复。">
                 <button type="submit" class="btn-sm-warn">重置</button>
               </form>
-              <form class="async-form" method="post" action="{{ url_for('panel.admin_delete', tid=t.id) }}" style="margin:0;" data-confirm="删除租户 {{ t.name }} 及其全部节点/中转？">
+              <form class="async-form" method="post" action="{{ url_for('panel.admin_delete', tid=t.id) }}" style="margin:0;" data-confirm="删除租户 {{ t.name }} 及其全部节点？">
                 <button type="submit" class="btn-sm-danger">删除</button>
               </form>
             </div>
@@ -1271,7 +1212,7 @@ PANEL_HTML = METER_HTML + r"""
       </table>
       </div>
       {% else %}
-        <div class="empty-state">暂无租户。创建时可分别授权节点协议和端口转发。</div>
+        <div class="empty-state">暂无租户。创建时可分别授权两种节点协议。</div>
       {% endif %}
     </div>
   </div>
@@ -1372,13 +1313,32 @@ PANEL_HTML = METER_HTML + r"""
   </div>
 </div>
 
+{% macro validity_fields(prefix, edit=false) %}
+  <div class="full">
+    <label for="{{ prefix }}-validity">有效期{% if edit %}<span id="quota-current"></span>{% endif %}</label>
+    <select name="validity" id="{{ prefix }}-validity">
+      {% if edit %}<option value="keep">保持原有效期</option>{% endif %}
+      <option value="unlimited">不限时（只限流量）</option>
+      {% for months in [1, 3, 6, 12] %}
+      <option value="{{ months }}m">{% if edit %}续期 {% endif %}{{ months }} 个月</option>
+      {% endfor %}
+      <option value="custom">指定到期时间</option>
+    </select>
+  </div>
+  <div class="full" hidden>
+    <label for="{{ prefix }}-until">到期时间（北京时间）</label>
+    <input name="until" id="{{ prefix }}-until" type="datetime-local" disabled required>
+  </div>
+  <div class="full validity-hint" role="status"></div>
+{% endmacro %}
 <div class="modal-backdrop" id="tenantModal">
   <div class="modal-box" style="width:490px;" role="dialog" aria-modal="true" aria-labelledby="tenantTitle">
     <h3 id="tenantTitle">创建租户</h3>
     <form method="post" id="tenantForm" class="async-form admin-add-form" action="{{ url_for('panel.admin_add') }}">
       <div id="tenantFields" class="form-grid">
         <div><label for="tenantName">租户名称</label><input id="tenantName" name="name" maxlength="60" required autocomplete="off"></div>
-        <div><label for="tenantQuota">总流量配额（GB）</label><input id="tenantQuota" name="quota_gb" type="number" step="any" min="0.01" required inputmode="decimal"></div>
+         <div><label for="tenantQuota" id="tenant-quota-label">总流量配额（GB）</label><input id="tenantQuota" name="quota_gb" type="number" step="any" min="0.01" required inputmode="decimal"></div>
+        {{ validity_fields('tenant') }}
         <div class="full quota-preview" role="status"></div>
       </div>
       <fieldset class="tenant-options">
@@ -1387,25 +1347,42 @@ PANEL_HTML = METER_HTML + r"""
         <label><input type="checkbox" name="allowed_protocols" value="{{ key }}">{{ label }}</label>
         {% endfor %}
       </fieldset>
-      <div class="hint">可多选。全部不选时，租户不能新建节点或转发。修改权限不会停用或删除已有节点。</div>
+      <div class="hint">可多选。全部不选时，租户不能新建节点。修改权限不会停用或删除已有节点。</div>
       <div class="modal-actions"><button type="button" class="btn-cancel" onclick="closeModals()">取消</button><button id="tenantSubmit" type="submit" class="btn-sm">创建租户</button></div>
     </form>
   </div>
 </div>
 
+{% macro quota_input(id, name, label) %}
+  <label for="{{ id }}" id="{{ id }}-label">{{ label }}</label>
+  <div class="quota-stepper">
+    <input type="number" inputmode="decimal" name="{{ name }}" id="{{ id }}" min="0.01" step="any" required autocomplete="off">
+    <div class="quota-steps" role="group" aria-labelledby="{{ id }}-label">
+      {% for delta in [-100, -10, 10, 100] %}
+      <button type="button" data-quota-step="{{ delta }}" aria-label="{{ '增加' if delta > 0 else '减少' }} {{ delta|abs }} GB">{{ '+' if delta > 0 else '−' }}{{ delta|abs }}</button>
+      {% endfor %}
+    </div>
+  </div>
+{% endmacro %}
 <div class="modal-backdrop" id="quotaModal">
-  <div class="modal-box" style="width:420px;">
+  <div class="modal-box" style="width:480px;" role="dialog" aria-modal="true" aria-labelledby="quotaModalTitle">
     <h3 id="quotaModalTitle">调整配额</h3>
     <form method="post" id="quotaForm" class="async-form">
+      <input type="hidden" name="revision">
       <div class="form-grid">
-        <div class="full">
-          <label for="quota-gb">总流量配额（GB）</label>
-          <input type="number" inputmode="decimal" name="quota_gb" id="quota-gb" min="0.01" step="any" required autocomplete="off">
-        </div>
-        <div class="full">
-          <div class="quota-preview" role="status"></div>
-          <div class="hint">已用流量为上传与下载之和。达到配额后自动停用节点和转发；增加到高于已用量后自动恢复。</div>
-        </div>
+        {{ validity_fields('quota', true) }}
+        <fieldset id="quota-renewal" class="full" hidden disabled>
+          <legend>续期流量处理</legend>
+          <label><input type="radio" name="renewal" value="reset" checked>重置已用流量（推荐）</label>
+          <label><input type="radio" name="renewal" value="keep">保留已用流量</label>
+        </fieldset>
+        <div class="full">{{ quota_input('quota-gb', 'quota_gb', '总流量配额（GB）') }}</div>
+        <fieldset id="quota-next" class="full" hidden disabled>
+          {{ quota_input('quota-next-gb', 'next_quota_gb', '重置后流量（GB）') }}
+          <div id="quota-effective" class="validity-hint"></div>
+        </fieldset>
+        <div id="quota-existing" class="full tenant-renewal"></div>
+        <div class="full quota-preview" role="status"></div>
       </div>
       <div class="modal-actions" style="margin-top:18px;">
         <button type="button" class="btn-cancel" onclick="closeModals()">取消</button>
@@ -1452,37 +1429,6 @@ PANEL_HTML = METER_HTML + r"""
       <div class="modal-actions" style="margin-top:18px;">
         <button type="button" class="btn-cancel" onclick="closeModals()">取消</button>
         <button type="submit" class="btn-sm">安装节点</button>
-      </div>
-    </form>
-  </div>
-</div>
-
-<div class="modal-backdrop" id="fwdModal">
-  <div class="modal-box" style="width:480px;">
-    <h3 id="fwdModalTitle">添加中转</h3>
-    <form method="post" id="fwdForm" class="async-form">
-      <div class="form-grid">
-        <div class="full">
-          <label>名称</label>
-          <input type="text" name="name" id="fwd-name" required autocomplete="off" placeholder="fwd1">
-        </div>
-        <div>
-          <label>本机端口</label>
-          <input type="number" inputmode="numeric" name="port" id="fwd-port" min="1" max="65535" required>
-        </div>
-        <div>
-          <label>目标端口</label>
-          <input type="number" inputmode="numeric" name="target_port" id="fwd-tport" min="1" max="65535" required>
-        </div>
-        <div class="full">
-          <label>目标 IP / 域名</label>
-          <input type="text" name="target_ip" id="fwd-tip" required autocomplete="off" placeholder="1.2.3.4">
-          <div class="hint">纯转发，自动 TCP + UDP，只搬运字节不处理数据</div>
-        </div>
-      </div>
-      <div class="modal-actions" style="margin-top:18px;">
-        <button type="button" class="btn-cancel" onclick="closeModals()">取消</button>
-        <button type="submit" class="btn-sm">保存</button>
       </div>
     </form>
   </div>
@@ -1547,34 +1493,7 @@ PANEL_HTML = METER_HTML + r"""
   </div>
 </div>
 
-<div class="modal-backdrop" id="subscription-modal" role="dialog" aria-modal="true" aria-labelledby="sub-title">
-  <div class="modal-box">
-    <h3 id="sub-title">复制订阅</h3>
-    <div id="sub-status" class="hint" role="status"></div>
-    <form id="sub-form" hidden>
-      <fieldset id="sub-options">
-        <div class="sub-scopes">
-          <label><input type="radio" name="scope" value="all" checked>全部可用节点</label>
-          <label><input type="radio" name="scope" value="selected">指定节点</label>
-        </div>
-        <p id="sub-scope-info" class="hint"></p>
-        <div class="node-check-list" id="sub-nodes"></div>
-        <label class="sub-format">订阅格式<select id="sub-format">
-          <option value="base64">通用订阅（Base64）</option>
-          <option value="clash">Clash / Mihomo（节点 YAML）</option>
-        </select></label>
-        <p class="hint">持有链接即可获取节点配置，请勿公开分享。撤销链接不会清除客户端已下载的配置。</p>
-      </fieldset>
-      <details id="sub-grants" hidden>
-        <summary></summary><div id="sub-grant-list"></div>
-      </details>
-    </form>
-    <div class="modal-actions">
-      <button type="button" class="btn-cancel" id="sub-close">关闭</button>
-      <button type="submit" class="btn-sm" id="sub-copy" form="sub-form" disabled>复制订阅链接</button>
-    </div>
-  </div>
-</div>
+""" + SUBSCRIPTION_DIALOG + r"""
 
 <div class="modal-backdrop" id="hy2PassModal">
   <div class="modal-box">
@@ -1634,7 +1553,6 @@ PANEL_HTML = METER_HTML + r"""
 })();
 let NODES = JSON.parse({{ nodes_json|tojson }});
 let HY2 = JSON.parse({{ hy2_json|tojson }});
-let FWD = JSON.parse({{ fwd_json|tojson }});
 const APIBASE = '{{ url_for("panel.index") }}';
 var svXrayWasRunning = Date.now();
 // Masquerade / REALITY target pool - keep in sync with SITES (app.py) and deploy.sh.
@@ -1645,7 +1563,6 @@ function randomOpenPort(){
   const used = new Set([10085, Number(location.port)]);
   NODES.forEach(n => used.add(Number(n.port)));
   HY2.forEach(h => used.add(Number(h.port)));
-  FWD.forEach(f => used.add(Number(f.listen_port)));
   for (let i = 0; i < 200; i++) {
     const p = 11000 + Math.floor(Math.random() * 10000);
     if (!used.has(p)) return p;
@@ -1746,19 +1663,100 @@ async function genKeys(){
     }
   } catch (e) {}
 }
+function extendedExpiry(expiry, months, renewalDay){
+  // Do calendar arithmetic on Beijing wall time, regardless of browser zone.
+  const d = new Date(expiry.replace(' ', 'T') + 'Z');
+  const day = Number(renewalDay) || d.getUTCDate();
+  d.setUTCMonth(d.getUTCMonth() + months + 1, 0);
+  d.setUTCDate(Math.min(day, d.getUTCDate()));
+  return d.getUTCFullYear() > 9999 ? '' : d.toISOString().slice(0,19).replace('T',' ');
+}
 function quotaPreview(form){
-  const gb = Number(form.elements.quota_gb.value);
-  const used = Number(form.dataset.used || 0);
-  const available = Math.max(0, gb - used);
   const hint = form.querySelector('.quota-preview');
-  const fmt = n => n.toLocaleString('zh-CN',{useGrouping:false,maximumFractionDigits:3});
-  hint.textContent = form.id === 'tenantForm' ? '所有节点与转发共用配额，上传和下载各计一次。' :
-    '已用 ' + fmt(used) + ' GB。' + (gb > 0 ? (gb <= used ? '配额已用尽，节点和转发将停用。' : '剩余约 ' + fmt(available) + ' GB。') : '');
-  hint.classList.toggle('depleted', gb > 0 && gb <= used);
+  if(form.id === 'tenantForm'){
+    const monthly = form.elements.validity.value !== 'unlimited';
+    $('tenant-quota-label').textContent = monthly ? '每月流量配额（GB）' : '总流量配额（GB）';
+    hint.textContent = monthly ? '所有节点共用月配额。每月按开通日重置，短月取月底，余量不结转。' : '所有节点共用总配额，不按月重置。';
+    return;
+  }
+  const {validity,until,quota_gb,renewal} = form.elements;
+  const {expiry,expired,resetNote,lastReset,nextReset,renewalDay} = form.dataset;
+  const active = expired !== '1' && expiry !== '不限时';
+  const monthly = validity.value === 'keep' ? expiry !== '不限时' : validity.value !== 'unlimited';
+  const custom = validity.value === 'custom';
+  const end = until.value ? until.value.replace('T',' ') + ':00' : '';
+  const months = parseInt(validity.value, 10) || 0;
+  const extend = months > 0 || (custom && end && (!active || end > expiry));
+  if(months && active){
+    const date = extendedExpiry(expiry, months, renewalDay);
+    form.querySelector('.validity-hint').textContent = date ? '续期后到期：' + date + '（北京时间）。有效期内每月重置。' : '到期时间超出范围，请指定日期。';
+  }
+  const choices = $('quota-renewal');
+  choices.hidden = choices.disabled = !extend;
+  const reset = extend && renewal.value === 'reset';
+  const later = reset && active;
+  // A prepaid plan can differ from today's quota. Never leak the suggested
+  // next-period amount into a current-period edit when switching back.
+  const slot = later ? 'nextGb' : 'currentGb';
+  if(form.dataset.slot !== slot){
+    if(form.dataset.slot) form.dataset[form.dataset.slot] = quota_gb.value;
+    form.dataset.slot = slot;
+    quota_gb.value = form.dataset[slot];
+  }
+  // Keeping the deadline edits the nearest refill. A renewal instead edits
+  // the plan starting at the old deadline, which may be many months later.
+  const editNext = active && validity.value === 'keep' && !!nextReset;
+  $('quota-next').hidden = $('quota-next').disabled = !editNext;
+  $('quota-gb-label').textContent = later ? (nextReset ? '续期后每月流量配额（GB）' : '重置后流量（GB）') :
+    editNext ? '本期流量配额（GB）' : monthly ? '每月流量配额（GB）' : '总流量配额（GB）';
+  for(const button of form.querySelectorAll('[data-quota-step]')){
+    const value = button.closest('.quota-stepper').querySelector('input').valueAsNumber + Number(button.dataset.quotaStep);
+    button.disabled = !Number.isFinite(value) || value < 0.01 - 1e-12 || value >= 2**33;
+  }
+  const cancel = (lastReset || nextReset) && (validity.value === 'unlimited' || (custom && end && end <= (lastReset || nextReset)));
+  const warning = '此操作将取消新到期时间之后或与之重合的重置安排。';
+  form.dataset.confirm = cancel ? (custom ? warning : '改为不限时将取消全部待重置安排。') + '确定保存？' : '';
+  $('quota-existing').textContent = form.dataset.confirm || (editNext ? '' : resetNote);
+  const gb = Number(quota_gb.value), used = Number(form.dataset.used || 0);
+  const fmt = (n, digits=3) => n.toLocaleString('zh-CN',{useGrouping:false,maximumFractionDigits:digits});
+  if(editNext){
+    const future = form.elements.next_quota_gb.valueAsNumber;
+    $('quota-effective').textContent = nextReset + '（北京时间）起' + (future >= 0.01 ? '每月 ' + fmt(future, 9) + ' GB。' : '生效。') + '不影响本期及更晚的预付套餐。';
+  }
+  if(reset){
+    const start = later ? '本期 ' + form.dataset.originalGb + ' GB，已用 ' + fmt(used) + ' GB，保持不变。' + expiry + '（北京时间）' : '保存后立即';
+    hint.textContent = start + '清零已用流量' + (gb > 0 ? '，每月可用 ' + fmt(gb, 9) + ' GB。' : '。') + '余量不结转。';
+  } else {
+    hint.textContent = '已用 ' + fmt(used) + ' GB。' + (gb > 0 ? (gb <= used ? '配额已用尽，节点将停用。' : '剩余约 ' + fmt(gb - used) + ' GB。') : '') +
+      (extend ? '配额立即生效，保留当前用量，之后仍按月重置。' : '');
+  }
+  hint.classList.toggle('depleted', !reset && gb > 0 && gb <= used);
+}
+function validityPreview(form){
+  const {validity,until} = form.elements;
+  const custom = !validity.disabled && validity.value === 'custom';
+  until.disabled = !custom;
+  until.parentElement.hidden = !custom;
+  const edit = form.id === 'quotaForm';
+  let note = '流量用完或到期即停用，不自动续期。';
+  if (validity.value === 'unlimited') note = '不设到期时间，流量用完即停用，不按月重置。';
+  else if (validity.value === 'keep') note = '修改流量不会续期。已到期的租户需续期或改为不限时。';
+  else if (!custom) note = edit ? '已到期或不限时，从保存时起算，每月重置流量。' : '从创建时算起，按自然月计算。' + note;
+  else if (edit) note = '有效期内每月重置。延后到期时间可选择续期流量处理。';
+  form.querySelector('.validity-hint').textContent = note;
+  quotaPreview(form);
 }
 for (const form of [$('tenantForm'), $('quotaForm')]) {
   form.addEventListener('input', () => quotaPreview(form));
+  form.addEventListener('change', () => validityPreview(form));
 }
+$('quotaForm').addEventListener('click', e => {
+  const button = e.target.closest('[data-quota-step]');
+  if(!button || button.matches(':disabled')) return;
+  const input = button.closest('.quota-stepper').querySelector('input');
+  input.value = Number((input.valueAsNumber + Number(button.dataset.quotaStep)).toFixed(9));
+  quotaPreview(input.form);
+});
 function openTenantModal(button){
   const form = $('tenantForm');
   form.reset();
@@ -1767,20 +1765,24 @@ function openTenantModal(button){
   $('tenantSubmit').textContent = button ? '保存权限' : '创建租户';
   $('tenantFields').hidden = !!button;
   $('tenantFields').querySelectorAll('input,select').forEach(el => el.disabled = !!button);
-  quotaPreview(form);
+  validityPreview(form);
   const allowed = button ? button.dataset.grants.split(',') : [];
   form.querySelectorAll('[name=allowed_protocols]').forEach(el => el.checked = allowed.includes(el.value));
   $('tenantModal').classList.add('open');
   form.querySelector('input:enabled').focus();
 }
-function openQuotaModal({id, name, gb, used}){
+function openQuotaModal({id, name, gb, used, expiry, expired, revision, resetNote, lastReset, nextReset, nextQuotaGb, renewalDay, renewalGb}){
   const f = $('quotaForm');
+  f.reset();
   f.action = APIBASE + 'admin/setquota/' + id;
   $('quotaModalTitle').textContent = '调整配额 · ' + name;
-  $('quota-gb').value = gb || '';
-  f.dataset.used = used;
-  quotaPreview(f);
+  $('quota-current').textContent = expiry === '不限时' ? ' · 当前不限时' : ' · 当前到期：' + expiry + '（北京时间）';
+  f.elements.revision.value = revision;
+  f.elements.next_quota_gb.value = nextQuotaGb || gb;
+  Object.assign(f.dataset, {used, expiry, expired, resetNote, lastReset, nextReset, renewalDay, slot:'', originalGb:gb, currentGb:gb, nextGb:renewalGb || gb});
+  validityPreview(f);
   $('quotaModal').classList.add('open');
+  $('quota-validity').focus();
 }
 function openVlessModal(){
   const f = $('vlessForm');
@@ -1819,16 +1821,6 @@ function openHy2Modal(){
   $('hy2-sni').value = s;
   $('hy2-masq').value = 'https://' + s;
   $('hy2Modal').classList.add('open');
-}
-function openFwdModal(){
-  const f = $('fwdForm');
-  $('fwdModalTitle').textContent = '添加中转';
-  f.action = APIBASE + 'fwd/add';
-  $('fwd-name').value = 'fwd' + (FWD.length + 1);
-  $('fwd-port').value = randomOpenPort();
-  $('fwd-tport').value = '';
-  $('fwd-tip').value = '';
-  $('fwdModal').classList.add('open');
 }
 function openHy2PassModal(name){
   $('hp-label').textContent = name;
@@ -2019,7 +2011,6 @@ function updatePanel(d){
   }
   if (d.nodes) NODES = d.nodes;
   if (d.hy2) HY2 = d.hy2;
-  if (d.fwd) FWD = d.fwd;
   renderSection();
 }
 function closeOpenModal(){
@@ -2314,7 +2305,7 @@ async function pollStatus(){
   } catch (e) {}
 }
 async function restartXray(){
-  if (!confirm('确定重启 Xray？将短暂影响 VLESS-REALITY 和端口转发。')) return;
+  if (!confirm('确定重启 Xray？将短暂影响 VLESS-REALITY 节点。')) return;
   await doRestart('restart_xray', 'Xray');
 }
 async function restartHy2(){
@@ -2336,6 +2327,10 @@ async function doRestart(ep, label){
   } catch (e) {
     if (box) { box.style.display = ''; box.className = 'flash-msg err'; box.textContent = '连接中断：重启已触发，请稍后刷新确认状态'; }
   }
+}
+function openSubscription(button) {
+  const name = button.closest('tr').dataset.cid;
+  subscriptionDialog(button, name, fields => adminRequest('user/subscription', {name,...fields}), showToastErr);
 }
 setInterval(() => { if (!document.hidden && !$('sys-status').hidden) pollStatus(); }, 5000);
 </script>
@@ -3116,44 +3111,13 @@ def check_hy2_port_conflict(nodes, port, exclude_id=None):
             return n.get("port")
     return None
 
-def load_fwd_rules():
-    """中转规则清单。字段：id/name/listen_port/target_ip/target_port/tcp/udp/enabled/protected"""
-    if not os.path.exists(FWD_RULES_PATH):
-        return []
-    try:
-        with open(FWD_RULES_PATH) as f:
-            data = json.load(f)
-    except Exception:
-        return []
-    if not isinstance(data, list):
-        return []
-    out = []
-    for i, raw in enumerate(data):
-        if not isinstance(raw, dict):
-            continue
-        r = dict(raw)
-        r.setdefault("id", "fwd-%d" % (i + 1))
-        r.setdefault("name", r.get("name") or ("fwd%d" % (i + 1)))
-        r.setdefault("listen_port", r.get("listen_port", 0))
-        r.setdefault("target_ip", r.get("target_ip", ""))
-        r.setdefault("target_port", r.get("target_port", 0))
-        r.setdefault("tcp", bool(r.get("tcp", True)))
-        r.setdefault("udp", bool(r.get("udp", False)))
-        r.setdefault("enabled", True)
-        r.setdefault("protected", r.get("id") in PROTECTED_FWD_IDS)
-        out.append(r)
-    return out
-
-def save_fwd_rules(rules):
-    atomic_write_json(FWD_RULES_PATH, rules, chmod=0o644)
-
 UFW_TRACK_PATH = "/opt/huilang/main/ufw_ports.json"
 
 def _ufw_desired():
     """Read authoritative lists strictly: a parse error must never mean delete all."""
     desired = {}
     inbounds = json.loads(Path(CONFIG_PATH).read_text())['inbounds']
-    for kind, filename in [('vless', DISABLED_INBOUNDS_PATH), ('hy2', HY2_NODES_PATH), ('fwd', FWD_RULES_PATH)]:
+    for kind, filename in [('vless', DISABLED_INBOUNDS_PATH), ('hy2', HY2_NODES_PATH)]:
         nodes = json.loads(Path(filename).read_text())
         if not isinstance(nodes, list):
             raise ValueError('无法确认节点清单')
@@ -3275,74 +3239,6 @@ def _panel_access_after_delete(current_ip, panel_port, rules, delete_num):
             return True
     return False
 
-def _fwd_tag(rule_id, proto):
-    return "fwd-" + re.sub(r"[^A-Za-z0-9_.\@\-]", "-", str(rule_id)) + "-" + proto
-
-def _fwd_dokodemo_inbounds(rules):
-    """将启用的中转规则转成 xray dokodemo-door inbound（TCP/UDP 各自实例）。
-    dokodemo-door 纯透明转发字节（兼具 NAT 保持源端口），适合 TCP 与 QUIC/UDP。"""
-    out = []
-    for r in rules:
-        if not r.get("enabled"):
-            continue
-        lport, tip, tport = r["listen_port"], r.get("target_ip", ""), r["target_port"]
-        if not (lport and tip and tport):
-            continue
-        for proto in ("tcp", "udp"):
-            if (proto == "tcp" and r.get("tcp")) or (proto == "udp" and r.get("udp")):
-                out.append({
-                    "listen": "0.0.0.0",
-                    "port": int(lport),
-                    "protocol": "dokodemo-door",
-                    "settings": {"address": tip, "port": int(tport), "network": proto},
-                    "tag": _fwd_tag(r["id"], proto),
-                })
-    return out
-
-def stamp_fwd_inbounds(cfg):
-    """把 fwd 规则同步进 cfg 的 inbounds：先移除旧 fwd inbound，再按当前规则追加。"""
-    inbounds = cfg.setdefault("inbounds", [])
-    keep = [ib for ib in inbounds
-            if not (ib.get("protocol") == "dokodemo-door" and str(ib.get("tag", "")).startswith("fwd-"))]
-    keep.extend(_fwd_dokodemo_inbounds(load_fwd_rules()))
-    cfg["inbounds"] = keep
-
-def check_fwd_port_conflict(rules, port, exclude_id=None, cfg=None):
-    if int(port) in PROTECTED_PORTS:
-        return int(port)
-    for r in rules:
-        if r.get("id") == exclude_id:
-            continue
-        if int(r.get("listen_port", 0)) == int(port):
-            return r.get("listen_port")
-    if cfg is not None:
-        for ib in cfg.get("inbounds", []):
-            if ib.get("protocol", "").lower() in EXCLUDED_PROTOCOLS:
-                continue
-            if int(ib.get("port", 0)) == int(port):
-                return ib.get("port")
-    for n in load_hy2_nodes():
-        if int(n.get("port", 0)) == int(port):
-            return n.get("port")
-    return None
-
-def _find_fwd_rule(rule_id):
-    rules = load_fwd_rules()
-    for r in rules:
-        if r.get("id") == rule_id:
-            return rules, r
-    return rules, None
-
-def _apply_fwd_cfg(msg):
-    """把当前 fwd 规则写入 xray config 并重启（dokodemo forwarding）。"""
-    with open(CONFIG_PATH) as f:
-        cfg = json.load(f)
-    ok, err = write_config_and_restart(cfg)
-    if not ok:
-        raise RuntimeError("xray 重启失败：%s" % err)
-    session["flash_msg"] = msg
-    session["flash_type"] = "ok"
-
 def _stream_settings(form):
     security = form.get("security", "reality")
     sni = (form.get("sni") or _rand_site()).strip()
@@ -3439,7 +3335,6 @@ def schedule_xray_restart():
 
 
 def write_config_and_restart(cfg):
-    stamp_fwd_inbounds(cfg)
     _c, _o = _xray_json_opts()
     atomic_write_json(CONFIG_PATH, cfg, chmod=_c, chown=_o)
     return _xray_restart_sync()
@@ -3771,23 +3666,6 @@ def user_delete(name):
         return _panel_state(msg, False)
     return _panel_state(msg, True)
 
-def _proxy_yaml(proxies):
-    # JSON-quoted strings are YAML scalars too. In particular, preserve leading
-    # zeroes in short IDs and prevent names/newlines becoming extra YAML keys.
-    lines = ['proxies:']
-    for proxy in proxies:
-        lines.append('  - name: ' + json.dumps(proxy['name'], ensure_ascii=False))
-        for key, value in proxy.items():
-            if key == 'name':
-                continue
-            if isinstance(value, dict):
-                lines.append(f'    {key}:')
-                for subkey, item in value.items():
-                    lines.append(f'      {subkey}: ' + json.dumps(item, ensure_ascii=False))
-            else:
-                lines.append(f'    {key}: ' + json.dumps(value, ensure_ascii=False))
-    return '\n'.join(lines) + '\n'
-
 @panel.route("/user/export_yaml/<name>", methods=["POST"])
 @login_required
 def user_export_yaml(name):
@@ -3803,7 +3681,7 @@ def user_export_yaml(name):
         if not proxies:
             return ("用户 %s 没有启用的可导出节点" % name, 400)
 
-        return _proxy_yaml(proxies), 200, {"Content-Type": "text/plain; charset=utf-8"}
+        return subscriptions.proxy_yaml(proxies), 200, {"Content-Type": "text/plain; charset=utf-8"}
     except Exception as e:
         return ("导出失败：%s" % e, 500)
 
@@ -3972,7 +3850,7 @@ def user_subscription():
     if action == 'list':
         return jsonify(ok=True, nodes=nodes, disabled=bool(user.get('disabled')),
                        grants=user.get('subscriptions', []))
-    if not _server_host(_server_addr()):
+    if not subscriptions.server_host(_server_addr()):
         raise ValueError('节点服务器地址不可用，请先在 server_ip 中配置有效的 IPv4 或域名')
     grant_id, created = subscriptions.issue(user, data.get('nodes'), {n['key'] for n in nodes})
     if created:
@@ -3995,14 +3873,14 @@ def subscription_feed(token):
         if not user:
             return '', 404
         # Never use the anonymous request's Host as a destination for credentials.
-        server = _server_host(_server_addr())
+        server = subscriptions.server_host(_server_addr())
         if not server:
             return '', 503
         entries = _user_proxy_entries(user, server=server)
         if not entries:
             return '', 404
         if fmt == 'clash':
-            body = _proxy_yaml([proxy for proxy, _ in entries])
+            body = subscriptions.proxy_yaml([proxy for proxy, _ in entries])
         else:
             links = '\n'.join(_proxy_link(entry) for _, entry in entries) + '\n'
             body = base64.b64encode(links.encode('utf-8'))
@@ -4044,10 +3922,8 @@ def _check_listener(port, *protocols):
     for tenant in _limit_load(strict=os.path.exists(LIMIT_TENANTS_PATH)):
         if tcp and port == int(tenant.get('panel_port') or 0):
             raise ValueError('端口 %d 为租户登录入口' % port)
-        for kind, key in [('vless', 'port'), ('hy2', 'port'), ('fwd', 'listen_port')]:
-            if (kind == 'vless' and not tcp) or (kind == 'hy2' and 'udp' not in protocols):
-                continue
-            if any(int(n[key]) == port for n in tenant.get(kind, [])):
+        for kind, proto in [('vless', 'tcp'), ('hy2', 'udp')]:
+            if proto in protocols and any(int(n['port']) == port for n in tenant.get(kind, [])):
                 raise ValueError('端口 %d 已分配给租户节点' % port)
     for proto in protocols:
         sock_type = socket.SOCK_STREAM if proto == 'tcp' else socket.SOCK_DGRAM
@@ -4071,8 +3947,7 @@ def inbound_add():
         if request.form.get('security', 'reality') != 'reality':
             raise ValueError('新建 VLESS-REALITY 节点必须使用 REALITY 加密')
         _check_listener(port, 'tcp')
-        if (check_xray_port_conflict(cfg, port) or any(int(n['port']) == port for n in load_disabled_inbounds())
-                or any(int(r['listen_port']) == port and r.get('tcp', True) for r in load_fwd_rules())):
+        if check_xray_port_conflict(cfg, port) or any(int(n['port']) == port for n in load_disabled_inbounds()):
             raise RuntimeError("端口 %d 已有同协议入站" % port)
         remark = (request.form.get("remark") or "").strip()
         if remark and any(
@@ -4218,8 +4093,7 @@ def hy2node_add():
         if not 1 <= port <= 65535:
             raise RuntimeError("端口必须在 1-65535")
         _check_listener(port, 'udp')
-        if (check_hy2_port_conflict(load_hy2_nodes(), port) or
-                any(int(r['listen_port']) == port and r.get('udp', True) for r in load_fwd_rules())):
+        if check_hy2_port_conflict(load_hy2_nodes(), port):
             raise RuntimeError("端口 %d 已被其他 UDP 节点占用" % port)
         if any((n.get("name") or "").strip() == name for n in load_hy2_nodes()):
             raise RuntimeError("已有同名 Hysteria2 节点：%s" % name)
@@ -4316,100 +4190,6 @@ def hy2node_toggle(node_id):
         return _panel_state(msg, ok, warning=warning)
     except Exception as e:
         return _panel_state("操作失败：%s" % e, False)
-
-@panel.route("/fwd/add", methods=["POST"])
-@admin_api
-@_node_write
-def fwd_add():
-    try:
-        name = (request.form.get("name") or "").strip()
-        listen_port = request.form.get("port")
-        target_ip = (request.form.get("target_ip") or "").strip()
-        target_port = request.form.get("target_port")
-        tcp = True
-        udp = True
-        if not name:
-            raise RuntimeError("请填写名称")
-        if not (listen_port and target_ip and target_port):
-            raise RuntimeError("本机端口、目标 IP、目标端口均必填")
-        listen_port = int(listen_port)
-        target_port = int(target_port)
-        if not 1 <= listen_port <= 65535 or not 1 <= target_port <= 65535:
-            raise RuntimeError("端口必须在 1-65535")
-        with open(CONFIG_PATH) as f:
-            cfg_now = json.load(f)
-        _check_listener(listen_port, 'tcp', 'udp')
-        if (any(int(n['port']) == listen_port for n in load_disabled_inbounds()) or
-                check_fwd_port_conflict(load_fwd_rules(), listen_port, cfg=cfg_now)):
-            raise RuntimeError("本机端口 %d 已被保护端口或其他中转占用" % listen_port)
-        if any((r.get("name") or "").strip() == name for r in load_fwd_rules()):
-            raise RuntimeError("已有同名中转节点：%s" % name)
-        rule = {
-            "id": "fwd-" + secrets.token_hex(4),
-            "ui_creator": _auth()[0] or '管理员',
-            "name": name,
-            "listen_port": listen_port,
-            "target_ip": target_ip,
-            "target_port": target_port,
-            "tcp": tcp,
-            "udp": udp,
-            "enabled": True,
-            "protected": False,
-        }
-        rules = load_fwd_rules()
-        rules.append(rule)
-        save_fwd_rules(rules)
-        _apply_fwd_cfg("中转 %s (本机 :%d → %s:%d) 已启动" % (name, listen_port, target_ip, target_port))
-        warning = _ufw_reconcile()
-        msg = "中转 %s (本机 :%d → %s:%d) 已启动" % (name, listen_port, target_ip, target_port)
-    except Exception as e:
-        msg = "添加中转失败：%s" % e
-        return _panel_state(msg, False)
-    return _panel_state(msg, True, warning=warning)
-
-@panel.route("/fwd/toggle/<rule_id>", methods=["POST"])
-@admin_api
-@_node_write
-def fwd_toggle(rule_id):
-    try:
-        if rule_id in PROTECTED_FWD_IDS:
-            raise RuntimeError("该中转不可停止")
-        rules, r = _find_fwd_rule(rule_id)
-        if r is None:
-            raise RuntimeError("未找到该中转")
-        r["enabled"] = not r.get("enabled", True)
-        save_fwd_rules(rules)
-        warning = _ufw_reconcile()
-        _apply_fwd_cfg("中转 %s 已%s" % (r.get("name"), "启动" if r["enabled"] else "停止"))
-        msg = "中转 %s 已%s" % (r.get("name"), "启动" if r["enabled"] else "停止")
-    except Exception as e:
-        msg = "操作失败：%s" % e
-        return _panel_state(msg, False)
-    return _panel_state(msg, True, warning=warning)
-
-@panel.route("/fwd/delete/<rule_id>", methods=["POST"])
-@admin_api
-@_node_write
-def fwd_delete(rule_id):
-    try:
-        if rule_id in PROTECTED_FWD_IDS:
-            raise RuntimeError("该中转不可删除")
-        rules, r = _find_fwd_rule(rule_id)
-        if r is None:
-            raise RuntimeError("未找到该中转")
-        rules.remove(r)
-        save_fwd_rules(rules)
-        warning = _ufw_reconcile()
-        try:
-            traffic_store.remove_entry("fwd:" + str(r.get("id")))
-        except Exception:
-            pass
-        _apply_fwd_cfg("中转 %s 已删除" % r.get("name"))
-        msg = "中转 %s 已删除" % r.get("name")
-    except Exception as e:
-        msg = "删除中转失败：%s" % e
-        return _panel_state(msg, False)
-    return _panel_state(msg, True, warning=warning)
 
 def _limit_port_rule(rule, base):
     """Recognise explicit IPv4 input rules including UFW's TCP ranges and multiports."""
@@ -4768,36 +4548,6 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
                 "key": h.get("id"),
             })
 
-        fwd_nodes_raw = load_fwd_rules()
-        fwd_nodes = []
-        fwd_json = []
-        for i, f in enumerate(fwd_nodes_raw):
-            c = f.get("id") in PROTECTED_FWD_IDS
-            _fwd_traffic = traffic.get("fwd:" + str(f.get("id")), {"up": 0, "down": 0})
-            fwd_nodes.append({
-                "id": f.get("id"),
-                "name": f.get("name"),
-                "seq_name": f.get("name") or ("fwd%d" % (i + 1)),
-                "listen_port": f.get("listen_port"),
-                "target_ip": f.get("target_ip"),
-                "target_port": f.get("target_port"),
-                "proto": ("TCP" if f.get("tcp") else "") +
-                         ("+UDP" if f.get("udp") else ""),
-                "enabled": f.get("enabled", True),
-                "protected": c,
-                **_traffic_view(_fwd_traffic),
-            })
-            fwd_json.append({
-                "id": f.get("id"),
-                "name": f.get("name"),
-                "listen_port": f.get("listen_port"),
-                "target_ip": f.get("target_ip"),
-                "target_port": f.get("target_port"),
-                "tcp": f.get("tcp", True),
-                "udp": f.get("udp", False),
-                "protected": c,
-            })
-
         data = get_users()
         users_recs = data["users"]
         hy2_by_id = {h.get("id"): h for h in hy2_nodes_raw}
@@ -4859,8 +4609,6 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
             hy2_nodes=hy2_nodes,
             nodes_json=json.dumps(nodes_json, ensure_ascii=False),
             hy2_json=json.dumps(hy2_json, ensure_ascii=False),
-            fwd_nodes=fwd_nodes,
-            fwd_json=json.dumps(fwd_json, ensure_ascii=False),
             clients=clients,
             tenants=_limit_view(), protocol_labels=TENANT_PROTOCOLS,
             limit_on=_limit_on(),
@@ -4869,26 +4617,26 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
             xray_running=xray_running, xray_ver=xray_ver,
             panel_username=panel_username,
         )
-        return html, {"nodes": nodes_json, "hy2": hy2_json, "fwd": fwd_json}
+        return html, {"nodes": nodes_json, "hy2": hy2_json}
     except Exception as e:
         if patch_name is not None:
             raise
         html = render_template_string(PANEL_HTML, ok=False, error=f"{e}", interval=interval,
                                       flash_msg=flash_msg, flash_type=flash_type,
-                                      nodes=[], hy2_nodes=[], fwd_nodes=[], protocol_labels=TENANT_PROTOCOLS,
-                                      nodes_json="[]", hy2_json="[]", fwd_json="[]", clients=[], tenants=[],
+                                      nodes=[], hy2_nodes=[], protocol_labels=TENANT_PROTOCOLS,
+                                      nodes_json="[]", hy2_json="[]", clients=[], tenants=[],
                                       xray_running=xray_running, xray_ver=xray_ver,
                                       panel_username=panel_username)
-        return html, {"nodes": [], "hy2": [], "fwd": []}
+        return html, {"nodes": [], "hy2": []}
 
 @panel.route('/admin/usage', methods=['POST'])
 @admin_api
 def admin_usage():
     scope = _admin_data().get('scope')
     if scope == 'tenants':
-        rows = {t['id']: billing.usage(t, human_bytes) for t in _limit_load()}
-    elif scope in ('vless', 'hy2', 'fwd'):
-        values = traffic_store.read_totals() if scope == 'fwd' else traffic_store.read_nodes()
+        rows = {t['id']: billing.admin_usage(t, human_bytes) for t in _limit_load()}
+    elif scope in ('vless', 'hy2'):
+        values = traffic_store.read_nodes()
         prefix = scope + ':'
         rows = {key[len(prefix):]: _traffic_view(row) for key, row in values.items() if key.startswith(prefix)}
     elif scope == 'users':
@@ -4914,6 +4662,7 @@ def admin_add():
     if len(name) > 60 or not name.isprintable():
         return _panel_state('请填写 1–60 个可见字符作为租户名称', ok=False)
     q = billing.quota_bytes(request.form.get('quota_gb'))
+    term = billing.validity(request.form.get('validity', 'unlimited'), request.form.get('until'))
     if not name:
         return _panel_state('请填写租户名称', ok=False)
     base_port = _limit_panel_port()
@@ -4932,8 +4681,9 @@ def admin_add():
                    "pass_hash": hashlib.sha256(pw.encode()).hexdigest(),
                    "quota_bytes": q, "used_up": 0, "used_down": 0, "last_up": 0, "last_down": 0,
                    "retired_up": 0, "retired_down": 0,
-                   "exhausted": False, "enabled": True, "vless": [], "hy2": [], "fwd": [],
+                   "exhausted": False, "enabled": True, "vless": [], "hy2": [],
                    "created": datetime.datetime.now().isoformat(timespec="seconds")})
+        billing.set_validity(ts[-1], term)
         made.update(port=pp, user=user, pw=pw, tp=tp)
     ok, err = _limit_update(_mut, sync_ports=True)
     if not ok:
@@ -4961,12 +4711,8 @@ def admin_reset(tid):
     def _mut(ts):
         for t in ts:
             if t.get("id") == tid:
-                t["used_up"] = 0; t["used_down"] = 0
-                t["retired_up"] = 0; t["retired_down"] = 0
-                t['meter_epoch'] = t.get('meter_epoch', 0) + 1
-                billing.reconcile(t, allow_restore=True)
-                for it in t.get("vless", []) + t.get("hy2", []) + t.get("fwd", []):
-                    it["used_up"] = 0; it["used_down"] = 0
+                if not billing.apply_due(t):
+                    billing.reset_usage(t)
                 return
         raise RuntimeError("未找到该租户")
     ok, err = _limit_update(_mut)
@@ -4978,20 +4724,21 @@ def admin_reset(tid):
 @admin_api
 def admin_setquota(tid):
     q = billing.quota_bytes(request.form.get('quota_gb'))
+    next_q = billing.quota_bytes(request.form['next_quota_gb']) if 'next_quota_gb' in request.form else None
+    # Older clients and quota-only edits must never extend or clear the deadline.
+    mode = request.form.get('validity', 'keep')
+    term = None if mode == 'keep' else billing.validity(mode, request.form.get('until'))
+    renewal = request.form.get('renewal', 'keep')
+    expected = request.form.get('revision')
     def _mut(ts):
         for t in ts:
             if t.get("id") == tid:
-                old = int(t.get('quota_bytes') or 0)
-                # Ignore the one-byte rounding error from displaying quota in GB.
-                if abs(q - old) > 1:
-                    t['quota_bytes'] = q
-                billing.reconcile(t, allow_restore=t['quota_bytes'] > old)
-                return
+                return billing.adjust_quota(t, q, term, renewal, expected, next_quota=next_q)
         raise RuntimeError("未找到该租户")
-    ok, err = _limit_update(_mut)
+    ok, message = _limit_update(_mut)
     if ok:
-        return _panel_state("已保存租户配额，节点状态由采集服务自动同步。", ok=True)
-    return _panel_state("调整失败：%s" % err, ok=False)
+        return _panel_state(message, ok=True)
+    return _panel_state("调整失败：%s" % message, ok=False)
 
 @panel.route("/admin/delete/<tid>", methods=["POST"])
 @admin_api
@@ -5007,7 +4754,7 @@ def admin_delete(tid):
             login_retention.inspect_records(Path(LIMIT_DATA_DIR) / 'login_lock.json', clean=True, removed_tenant=tid)
         except (ValueError, OSError):
             err = '；'.join(filter(None, [err, '历史登录记录未清理，请检查磁盘清理页']))
-        return _panel_state("已删除租户，其节点和转发将自动清理。", warning=err)
+        return _panel_state("已删除租户，其节点将自动清理。", warning=err)
     return _panel_state("删除失败：%s" % err, ok=False)
 
 @panel.route("/admin/limit_toggle", methods=["POST"])
@@ -5048,7 +4795,7 @@ def _panel_state(msg, ok=True, warning=None):
         return jsonify(ok=ok, msg=msg, userPatch=html, name=name, count=count, hy2Waiting=waiting)
     html, js = _render_panel(None, None)
     return jsonify({"ok": ok, "msg": msg, "html": html, "warning": warning,
-                    "nodes": js["nodes"], "hy2": js["hy2"], "fwd": js["fwd"]})
+                    "nodes": js["nodes"], "hy2": js["hy2"]})
 
 app.register_blueprint(panel)
 

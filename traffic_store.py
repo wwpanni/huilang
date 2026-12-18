@@ -39,7 +39,7 @@ def _locked(suffix=''):
 
 
 def user_key(name):
-    """Keep ordinary names as-is; reserve the Hy2 suffix and forward prefix."""
+    """Keep the legacy reserved prefix so existing accounts keep their keys."""
     if name.endswith('_hy2') or name.startswith(('fwd:', 'user:')):
         return 'user:' + name.encode('utf-8').hex()
     return name
@@ -94,9 +94,6 @@ def _xray_samples(users):
                 accounts.setdefault(key, {}).setdefault('xray', {})[direction] = value
             elif kind == 'inbound' and name in tags:
                 nodes.setdefault('vless:' + name, {}).setdefault('xray', {})[direction] = value
-            elif kind == 'inbound' and name.startswith('fwd-fwd-') and name.endswith(('-tcp', '-udp')):
-                key = 'fwd:' + name[4:-4]
-                accounts.setdefault(key, {}).setdefault(name[-3:], {})[direction] = value
         except (KeyError, ValueError, TypeError, AttributeError):
             continue
     return accounts, nodes
@@ -108,7 +105,7 @@ def _aggregate(samples):
 
 
 def get_traffic_map():
-    """Current Xray counters by user or forward (not the per-node view)."""
+    """Current Xray counters by user (not the per-node view)."""
     return _aggregate(_xray_samples(_user_maps()[0])[0])
 
 
@@ -226,8 +223,8 @@ def _read(section):
 
 
 def read_totals():
-    """Accounts and forwards only. Do not add read_nodes() again."""
-    return _read('accounts')
+    """Show only user accounts. Keep old forwarding buckets intact on disk."""
+    return {k: v for k, v in _read('accounts').items() if not k.startswith('fwd:')}
 
 
 def read_nodes():
@@ -249,8 +246,8 @@ def _fold(entry, samples, nodes):
                     if direction in sample}
         if not observed:
             continue
-        # v1 stored just one raw sum per account, including all Hy2 nodes
-        # or both TCP/UDP. Deduct that legacy baseline ONCE from the first
+        # v1 stored just one raw sum per account, including all Hy2 nodes.
+        # Deduct that legacy baseline ONCE from the first
         # complete sample, then use independent per-source baselines.
         old_key = 'last_raw_' + direction
         credit = entry.pop(old_key, 0)

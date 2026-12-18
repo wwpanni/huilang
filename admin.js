@@ -17,7 +17,7 @@ async function adminRequest(path, payload) {
 let usageRequest = 0;
 async function pollUsage() {
   const scope = location.hash.slice(1);
-  if (document.hidden || !['users','tenants','vless','hy2','fwd'].includes(scope)) return;
+  if (document.hidden || !['users','tenants','vless','hy2'].includes(scope)) return;
   const panel = $(({users:'clients',tenants:'admin'}[scope] || scope) + '-panel');
   if (!panel || panel.hidden || !panel.querySelector('[data-meter], [data-tenant]')) return;
   const request = ++usageRequest;
@@ -35,15 +35,20 @@ async function pollUsage() {
       const t = rows[row.dataset.tenant];
       if (!t) continue;
       row.dataset.level = t.level;
-      row.classList.toggle('paused', t.exhausted);
+      row.classList.toggle('paused', t.exhausted || t.expired);
       row.querySelector('.tenant-actual').textContent = `↑ ${t.up_h} · ↓ ${t.down_h}`;
       row.querySelector('.tenant-total').textContent = `已用 ${t.used_h} / ${t.quota_h}`;
       row.querySelector('.tenant-left').textContent = `${t.pct}% · 剩余 ${t.remaining_h}`;
+      row.querySelector('.tenant-expiry').textContent = t.expiry === '不限时' ? t.expiry : `${t.expiry} 到期`;
+      row.querySelector('.tenant-renewal').textContent = t.reset_note || '';
       row.querySelector('.tenant-gauge span').style.width = t.pct+'%';
       const tag = row.querySelector('.row-state .tag');
       tag.textContent = t.status;
       tag.className = 'tag ' + (t.exhausted || !t.enabled ? 'status-pause':'status-run');
-      Object.assign(row.querySelector('[data-gb]').dataset, {gb:t.quota_gb, used:t.used_gb});
+      Object.assign(row.querySelector('[data-gb]').dataset, {gb:t.quota_gb, used:t.used_gb, expiry:t.expiry,
+        expired:t.expired ? '1':'0', revision:t.revision || '', resetNote:t.reset_note || '',
+        lastReset:t.last_reset || '', nextReset:t.next_reset || '', nextQuotaGb:t.next_quota_gb ?? '',
+        renewalDay:t.renewal_day || '', renewalGb:t.renewal_gb || ''});
     }
   } catch (_) { /* Keep the last successful sample during transient failures. */ }
 }
@@ -410,12 +415,11 @@ $('config-form').onsubmit = async e => {
   finally { controls.forEach(el => el.disabled = false); $('config-example').disabled = !guardConfig; }
 };
 
-const logSources = {all:'全部来源',panel:'主面板',tenant:'租户面板',ssh:'SSH 登录',firewall:'UFW 防火墙'};
+const logSources = {all:'全部来源',panel:'主面板',tenant:'租户面板',ssh:'SSH 登录'};
 const logGroups = {
-  all: {sources:Object.keys(logSources), note:'记录面板访问、SSH 登录和 UFW 已记录的入站事件，不包含所有网络连接。'},
+  all: {sources:Object.keys(logSources), note:'显示 SSH、主面板和租户面板的登录成功、登录失败记录，以及面板退出记录。'},
   ssh: {sources:['ssh'], note:'显示 SSH 登录成功和失败记录。'},
-  login: {sources:['all','panel','tenant'], note:'显示主面板和租户面板的登录成功、登录失败及退出记录。'},
-  other: {sources:['all','panel','tenant','firewall'], note:'显示面板访问、404 和 UFW 已记录的入站事件。'}
+  login: {sources:['all','panel','tenant'], note:'显示主面板和租户面板的登录成功、登录失败及退出记录。'}
 };
 let logGroup = 'all', logRequest = 0;
 function selectLogGroup(group) {

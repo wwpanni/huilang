@@ -3,7 +3,6 @@ const renderSection = (() => {
   const icons = {
     home: 'M3 3h7v8H3zM14 3h7v5h-7zM3 15h7v6H3zM14 12h7v9h-7z',
     nodes: 'M3 3h18v7H3zM3 14h18v7H3zM6 6.5h2M6 17.5h2',
-    fwd: 'M3 7h17l-4-4M21 17H4l4 4',
     users: 'M16 21v-2a5 5 0 0 0-5-5H8a5 5 0 0 0-5 5v2M13.5 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M17 4a4 4 0 0 1 0 7m1 3a5 5 0 0 1 3 5v2',
     tenants: 'M4 21V4h11v17M15 10h5v11M2 21h20M8 8h3M8 12h3M8 16h3',
     tasks: 'M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9M12 7v5l4 2',
@@ -14,7 +13,6 @@ const renderSection = (() => {
   const menu = [
     ['home', '概览', 'sys-status'],
     ['nodes', '节点管理', [['vless','VLESS-REALITY','vless-panel'], ['hy2','Hysteria2','hy2-panel']]],
-    ['fwd', '端口转发', 'fwd-panel'],
     ['users','用户管理','clients-panel'], ['tenants','租户','admin-panel'],
     ['billing','流量统计','billing-panel'],
     ['tasks','计划任务','tasks-panel'],

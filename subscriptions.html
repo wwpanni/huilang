@@ -1,0 +1,28 @@
+<div class="modal-backdrop" id="subscription-modal" role="dialog" aria-modal="true" aria-labelledby="sub-title">
+  <div class="modal-box">
+    <h3 id="sub-title">复制订阅</h3>
+    <div id="sub-status" class="hint" role="status"></div>
+    <form id="sub-form" hidden>
+      <fieldset id="sub-options">
+        <div class="sub-scopes">
+          <label><input type="radio" name="scope" value="all" checked>全部可用节点</label>
+          <label><input type="radio" name="scope" value="selected">指定节点</label>
+        </div>
+        <p id="sub-scope-info" class="hint"></p>
+        <div class="node-check-list" id="sub-nodes"></div>
+        <label class="sub-format">订阅格式<select id="sub-format">
+          <option value="base64">通用订阅（Base64）</option>
+          <option value="clash">Clash / Mihomo（节点 YAML）</option>
+        </select></label>
+        <p class="hint">持有链接即可获取节点配置，请勿公开分享。撤销链接不会清除客户端已下载的配置。</p>
+      </fieldset>
+      <details id="sub-grants" hidden>
+        <summary></summary><div id="sub-grant-list"></div>
+      </details>
+    </form>
+    <div class="modal-actions">
+      <button type="button" class="btn-cancel" id="sub-close">关闭</button>
+      <button type="submit" class="btn-sm" id="sub-copy" form="sub-form" disabled>复制订阅链接</button>
+    </div>
+  </div>
+</div>

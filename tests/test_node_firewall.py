@@ -84,16 +84,40 @@ class FirewallTests(unittest.TestCase):
         self.tracker.write_text('[[443,"tcp"],[443,"udp"]]')
         desired = {}
         fw.add_node(desired, 'vless', dict(port=443))
-        fw.add_node(desired, 'fwd', dict(listen_port=22010, name='测试', ui_creator='小李'), tenant=True)
+        for port in (21010, 21011):
+            fw.add_node(desired, 'vless', dict(port=port, name='测试', ui_creator='小李'), tenant=True)
         apply = Mock(side_effect=[None, RuntimeError('error')])
         with self.assertRaises(RuntimeError):
             fw.reconcile(self.tracker, desired, apply)
-        label = 'HL 端口转发 测试 · 租户:小李'
-        self.assertEqual(apply.call_args_list, [call('allow', 22010, p, label) for p in ('tcp','udp')])
+        label = 'HL VLESS-REALITY 测试 · 租户:小李'
+        self.assertEqual(apply.call_args_list, [call('allow', p, 'tcp', label) for p in (21010, 21011)])
         rollback = Mock()
         fw.reconcile(self.tracker, {}, rollback)
-        rollback.assert_called_once_with('delete', 22010, 'tcp', label)
+        rollback.assert_called_once_with('delete', 21010, 'tcp', label)
         self.assertEqual(json.loads(self.tracker.read_text()), [])
+
+    def test_retired_tenant_ports_are_delete_only_and_scoped(self):
+        label = 'HL 端口转发 测试 · 租户:小李'
+        with self.assertRaises(ValueError):
+            fw.add_node({}, 'fwd', dict(listen_port=22010), tenant=True)
+        for action, port in [('allow', 22010), ('delete', 22), ('delete', 21001)]:
+            with self.assertRaises(ValueError):
+                fw.change(action, port, 'tcp', label, tenant=True)
+        self.ufw.assert_not_called()
+        self.ufw.return_value = ('Status: active\n[ 1] 22010/tcp ALLOW IN Anywhere # 手动设置\n'
+                                 '[ 2] 22010/tcp ALLOW IN Anywhere # %s\n' % label)
+        fw.change('delete', 22010, 'tcp', label, tenant=True)
+        self.assertEqual(self.ufw.call_args_list, [call('status','numbered'), call('--force','delete','2')])
+
+    def test_upgrade_withdraws_only_tracked_admin_forwards(self):
+        label = 'HL 端口转发 测试 · 管理员:小李'
+        keep = [[443, 'tcp', 'HL VLESS-REALITY 测试 · 管理员:小李'], [1234, 'udp', None]]
+        self.tracker.write_text(json.dumps(keep + [[22010, proto, label] for proto in ('tcp', 'udp')]))
+        with patch.object(fw, 'change') as change:
+            fw.retire_forwards(self.tracker)
+            fw.retire_forwards(self.tracker)
+            self.assertEqual(change.call_args_list, [call('delete', 22010, proto, label) for proto in ('tcp', 'udp')])
+        self.assertEqual(json.loads(self.tracker.read_text()), keep)
 
     def test_unrelated_conflict_does_not_block_new_rules_or_repeat_them(self):
         apply = Mock(side_effect=[fw.RuleConflict('private'), None])
@@ -119,7 +143,7 @@ class AdminInstallTests(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         m = self.main = load_panel(ROOT / 'app.py', root)
-        for key in ['DISABLED_PATH','DISABLED_INBOUNDS_PATH','HY2_NODES_PATH','FWD_RULES_PATH','USERS_PATH','CONFIG_PATH']:
+        for key in ['DISABLED_PATH','DISABLED_INBOUNDS_PATH','HY2_NODES_PATH','USERS_PATH','CONFIG_PATH']:
             path = root / key
             path.write_text({'USERS_PATH':'{"users":[]}', 'CONFIG_PATH':'{"inbounds":[]}'}.get(key, '[]'))
             m[key] = str(path)
@@ -144,18 +168,16 @@ class AdminInstallTests(unittest.TestCase):
         h = self.post('hy2node/add', name='二号', port=443)
         self.assertTrue(h['ok'], h['msg'])
         self.assertIn('待绑定用户', h['html'])
-        f = self.post('fwd/add', name='三号', port=12345, target_ip='example.org', target_port=443)
-        self.assertTrue(f['ok'], f['msg'])
-        self.assertFalse(f['warning'])
+        self.assertFalse(h['warning'])
+        self.assertNotIn('fwd', h)
+        self.assertNotIn('端口转发', h['html'])
         self.assertEqual(fw.change.call_args_list, [
             call('allow', 443, 'tcp', 'HL VLESS-REALITY 主节点 · 管理员:小林'),
-            call('allow', 443, 'udp', 'HL Hysteria2 二号 · 管理员:小林'),
-            call('allow', 12345, 'tcp', 'HL 端口转发 三号 · 管理员:小林'),
-            call('allow', 12345, 'udp', 'HL 端口转发 三号 · 管理员:小林')])
+            call('allow', 443, 'udp', 'HL Hysteria2 二号 · 管理员:小林')])
         self.assertTrue(self.post('inbound/toggle/443')['ok'])
         self.assertFalse(self.post('inbound/add', port=443)['ok'])
         self.assertTrue(self.post('inbound/delete/443')['ok'])
-        self.assertEqual(fw.change.call_count, 5)
+        self.assertEqual(fw.change.call_count, 3)
         fw.change.assert_called_with('delete', 443, 'tcp', 'HL VLESS-REALITY 主节点 · 管理员:小林')
 
     def test_hy2_first_binding_and_last_unbinding_refresh_status(self):

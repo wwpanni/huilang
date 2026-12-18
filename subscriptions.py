@@ -2,8 +2,43 @@
 
 import hashlib
 import hmac
+import ipaddress
+import json
 import re
 import secrets
+
+
+def server_host(host):
+    """Accept a domain or a usable IPv4 address, never a URL or installer placeholder."""
+    if not host:
+        return ''
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        if len(host) <= 253 and re.fullmatch(r'(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}', host):
+            return host
+    else:
+        if ip.version == 4 and not (ip.is_loopback or ip.is_unspecified or ip.is_multicast):
+            return str(ip)
+    return ''
+
+
+def proxy_yaml(proxies):
+    # JSON-quoted strings are YAML scalars too. In particular, preserve leading
+    # zeroes in short IDs and prevent names/newlines becoming extra YAML keys.
+    lines = ['proxies:']
+    for proxy in proxies:
+        lines.append('  - name: ' + json.dumps(proxy['name'], ensure_ascii=False))
+        for key, value in proxy.items():
+            if key == 'name':
+                continue
+            if isinstance(value, dict):
+                lines.append(f'    {key}:')
+                for subkey, item in value.items():
+                    lines.append(f'      {subkey}: ' + json.dumps(item, ensure_ascii=False))
+            else:
+                lines.append(f'    {key}: ' + json.dumps(value, ensure_ascii=False))
+    return '\n'.join(lines) + '\n'
 
 
 def token(secret, grant_id):
@@ -33,7 +68,7 @@ def issue(user, requested, available):
           and all(isinstance(k, str) and k in available for k in requested)):
         scope = sorted(set(requested))
     else:
-        raise ValueError('请重新选择该用户已绑定且启用的节点')
+        raise ValueError('请重新选择当前可用的节点')
     grants = user.setdefault('subscriptions', [])
     for grant in grants:
         if grant['nodes'] == scope:
@@ -53,11 +88,12 @@ def revoke(user, grant_id):
     raise ValueError('订阅不存在或已撤销，请重新打开窗口')
 
 
-def prune(user):
+def prune(user, bound=None):
     """Unbinding is final for fixed selections, even if a port is reused later."""
     if not user.get('subscriptions'):
         return
-    bound = {binding_key(b) for b in user['bindings']}
+    if bound is None:
+        bound = {binding_key(b) for b in user['bindings']}
     for grant in user['subscriptions']:
         if grant['nodes'] != 'all':
             grant['nodes'] = [k for k in grant['nodes'] if k in bound]

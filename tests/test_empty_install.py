@@ -30,7 +30,8 @@ class InstallDataTests(unittest.TestCase):
         self.seed(True)
         self.seed(False)
         self.assertEqual(self.read('users'), {'users': []})
-        for key in ['hy2_nodes', 'fwd', 'disabled_clients', 'disabled_inbounds']:
+        self.assertFalse((self.root / 'fwd.json').exists())
+        for key in ['hy2_nodes', 'disabled_clients', 'disabled_inbounds']:
             self.assertEqual(self.read(key), [])
         api, = self.read('config')['inbounds']
         self.assertEqual((api['tag'], api['listen'], api['port']), ('api', '127.0.0.1', 10085))
@@ -64,6 +65,23 @@ class InstallDataTests(unittest.TestCase):
         self.assertEqual(cfg['api']['services'], ['LoggerService','HandlerService','StatsService'])
         self.assertEqual([i['tag'] for i in cfg['inbounds']], ['api','huilang-vless-443','private'])
         self.assertTrue(cfg['policy']['system']['statsInboundDownlink'])
+
+    def test_upgrade_retires_matching_listeners_only_and_keeps_inventory(self):
+        self.seed(True)
+        cfg = self.read('config')
+        rules = [dict(id='fwd-demo', listen_port=22044, target_ip='example.org', target_port=443,
+                      tcp=True, udp=True, enabled=True)]
+        (self.root / 'fwd.json').write_text(json.dumps(rules))
+        old = [dict(listen='0.0.0.0', protocol='dokodemo-door', port=22044, tag='fwd-fwd-demo-' + p,
+                    settings=dict(network=p, address='example.org', port=443)) for p in ('tcp','udp')]
+        custom = [dict(old[0], tag='fwd-custom-tcp', port=1234), dict(old[1], listen='127.0.0.1')]
+        kept = cfg['inbounds'] + custom
+        cfg['inbounds'] = kept + old
+        (self.root / 'config.json').write_text(json.dumps(cfg))
+        for _ in range(2):
+            self.seed(False)
+            self.assertEqual(self.read('config')['inbounds'], kept)
+            self.assertEqual(self.read('fwd'), rules)
 
     def test_legacy_users_remain_eligible_for_migration(self):
         (self.root/'config.json').write_text('{"inbounds":[{"protocol":"vless","port":443}]}')

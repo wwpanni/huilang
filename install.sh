@@ -106,6 +106,9 @@ if grep -q '^import subscriptions$' "$SRC/app.py"; then
         [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
     done
 fi
+if grep -q '^SUBSCRIPTION_DIALOG =' "$SRC/app.py" && [ ! -s "$SRC/subscriptions.html" ]; then
+    echo 'Incomplete release: subscriptions.html'; exit 1
+fi
 
 bash "$SRC/recovery/install.sh" --preflight
 if [ -f /opt/huilang/main/app.py ]; then

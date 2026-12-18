@@ -11,8 +11,9 @@ import subprocess
 import tempfile
 
 
-_LABELS = {'vless': 'VLESS-REALITY', 'hy2': 'Hysteria2', 'fwd': '端口转发'}
-TENANT_PORTS = {'vless': (21000, 21999), 'fwd': (22000, 29999), 'hy2': (30000, 30999)}
+_LABELS = {'vless': 'VLESS-REALITY', 'hy2': 'Hysteria2'}
+_TRANSPORT = {'vless': 'tcp', 'hy2': 'udp'}
+TENANT_PORTS = {'vless': (21000, 21999), 'hy2': (30000, 30999)}
 _LOCK = '/run/huilang-node-ufw.lock'
 
 
@@ -23,7 +24,9 @@ def _text(value, size):
 
 
 def add_node(desired, kind, node, *, tenant=False):
-    port = int(node['listen_port' if kind == 'fwd' else 'port'])
+    if kind not in _TRANSPORT:
+        raise ValueError('无效的节点协议')
+    port = int(node['port'])
     name = node.get('ui_remark') or node.get('remark') or node.get('name') or str(port)
     creator = node.get('ui_creator')
     # Never widen the ACL of an existing installation on upgrade. Legacy records
@@ -32,10 +35,7 @@ def add_node(desired, kind, node, *, tenant=False):
     if creator:
         comment = 'HL %s %s · %s:%s' % (_LABELS[kind], _text(name, 16),
                                        '租户' if tenant else '管理员', _text(creator, 18))
-    protocols = ('tcp',) if kind == 'vless' else ('udp',) if kind == 'hy2' else ('tcp', 'udp')
-    for proto in protocols:
-        if kind != 'fwd' or node.get(proto, True):
-            desired[port, proto] = comment
+    desired[port, _TRANSPORT[kind]] = comment
 
 
 def _save(path, tracked):
@@ -45,13 +45,28 @@ def _save(path, tracked):
     os.replace(tmp.name, path)
 
 
-def reconcile(path, desired, apply):
-    """Persist each confirmed change, so a failed second rule can be rolled back."""
-    path = Path(path)
+def _tracked(path):
     tracked = {}
     if path.exists():
         for port, proto, *extra in json.loads(path.read_text(encoding='utf-8')):
             tracked[int(port), proto] = extra[0] if extra else None
+    return tracked
+
+
+def retire_forwards(path):
+    """Upgrade under lock: never create rules or reconcile unrelated nodes."""
+    tracked = _tracked(path)
+    for key, comment in list(tracked.items()):
+        if comment and comment.startswith('HL 端口转发 ') and ' · 管理员:' in comment:
+            change('delete', *key, comment)
+            del tracked[key]
+            _save(path, tracked)
+
+
+def reconcile(path, desired, apply):
+    """Persist each confirmed change, so a failed second rule can be rolled back."""
+    path = Path(path)
+    tracked = _tracked(path)
     for key, comment in list(tracked.items()):
         if desired.get(key) == comment and key in desired:
             continue
@@ -150,8 +165,10 @@ def change(action, port, proto, comment, *, tenant=False):
         raise ValueError('无效的节点备注')
     if tenant:
         kind = next((k for k, (lo, hi) in TENANT_PORTS.items() if lo <= port <= hi), None)
-        if (not kind or (kind == 'vless' and proto != 'tcp') or (kind == 'hy2' and proto != 'udp')
-                or not comment.startswith('HL ' + _LABELS[kind] + ' ') or ' · 租户:' not in comment):
+        # Old tenant rules may only be withdrawn, never created again.
+        legacy = action == 'delete' and 22000 <= port <= 29999 and comment.startswith('HL 端口转发 ')
+        valid = kind and proto == _TRANSPORT[kind] and comment.startswith('HL ' + _LABELS[kind] + ' ')
+        if not (legacy or valid) or ' · 租户:' not in comment:
             raise ValueError('租户端口、协议或备注不匹配')
     spec = '%d/%s' % (port, proto)
 

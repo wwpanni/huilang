@@ -32,6 +32,7 @@ class AccessLogTests(unittest.TestCase):
             self.assertIn('--lines=500', argv)
             self.assertIn('--output-fields=MESSAGE', argv)
             self.assertNotIn('--all', argv)
+            self.assertNotIn('_TRANSPORT=kernel', argv)
             key = next(k for k, value in log._SOURCES.items() if value[1] in argv)
             output = self.records.get(key, [])
             if isinstance(output, Exception):
@@ -45,36 +46,38 @@ class AccessLogTests(unittest.TestCase):
             setattr(self, name, target.start())
             self.addCleanup(target.stop)
 
-    def test_access_headers_logged_only_on_navigation(self):
-        request = SimpleNamespace(remote_addr='::ffff:192.0.2.8', endpoint='panel.login', method='POST',
+    def test_only_login_results_and_logout_are_recorded_on_both_panels(self):
+        request = SimpleNamespace(remote_addr='::ffff:192.0.2.8',
                                   form={'password': 'never-log'}, path='/private-login',
                                   headers={'X-Forwarded-For': '10.1.1.1'})
-        response = SimpleNamespace(status_code=302)
-        log.record_request('panel', request, response, '8080')
-        self.write.assert_called_once_with(2, b'HUILANG-ACCESS panel login_ok 192.0.2.8 8080\n')
-        for endpoint, method, status, event in [('index', 'GET', 200, 'visit'), ('login', 'POST', 200, 'login_fail'),
-                                                ('logout', 'GET', 302, 'logout'), ('traffic', 'GET', 200, None),
-                                                ('login', 'POST', 404, 'not_found')]:
-            request.endpoint, request.method, response.status_code = endpoint, method, status
-            self.write.reset_mock()
-            port = Mock(return_value='40789')
-            log.record_request('tenant', request, response, port)
-            if event is None:
-                self.write.assert_not_called()
-                port.assert_not_called()
-                continue
-            expected_port = '40789' if status != 404 else '-'
-            if status == 404:
-                port.assert_not_called()
-            expected = f'HUILANG-ACCESS tenant {event} 192.0.2.8 {expected_port}\n'.encode()
-            self.write.assert_called_once_with(2, expected)
+        for source, prefix in [('panel', 'panel.'), ('tenant', '')]:
+            for endpoint, method, status, event in [
+                    ('login', 'POST', 302, 'login_ok'), ('login', 'POST', 200, 'login_fail'),
+                    ('logout', 'GET', 302, 'logout'), ('traffic', 'GET', 200, None),
+                    ('index', 'GET', 200, None), ('login', 'GET', 200, None),
+                    ('login', 'POST', 404, None), (None, 'GET', 404, None)]:
+                with self.subTest(source=source, endpoint=endpoint, method=method, status=status):
+                    request.endpoint = prefix + endpoint if endpoint else None
+                    request.method = method
+                    self.write.reset_mock()
+                    port = Mock(return_value='40789')
+                    log.record_request(source, request, SimpleNamespace(status_code=status), port)
+                    if event is None:
+                        self.write.assert_not_called()
+                        port.assert_not_called()
+                    else:
+                        port.assert_called_once_with()
+                        expected = f'HUILANG-ACCESS {source} {event} 192.0.2.8 40789\n'.encode()
+                        self.write.assert_called_once_with(2, expected)
 
     def test_record_drops_malformed_input_and_does_not_block_on_backpressure(self):
-        log.record('tenant', '127.0.0.1\nforged', 'visit')
+        log.record('tenant', '127.0.0.1\nforged', 'login_ok')
+        log.record('tenant', '127.0.0.1', 'not_found')
+        log.record('panel', '127.0.0.1', 'visit')
         log.record('panel', '127.0.0.1', 'evil')
         log.record('ssh', '127.0.0.1', 'login_ok')
         self.select.return_value = ([], [], [])
-        log.record('panel', '127.0.0.1', 'visit')
+        log.record('panel', '127.0.0.1', 'login_fail')
         self.write.assert_not_called()
         self.select.return_value = ([], [2], [])
         self.write.side_effect = BrokenPipeError()
@@ -85,24 +88,21 @@ class AccessLogTests(unittest.TestCase):
         self.records = {
             'panel': [journal('HUILANG-ACCESS panel login_fail 127.0.0.1 15432', 3),
                       journal('HUILANG-ACCESS tenant login_fail 127.0.0.1 15432'),
-                      journal('HUILANG-ACCESS panel visit malformed 15432'), journal(None), 'malformed JSON'],
-            'tenant': [journal('HUILANG-ACCESS tenant not_found 2001:db8::5 -', 4)],
+                      journal('HUILANG-ACCESS panel login_ok malformed 15432'), journal(None), 'malformed JSON'],
+            'tenant': [journal('HUILANG-ACCESS tenant logout 2001:db8::5 41001', 4)],
             'ssh': [journal('Failed password for invalid user secret from 192.0.2.3 port 12345 ssh2', 1),
                     journal('Accepted publickey for secret from 192.0.2.4 port 54321 ssh2: KEY fingerprint', 5),
                     journal('Invalid user secret from 192.0.2.1 port 2222')],
-            'firewall': [journal('[UFW BLOCK] IN=eth0 OUT= MAC=foo SRC=10.0.0.3 DST=192.0.2.4 PROTO=TCP DPT=443', 2),
-                         journal('[UFW BLOCK] IN=eth0 OUT=eth1 SRC=192.0.2.2 DPT=999'),
-                         journal('[UFW ALLOW] IN= OUT=eth1 SRC=192.0.2.2 DPT=999')]
         }
         result = log.query({'source': 'all'})
-        self.assertEqual(self.run.call_count, 4)
+        self.assertEqual(self.run.call_count, 3)
         rows = result['rows']
-        self.assertEqual([r['event'] for r in rows], ['登录成功', '访问不存在的地址', '登录失败', '拦截', '登录失败'])
+        self.assertEqual([r['event'] for r in rows], ['登录成功', '退出登录', '登录失败', '登录失败'])
         self.assertEqual(rows[0]['time'], datetime.fromtimestamp(1700000005).strftime('%Y-%m-%d %H:%M:%S'))
-        self.assertEqual([r['port'] for r in rows], ['', '', '15432', '443', ''])
+        self.assertEqual([r['port'] for r in rows], ['', '41001', '15432', ''])
         self.assertEqual(rows[2]['location'], '本机')
         self.assertEqual(rows[3]['location'], '内网或保留地址')
-        for field in ['secret', 'fingerprint', 'malformed', 'eth0']:
+        for field in ['secret', 'fingerprint', 'malformed']:
             self.assertNotIn(field, str(result))
         self.assertIn('无可用', result['geo'])
         result = log.query({'source': 'ssh', 'ip': '::ffff:192.0.2.3'})
@@ -112,7 +112,7 @@ class AccessLogTests(unittest.TestCase):
 
     def test_restrict_filters_before_launching_any_command(self):
         for data in [None, {'group': 'panel'}, {'group': []}, {'source': '-u.other'}, {'source': []},
-                     {'limit': -1}, {'ip': []},
+                     {'group': 'other'}, {'source': 'firewall'}, {'limit': -1}, {'ip': []},
                      {'ip': '192.0.2.1/24'}, {'ip': '2026-01-01'}, {'ip': 'fe80::1%eth0'}]:
             with self.assertRaises(ValueError):
                 log.query(data)
@@ -122,7 +122,7 @@ class AccessLogTests(unittest.TestCase):
         self.records = {
             'panel': [journal('HUILANG-ACCESS panel login_ok 192.0.2.1 1234', 7),
                       journal('HUILANG-ACCESS panel visit 192.0.2.2 1234', 6),
-                      journal('HUILANG-ACCESS panel visit 192.0.2.1 1234 /sub/secret-key', 8)],
+                      journal('HUILANG-ACCESS panel login_ok 192.0.2.1 1234 /sub/secret-key', 8)],
             'tenant': [journal('HUILANG-ACCESS tenant logout 192.0.2.3 4321', 5),
                        journal('HUILANG-ACCESS tenant not_found 192.0.2.4 -', 4),
                        journal('HUILANG-ACCESS tenant login_fail 192.0.2.5 4321', 3)],
@@ -130,11 +130,11 @@ class AccessLogTests(unittest.TestCase):
             'firewall': [journal('[UFW BLOCK] IN=eth0 OUT= SRC=192.0.2.7 DPT=443', 1)],
         }
         for group, source, journals, expected in [
-                ('all', 'all', ['panel', 'tenant', 'ssh', 'firewall'], [1, 2, 3, 4, 5, 6, 7]),
+                ('all', 'all', ['panel', 'tenant', 'ssh'], [1, 3, 5, 6]),
+                ('all', 'panel', ['panel'], [1]), ('all', 'tenant', ['tenant'], [3, 5]),
                 ('ssh', 'all', ['ssh'], [6]), ('ssh', 'ssh', ['ssh'], [6]),
                 ('login', 'all', ['panel', 'tenant'], [1, 3, 5]), ('login', 'tenant', ['tenant'], [3, 5]),
-                ('other', 'all', ['panel', 'tenant', 'firewall'], [2, 4, 7]), ('other', 'panel', ['panel'], [2]),
-                ('ssh', 'tenant', [], []), ('login', 'firewall', [], []), ('other', 'ssh', [], [])]:
+                ('ssh', 'tenant', [], []), ('login', 'ssh', [], [])]:
             with self.subTest(group=group, source=source):
                 self.run.reset_mock()
                 result = log.query(dict(group=group, source=source))
@@ -154,7 +154,7 @@ class AccessLogTests(unittest.TestCase):
     def test_partial_errors_and_limit(self):
         self.records['ssh'] = subprocess.TimeoutExpired('journalctl', 1)
         self.records['tenant'] = OSError('secret')
-        self.records['panel'] = [journal('HUILANG-ACCESS panel visit 8.8.8.8 9999', i) for i in range(100)]
+        self.records['panel'] = [journal('HUILANG-ACCESS panel login_ok 8.8.8.8 9999', i) for i in range(100)]
         result = log.query({'limit': '50'})
         self.assertEqual(len(result['rows']), 50)
         self.assertEqual(result['rows'][0]['location'], '未知')
@@ -162,7 +162,7 @@ class AccessLogTests(unittest.TestCase):
         self.assertNotIn('secret', str(result))
 
     def test_optional_geoip_db_per_address_and_mmdb_priority(self):
-        self.records['panel'] = [journal('HUILANG-ACCESS panel visit 8.8.8.8 9999')] * 3
+        self.records['panel'] = [journal('HUILANG-ACCESS panel login_ok 8.8.8.8 9999')] * 3
         (self.root / 'GeoIP.dat').touch()
         (self.root / 'GeoIPv6.dat').touch()
         legacy, modern, babel = Mock(), Mock(), Mock()
@@ -175,7 +175,7 @@ class AccessLogTests(unittest.TestCase):
             result = log.query({})
             self.assertEqual(result['rows'][0]['location'], '美国')
             legacy.open.return_value.country_code_by_addr.assert_called_once_with('8.8.8.8')
-            self.records['tenant'] = [journal('HUILANG-ACCESS tenant visit 2606:4700:4700::1111 45678')]
+            self.records['tenant'] = [journal('HUILANG-ACCESS tenant login_ok 2606:4700:4700::1111 45678')]
             result = log.query({'source': 'tenant'})
             self.assertEqual(result['rows'][0]['location'], '英国')
             legacy.open.return_value.country_code_by_addr_v6.assert_called_once_with('2606:4700:4700::1111')
@@ -227,7 +227,7 @@ class AccessLogTests(unittest.TestCase):
             self.assertEqual(log._mmdb_name(data), '')
 
     def test_per_ip_country_database_fallback_and_private_addresses(self):
-        self.records['panel'] = [journal(f'HUILANG-ACCESS panel visit {ip} 9999', i) for i, ip in
+        self.records['panel'] = [journal(f'HUILANG-ACCESS panel login_ok {ip} 9999', i) for i, ip in
                                  enumerate(['8.8.8.8', '1.1.1.1', '127.0.0.1', '192.168.1.1'])]
         city, country, modern = Mock(), Mock(), Mock()
         for kind in ('City', 'Country'):
@@ -236,7 +236,7 @@ class AccessLogTests(unittest.TestCase):
         city.get.side_effect = [{'country': {'names': {'zh-CN': '某国'}}}, None]
         country.get.return_value = {'country': {'names': {'zh-CN': '美国'}}}
         with patch.dict(sys.modules, {'maxminddb': modern}):
-            result = log.query({'group': 'other'})
+            result = log.query({'group': 'login'})
         self.assertEqual([r['location'] for r in result['rows']], ['内网或保留地址', '本机', '某国', '美国'])
         self.assertEqual(city.get.call_count, 2)
         country.get.assert_called_once_with('8.8.8.8')

@@ -70,7 +70,7 @@ class AdminAPITests(unittest.TestCase):
     def test_requires_admin_and_same_origin(self):
         paths = ['tasks/list','tasks/change','fail2ban/status','fail2ban/manage','firewall/list',
                  'firewall/limit','firewall/limit/change','admin/limit_toggle','logs/access',
-                 'admin/add','admin/protocols/demo','inbound/add','hy2node/add','fwd/add',
+                 'admin/add','admin/protocols/demo','inbound/add','hy2node/add',
                  'admin/billing','admin/usage','admin/setquota/demo','admin/reset/demo','admin/delete/demo','user/reset_traffic/demo',
                   'fail2ban/config','fail2ban/config/save','user/subscription','disk/scan','disk/policy','disk/clean',
                  'firewall/listeners','firewall/block','firewall/allow','firewall/comment','firewall/delete']
@@ -81,6 +81,15 @@ class AdminAPITests(unittest.TestCase):
             for headers in ({}, dict(HEADERS, Origin='https://other.example:15432'),
                             {**HEADERS, 'Sec-Fetch-Site': 'cross-site'}):
                 self.assertEqual(self.post(path, headers).status_code, 403)
+        self.run.assert_not_called()
+
+    def test_retired_routes_and_filters_are_not_accepted(self):
+        self.login()
+        for path in ('fwd/add', 'fwd/toggle/demo', 'fwd/delete/demo'):
+            self.assertEqual(self.post(path).status_code, 404)
+        self.assertEqual(self.post('admin/usage', json={'scope':'fwd'}).status_code, 400)
+        for data in ({'group':'other'}, {'source':'firewall'}):
+            self.assertEqual(self.post('logs/access', json=data).status_code, 400)
         self.run.assert_not_called()
 
     def test_disk_management_and_scheduled_scope(self):

@@ -18,14 +18,9 @@ _SOURCES = {
     'panel': ('主面板', '_SYSTEMD_UNIT=huilang-main.service'),
     'tenant': ('租户面板', '_SYSTEMD_UNIT=huilang-limit.service'),
     'ssh': ('SSH', '_UID=0', '_COMM=sshd', '_COMM=sshd-session', '_COMM=sshd-auth'),
-    'firewall': ('UFW', '_TRANSPORT=kernel'),
 }
-_EVENTS = {'visit': '访问面板', 'login_ok': '登录成功', 'login_fail': '登录失败',
-           'logout': '退出登录', 'not_found': '访问不存在的地址'}
-_GROUP_SOURCES = {'all': tuple(_SOURCES), 'ssh': ('ssh',), 'login': ('panel', 'tenant'),
-                  'other': ('panel', 'tenant', 'firewall')}
-_PANEL_EVENTS = {'all': _EVENTS, 'login': ('login_ok', 'login_fail', 'logout'), 'other': ('visit', 'not_found')}
-_UFW = {'BLOCK': '拦截', 'ALLOW': '放行', 'AUDIT': '审计', 'LIMIT BLOCK': '限速拦截', 'REJECT': '拒绝'}
+_EVENTS = {'login_ok': '登录成功', 'login_fail': '登录失败', 'logout': '退出登录'}
+_GROUP_SOURCES = {'all': tuple(_SOURCES), 'ssh': ('ssh',), 'login': ('panel', 'tenant')}
 _WINDOW = 500
 _GEO_DIR = Path('/usr/share/GeoIP')
 _ISO_DIR = Path('/usr/share/iso-codes/json')
@@ -59,29 +54,23 @@ def record(source, ip, event, port=''):
 
 
 def record_request(source, request, response, port):
-    """只记录页面访问、认证和 404，不记录轮询、路径、表单或转发头。"""
+    """只记录面板登录结果和退出，不记录路径、表单或转发头。"""
     prefix = 'panel.' if source == 'panel' else ''
     status = response.status_code
     endpoint = request.endpoint
-    if status == 404:
-        event = 'not_found'
-        if source == 'tenant':
-            port = ''  # 入口还未与租户路径匹配，不信任 Host 中的端口
-    elif endpoint == prefix + 'login' and request.method == 'POST' and status in (200, 302):
+    if endpoint == prefix + 'login' and request.method == 'POST' and status in (200, 302):
         event = 'login_ok' if status == 302 else 'login_fail'
     elif endpoint == prefix + 'logout' and status == 302:
         event = 'logout'
-    elif endpoint in (prefix + 'index', prefix + 'login') and status == 200:
-        event = 'visit'
     else:
         return
     record(source, request.remote_addr, event, port() if callable(port) else port)
 
 
-def _event(source, message, group='all'):
+def _event(source, message):
     if source in ('panel', 'tenant'):
         fields = message.split(' ')
-        if len(fields) == 5 and fields[:2] == ['HUILANG-ACCESS', source] and fields[2] in _PANEL_EVENTS[group]:
+        if len(fields) == 5 and fields[:2] == ['HUILANG-ACCESS', source] and fields[2] in _EVENTS:
             return fields[3], _EVENTS[fields[2]], _port(fields[4])
     elif source == 'ssh':
         # 从末尾识别可信的连接字段；用户名可能带空格，port 是客户端临时端口。
@@ -89,16 +78,10 @@ def _event(source, message, group='all'):
                          r'(?: ssh[12](?:: .*)?)?(?: \[preauth\])?', message)
         if m:
             return m[2], '登录成功' if m[1] == 'Accepted' else '登录失败', ''
-    elif source == 'firewall':
-        # 只取入站（IN 非空、OUT 为空），不把出站/转发的地址当作访问者。
-        m = re.match(r'\[UFW ([A-Z ]+)\] IN=\S+ OUT= (.*)', message)
-        if m and m[1] in _UFW:
-            fields = dict(field.split('=', 1) for field in m[2].split('[', 1)[0].split() if '=' in field)
-            return fields.get('SRC'), _UFW[m[1]], _port(fields.get('DPT'))
     return None
 
 
-def _recent(source, group='all'):
+def _recent(source):
     # 不使用 --all：journalctl JSON 默认会将过长的消息替换为 null，限制返回体积。
     result = subprocess.run(['journalctl', '--quiet', '--no-pager', '--output=json',
                              '--output-fields=MESSAGE', f'--lines={_WINDOW}', *_SOURCES[source][1:]],
@@ -109,7 +92,7 @@ def _recent(source, group='all'):
             entry = json.loads(line)
             if not isinstance(entry, dict) or not isinstance(entry.get('MESSAGE'), str):
                 continue
-            parsed = _event(source, entry['MESSAGE'], group)
+            parsed = _event(source, entry['MESSAGE'])
             if not parsed:
                 continue
             ip, event, port = parsed
@@ -259,7 +242,7 @@ def query(data):
         if source != 'all' and source != key:
             continue
         try:
-            events.extend((ts, row) for ts, row in _recent(key, group) if not wanted or row['ip'] == wanted)
+            events.extend((ts, row) for ts, row in _recent(key) if not wanted or row['ip'] == wanted)
         except (OSError, subprocess.SubprocessError):
             warnings.append(f'{_SOURCES[key][0]} 日志读取失败或超时，请检查 journalctl')
     events.sort(key=lambda item: item[0], reverse=True)

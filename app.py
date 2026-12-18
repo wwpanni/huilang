@@ -14,7 +14,7 @@ See README.md.
 import json, os, functools, datetime, subprocess, uuid, shutil, secrets, sys, threading, time, re, hashlib, hmac, socket
 import ipaddress
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 sys.path.insert(0, os.path.dirname(__file__))
 from flask import Flask, Blueprint, request, session, redirect, url_for, render_template_string, jsonify
 import sqlite3
@@ -238,8 +238,27 @@ LIMIT_DATA_DIR = "/opt/huilang/limit/data"
 LIMIT_TENANTS_PATH = LIMIT_DATA_DIR + "/tenants.json"
 LIMIT_LOCK_PATH = LIMIT_DATA_DIR + "/.tenants.lock"
 LIMIT_PAUSED_FILE = "/opt/huilang/limit/.paused"
+LIMIT_HELPER_SOCK = "/run/huilang-limit-helper.sock"
 
-def _limit_update(mutator):
+
+def _limit_sync_ports(ts):
+    """Publish the committed tenant port list while holding the shared tenant lock."""
+    base = _limit_panel_port()
+    if not base or os.path.exists(LIMIT_PAUSED_FILE):
+        raise RuntimeError("Limit panel port unavailable or service paused")
+    ports = [int(t['panel_port']) for t in ts if t.get('panel_port')]
+    request_data = {'op': 'iptables_redir', 'base': int(base), 'ports': ports}
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(8)
+        sock.connect(LIMIT_HELPER_SOCK)
+        sock.sendall((json.dumps(request_data) + '\n').encode())
+        with sock.makefile('rb') as stream:
+            result = json.loads(stream.readline(65536))
+    if not result.get('ok'):
+        raise RuntimeError(result.get('err') or 'Limit port sync failed')
+
+
+def _limit_update(mutator, *, sync_ports=False):
     import fcntl
     try:
         os.makedirs(LIMIT_DATA_DIR, exist_ok=True)
@@ -258,6 +277,13 @@ def _limit_update(mutator):
         except Exception:
             pass
         os.replace(tmp, LIMIT_TENANTS_PATH)
+        if sync_ports:
+            try:
+                _limit_sync_ports(ts)
+            except Exception:
+                # The account change is already durable. Do not invite a duplicate add.
+                app.logger.exception('Limit panel port sync failed; pending background retry')
+                return True, '租户变更已保存，但面板端口同步未确认。请勿重复创建，稍后重试访问；如仍打不开，请检查 Limit 服务和助手。'
         return True, res
     except Exception as e:
         return False, str(e)
@@ -329,16 +355,42 @@ def _alloc_panel_port(ts, base_port):
             return p
     return 0
 
+def _limit_host():
+    # Prefer the configured server address. Never copy the installer's placeholder
+    # or a loopback address when public IP detection was unavailable.
+    for host in (_server_addr(), urlsplit(request.host_url).hostname):
+        if not host:
+            continue
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            if len(host) <= 253 and re.fullmatch(r'(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}', host):
+                return host
+        else:
+            # Limit listens on IPv4 and its redirect rules use the IPv4 NAT table.
+            if ip.version == 4 and not (ip.is_loopback or ip.is_unspecified or ip.is_multicast):
+                return str(ip)
+    return ''
+
+
+def _limit_login_url(host, port, path):
+    if not host or not re.fullmatch(r'[0-9]{1,5}', str(port)) or not 1 <= int(port) <= 65535:
+        return ''
+    if not path or '/' in path or path in ('.', '..'):
+        return ''
+    return 'https://%s:%d/%s/login' % (host, int(port), quote(path, safe=''))
+
+
 def _limit_view():
     out = []
-    ip = _server_addr()
+    host = _limit_host()
     for t in _limit_load():
         used = int(t.get("used_up", 0)) + int(t.get("used_down", 0))
         q = int(t.get("quota_bytes", 0) or 0)
         pp = t.get("panel_port", "")
         out.append({"id": t.get("id", ""), "name": t.get("name", ""), "path": t.get("path", ""),
                     "user": t.get("user", ""), "pass": t.get("pass", ""), "port": pp,
-                    "addr": ("https://%s:%s/%s/login" % (ip, pp, t.get("path", ""))) if pp else "",
+                    "addr": _limit_login_url(host, pp, t.get('path')),
                     "exhausted": bool(t.get("exhausted")),
                     "quota_gb": (round(q / 1073741824, 2) if q else 0),
                     "used_h": human_bytes(used), "quota_h": human_bytes(q),
@@ -886,7 +938,7 @@ PANEL_HTML = r"""
   <div class="brand" id="page-title">概览</div>
   <div class="top-actions">
     <button type="button" class="theme-btn" id="themeBtn" onclick="toggleTheme()" title="切换日夜主题">☾</button>
-    <span class="tag mono" title="版本">v1.1.5</span>
+    <span class="tag mono" title="版本">v1.1.6</span>
     <a class="logout-link" href="javascript:void(0)" onclick="openPwModal()">修改账号</a>
     <a class="logout-link" href="{{ url_for('panel.logout') }}">退出登录</a>
   </div>
@@ -1141,14 +1193,14 @@ PANEL_HTML = r"""
         {% for t in tenants %}
         <tr class="{{ 'paused' if t.exhausted else '' }}">
           <td>{{ t.name }}</td>
-          <td class="mono" data-label="端口">{{ t.port }}</td>
+          <td class="mono" data-label="端口">{% if t.addr %}<a href="{{ t.addr }}" target="_blank" rel="noopener noreferrer" title="打开租户登录页">{{ t.port }} ↗</a>{% else %}{{ t.port }}{% endif %}</td>
           <td class="mono" data-label="账号">{{ t.user }}</td>
           <td data-label="流量">{{ t.used_h }} / {{ t.quota_h }} ({{ t.pct }}%)</td>
           <td class="row-state">{% if t.exhausted %}<span class="tag status-pause">已耗尽</span>{% else %}<span class="tag status-run">正常</span>{% endif %}</td>
           <td>
             <div class="row-actions">
-              <button type="button" class="btn-sm-reset" onclick="copyText('{{ t.addr }}','已复制地址')">复制地址</button>
-              <button type="button" class="btn-sm-reset" onclick="copyText('{{ t.pass }}','已复制密码')">复制密码</button>
+              <button type="button" class="btn-sm-reset" data-addr="{{ t.addr }}" onclick="copyText(this.dataset.addr,'已复制地址')">复制地址</button>
+              <button type="button" class="btn-sm-reset" data-password="{{ t.pass }}" onclick="copyText(this.dataset.password,'已复制密码')">复制密码</button>
               <button type="button" class="btn-sm-reset" onclick="openQuotaModal('{{ t.id }}','{{ t.name }}','{{ t.quota_gb }}')">调整配额</button>
               <form class="async-form" method="post" action="{{ url_for('panel.admin_reset', tid=t.id) }}" style="margin:0;">
                 <button type="submit" class="btn-sm-warn">重置</button>
@@ -1659,13 +1711,17 @@ function genUuidPass(){
   $('hp-pass').value = c;
 }
 function copyText(txt, msg){
+  if (!txt) { showToastErr('没有可复制的内容，请检查服务器地址和租户配置'); return; }
   function done(){ try { showToast(msg || '已复制', false); } catch (e) { alert(msg || '已复制'); } }
   function fb(){
     var ta = document.createElement('textarea');
     ta.value = txt; ta.style.position = 'fixed'; ta.style.top = '-1000px';
     document.body.appendChild(ta); ta.focus(); ta.select();
-    try { document.execCommand('copy'); } catch (e) {}
-    document.body.removeChild(ta); done();
+    let copied = false;
+    try { copied = document.execCommand('copy'); } catch (e) {}
+    document.body.removeChild(ta);
+    if (copied) done();
+    else window.prompt('浏览器不允许自动复制，请手动复制：', txt);
   }
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -1848,7 +1904,12 @@ async function asyncPost(form){
     closeOpenModal();
     updatePanel(data);
     delete form._intent;
-    if (data.ok) showToast(data.msg || '操作成功', true);
+    if (data.warning && $('admin-body')) {
+      const note = document.createElement('div');
+      note.className = 'flash-msg err'; note.setAttribute('role', 'alert');
+      note.textContent = data.warning; $('admin-body').prepend(note);
+    }
+    if (data.ok) showToast(data.msg || '操作成功', !form.classList.contains('admin-add-form'));
     else showToastErr(data.msg || '操作失败');
   } catch (error) {
     showToastErr('未能确认操作结果，请刷新页面核对状态。');
@@ -4597,11 +4658,12 @@ def admin_add():
                    "exhausted": False, "enabled": True, "vless": [], "hy2": [], "fwd": [],
                    "created": datetime.datetime.now().isoformat(timespec="seconds")})
         made.update(port=pp, user=user, pw=pw, tp=tp)
-    ok, err = _limit_update(_mut)
+    ok, err = _limit_update(_mut, sync_ports=True)
     if not ok:
         return _panel_state("创建失败：%s" % err, ok=False)
-    return _panel_state("已创建limit用户 %s\n面板: http://%s:%s/%s/login\n账号: %s\n密码: %s（请立即保存）"
-                        % (name, _server_addr(), made["port"], made["tp"], made["user"], made["pw"]), ok=True)
+    addr = _limit_login_url(_limit_host(), made['port'], made['tp'])
+    return _panel_state("已创建 Limit 租户 %s\n面板: %s\n账号: %s\n密码: %s（请立即保存）"
+                        % (name, addr or '请检查服务器地址', made['user'], made['pw']), warning=err)
 
 @panel.route("/admin/reset/<tid>", methods=["POST"])
 @login_required
@@ -4655,9 +4717,9 @@ def admin_delete(tid):
         ts[:] = [t for t in ts if t.get("id") != tid]
         if len(ts) == n:
             raise RuntimeError("未找到该limit用户")
-    ok, err = _limit_update(_mut)
+    ok, err = _limit_update(_mut, sync_ports=True)
     if ok:
-        return _panel_state("已删除limit用户（其节点/中转将在 limit 侧自动清理）", ok=True)
+        return _panel_state("已删除limit用户（其节点/中转将在 limit 侧自动清理）", warning=err)
     return _panel_state("删除失败：%s" % err, ok=False)
 
 @panel.route("/admin/limit_toggle", methods=["POST"])
@@ -4684,13 +4746,13 @@ def panel_ack_allowlist():
     return jsonify({"ok": True})
 
 
-def _panel_state(msg, ok=True):
+def _panel_state(msg, ok=True, warning=None):
     if request.form.get('_request_id') and request.endpoint in ('panel.user_add', 'panel.user_delete', 'panel.user_toggle'):
         name = (request.view_args or {}).get('name') or request.form.get('name', '').strip()
         html, count = _render_panel(None, None, patch_name=name)
         return jsonify(ok=ok, msg=msg, userPatch=html, name=name, count=count)
     html, js = _render_panel(None, None)
-    return jsonify({"ok": ok, "msg": msg, "html": html,
+    return jsonify({"ok": ok, "msg": msg, "html": html, "warning": warning,
                     "nodes": js["nodes"], "hy2": js["hy2"], "fwd": js["fwd"]})
 
 app.register_blueprint(panel)

@@ -148,12 +148,18 @@ huilang
 **更新到指定版本**（仅在 GitHub 已创建对应标签时可用，修改页面版本号不会自动创建标签）：
 
 ```bash
-huilang v1.1.5
+huilang v1.1.6
 ```
 
 如果提示 `huilang: command not found`，可重新运行[一键安装命令](#2-方式-a发布到-github-后一键安装)更新到 `main`。更新完成后执行 `systemctl is-active huilang-main xray`，两项都应显示 `active`。如已开启 Limit，再检查 `systemctl is-active huilang-limit`。刷新原面板地址，确认版本号和用户、节点、流量数据。
 
-**验证侧边栏和计划任务**：更新至 v1.1.5 后，主面板应显示「计划任务」与「安全」菜单。执行：
+**验证 Limit 租户登录**：如已开启 Limit，执行 `systemctl is-active huilang-limit huilang-limit-helper`，两项都应显示 `active`。在主面板的「Limit 租户管理」中点击已有租户的端口号，再用「复制地址」在新窗口打开。两种方式应进入同一 HTTPS 登录页，无需重建租户。
+
+- 如果显示端口同步未确认，说明租户变更已保存。稍后再试，仍失败可查看 `journalctl -u huilang-limit -u huilang-limit-helper -n 50 --no-pager`。
+- 如果连接超时，核对链接里的主机名或 IPv4 地址以及云安全组。云安全组收到的是链接中的租户 TCP 端口，而不是服务器内部重定向后的共享端口。只允许需要的来源和端口，不要开放整个端口段。
+- 如果浏览器提示证书错误，核对证书是否有效并覆盖链接中的地址。请勿忽略证书警告后输入密码。
+
+**验证侧边栏和计划任务**：主面板应显示「计划任务」与「安全」菜单。执行：
 
 ```bash
 systemctl is-active huilang-tasks.timer

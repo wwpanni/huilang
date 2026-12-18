@@ -1,6 +1,6 @@
 # HuiLang
 
-**当前版本：v1.1.5** · [更新日志](CHANGELOG.md) · [服务器更新说明](DEPLOY.md#5-更新与卸载)
+**当前版本：v1.1.6** · [更新日志](CHANGELOG.md) · [服务器更新说明](DEPLOY.md#5-更新与卸载)
 
 > **一台服务器，多个互不可见的租户。**
 > 多租户 Xray（VLESS/REALITY）+ Hysteria2 管理面板，按租户隔离进程、独立面板入口与流量配额。
@@ -89,11 +89,12 @@ bash <(curl -fsSL https://raw.githubusercontent.com/wwpanni/huilang/main/install
 
 - 创建/删除 Limit 租户；
 - 为每个租户生成独立的面板路径、独立端口、随机用户名和密码；
-- 查看每个租户的面板地址、流量使用情况和配额；
+- 点击端口号直接打开租户登录页，或点击「复制地址」获取同一个 HTTPS 链接；
+- 查看租户的流量使用情况和配额；
 - 调整租户总配额：降低到已用量以下会立即停用该租户，调高后恢复；
 - 清零租户已用流量；
 - **总开关**一键暂停或恢复全部 Limit 服务；
-- 租户创建和删除会自动同步对应的 Xray/Hysteria2 进程和服务。
+- 创建或删除租户时立即同步面板端口，后台同步对应的 Xray/Hysteria2 进程和服务。若提示「变更已保存，但面板端口同步未确认」，请勿重复创建，按[更新与验证说明](DEPLOY.md#5-更新与卸载)检查服务。
 
 ### 计划任务
 
@@ -180,7 +181,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/wwpanni/huilang/main/install
 ## 网络与兼容
 
 - 生成的分享链接/二维码/Clash-YAML 使用服务器公网 IPv4 地址；
-- 所有租户面板端口由 iptables 重定向到同一个共享 base 端口，只需放行 base 端口；
+- 租户面板由本机 iptables 将独立端口重定向到共享监听端口。云安全组在重定向前生效，需允许授权来源访问链接中的实际租户 TCP 端口，无需开放整个端口段；
 - 租户的虚拟端口、VLESS 节点端口和中转端口各不相同，自动避免冲突；
 - 安装脚本会检测并拒绝启用了原生 `nftables.service` 的系统，要求使用 `iptables` / `ip6tables` 并支持网络命名空间。
 

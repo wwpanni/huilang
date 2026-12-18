@@ -902,7 +902,7 @@ echo -e "  已保留原有节点/用户配置（UUID、密钥、节点端口均�
 echo ""
 fi
 
-echo -e "${GREEN}--- HuiLang Web Panel (v1.1.5) ---${NC}"
+echo -e "${GREEN}--- HuiLang Web Panel (v1.1.6) ---${NC}"
 echo -e "  URL:        ${YELLOW}https://${SERVER_IP}:${PANEL_PORT}${PANEL_PATH}/login${NC}"
 if [ "$AUTH_MISSING" -eq 1 ]; then
     printf '  Username:   %s\n' "$PANEL_USER"

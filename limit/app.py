@@ -198,7 +198,7 @@ def _security_headers(resp):
 
 def _base_port():
     try:
-        return open(PANEL_PORT_FILE).read().strip()
+        return Path(PANEL_PORT_FILE).read_text().strip()
     except Exception:
         return ""
 
@@ -265,7 +265,8 @@ def load_tenants():
 def save_tenants(ts):
     os.makedirs(DATA_DIR, exist_ok=True)
     tmp = TENANTS_PATH + ".tmp"
-    json.dump({"tenants": ts}, open(tmp, "w"), indent=2, ensure_ascii=False)
+    with open(tmp, "w") as f:
+        json.dump({"tenants": ts}, f, indent=2, ensure_ascii=False)
     os.replace(tmp, TENANTS_PATH)
 
 
@@ -287,7 +288,8 @@ def human(n):
 
 def _lk_load():
     try:
-        return json.load(open(LOGIN_LOCK_PATH))
+        with open(LOGIN_LOCK_PATH) as f:
+            return json.load(f)
     except Exception:
         return {}
 
@@ -295,7 +297,9 @@ def _lk_load():
 def _lk_save(d):
     try:
         tmp = LOGIN_LOCK_PATH + ".tmp"
-        json.dump(d, open(tmp, "w")); os.replace(tmp, LOGIN_LOCK_PATH)
+        with open(tmp, 'w') as f:
+            json.dump(d, f)
+        os.replace(tmp, LOGIN_LOCK_PATH)
     except Exception:
         pass
 
@@ -510,6 +514,14 @@ def _xray_conf(tid):
 # tenant (its own config + own stats API), the per-node hy2 yamls, and the ufw
 # ports. Called whenever the tenant signature changes (see _collect_once).
 def apply_all(ts, do_redir=True):
+    # Keep login available even when a tenant's node or its firewall update fails.
+    redirect_error = None
+    if do_redir:
+        try:
+            _redir_sync([t.get('panel_port') for t in ts])
+        except ApplyError as exc:
+            # A redirect outage must not prevent applying quota limits or removing nodes.
+            redirect_error = exc
     os.makedirs(XRAY_DIR, exist_ok=True)
     live = {}
     for t in ts:
@@ -528,7 +540,7 @@ def apply_all(ts, do_redir=True):
         changed = (cur != cfg)
         if changed:
             tmp = path + ".tmp"
-            open(tmp, "w").write(cfg)
+            Path(tmp).write_text(cfg)
             try:
                 os.chmod(tmp, 0o640)
             except Exception:
@@ -614,8 +626,8 @@ def apply_all(ts, do_redir=True):
         _priv(op="ufw", action="delete", port=int(p), proto=proto)
     _ufw_set(desired)
 
-    if do_redir:
-        _redir_sync([t.get("panel_port") for t in ts])
+    if redirect_error:
+        raise redirect_error
     try:
         open(XRAY_SIG, "w").write(_sig(ts))
     except Exception:
@@ -749,7 +761,7 @@ def _recover_runtime():
                 units.extend(HY2_UNIT % _hy2_nid(t["id"], h["id"])
                              for h in t.get("hy2", []) if _on(h))
             if any(_run(["systemctl", "is-active", "--quiet", u]).returncode for u in units):
-                apply_all(ts)
+                apply_all(ts, do_redir=False)
         else:
             return
         if not _next_check:

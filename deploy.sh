@@ -243,6 +243,8 @@ apt-get install -y -qq --no-remove --no-install-recommends geoip-database python
     echo '[!] 系统源未提供传统 GeoIP 库，仍可使用本地 GeoLite2 数据库。'
 apt-get install -y -qq --no-remove --no-install-recommends python3-maxminddb >/dev/null 2>&1 || \
     echo '[!] 未能安装可选的 GeoLite2 读取模块，访问日志仍可使用。'
+apt-get install -y -qq --no-remove --no-install-recommends python3-babel iso-codes >/dev/null 2>&1 || \
+    echo '[!] 未能安装可选的地区名翻译库，部分归属地可能缺少中文名称。'
 pip3 install flask gunicorn --break-system-packages >/dev/null 2>&1 || pip3 install flask gunicorn >/dev/null 2>&1
 
 if [ ! -x /usr/local/bin/hysteria ]; then
@@ -380,10 +382,41 @@ else:
     print("[*] Preserving existing panel credentials")
 PYEOF
 
-install -m 0644 "$SCRIPT_DIR/mobile.css" "$SCRIPT_DIR/sidebar.js" "$SCRIPT_DIR/admin.js" "$SCRIPT_DIR/admin.html" "$DEST/"
+install -m 0644 "$SCRIPT_DIR/mobile.css" "$SCRIPT_DIR/sidebar.js" "$SCRIPT_DIR/admin.js" "$SCRIPT_DIR/admin.html" \
+    "$SCRIPT_DIR/subscriptions.js" "$DEST/"
 install -m 0600 "$SCRIPT_DIR/fail2ban_admin.py" "$SCRIPT_DIR/panel_tasks.py" \
-    "$SCRIPT_DIR/access_log.py" "$SCRIPT_DIR/limit_firewall.py" "$SCRIPT_DIR/node_firewall.py" "$DEST/"
+    "$SCRIPT_DIR/disk_admin.py" "$SCRIPT_DIR/login_retention.py" \
+    "$SCRIPT_DIR/access_log.py" "$SCRIPT_DIR/limit_firewall.py" "$SCRIPT_DIR/node_firewall.py" \
+    "$SCRIPT_DIR/subscriptions.py" "$SCRIPT_DIR/billing.py" "$DEST/"
+# Both panels share only the collection interval. Preserve it on upgrades.
+if [ ! -e /opt/huilang/billing.json ]; then
+    python3 -I - "$DEST" <<'BILLING_INIT'
+import sys
+sys.path.insert(0, sys.argv[1])
+import billing
+billing.save(5)
+BILLING_INIT
+fi
 install -m 0644 "$SCRIPT_DIR/huilang-tasks.service" "$SCRIPT_DIR/huilang-tasks.timer" /etc/systemd/system/
+# Keep certificate logs in a private directory even on hosts where syslog
+# owns /var/log. Never follow an existing symlink or take over someone else's files.
+python3 -I - <<'CERT_LOG_DIR'
+import os, stat
+path = '/var/log/huilang'
+try:
+    os.mkdir(path, 0o700)
+except FileExistsError:
+    pass
+fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+try:
+    info = os.fstat(fd)
+    if info.st_uid or info.st_mode & 0o022 or os.path.realpath(path) != path:
+        raise SystemExit('Unsafe certificate log directory: ' + path)
+    os.fchmod(fd, 0o700)
+finally:
+    os.close(fd)
+CERT_LOG_DIR
+install -m 0644 "$SCRIPT_DIR/huilang-maintenance.service" "$SCRIPT_DIR/huilang-maintenance.timer" /etc/systemd/system/
 cp "$SCRIPT_DIR/app.py" /opt/huilang/main/app.py
 cp "$SCRIPT_DIR/traffic_store.py" /opt/huilang/main/traffic_store.py
 chmod 600 /opt/huilang/main/panel_auth.json 2>/dev/null || true
@@ -581,8 +614,13 @@ if (len(listeners) == 1 and listeners[0].get('listen') == '127.0.0.1'
         all(rule.get('inboundTag') == [api['tag']] for rule in cfg.get('routing', {}).get('rules', [])
             if rule.get('outboundTag') == api['tag'])):
     services = api.setdefault('services', [])
-    if 'HandlerService' not in services:
-        services.append('HandlerService')
+    for name in ('HandlerService', 'StatsService'):
+        if name not in services:
+            services.append(name)
+    cfg.setdefault('stats', {})
+    policy = cfg.setdefault('policy', {})
+    policy.setdefault('system', {}).update(statsInboundUplink=True, statsInboundDownlink=True)
+    policy.setdefault('levels', {}).setdefault('0', {}).update(statsUserUplink=True, statsUserDownlink=True)
     tags = {ib.get('tag') for ib in inbounds}
     for ib in inbounds:
         if ib.get('protocol') == 'vless' and not ib.get('tag'):
@@ -622,10 +660,19 @@ if cfg != json.loads(original):
     cfg_path.write_text(json.dumps(cfg))
 XRAY_SYNC
 systemctl enable xray huilang-main >/dev/null 2>&1 || true
+# Quiesce the legacy collector before changing the on-disk totals format. Do
+# not replace the pre-migration backup when updating an already upgraded host.
+if [ "$FRESH" -eq 0 ]; then
+    systemctl stop huilang-main
+    if [ ! -e "$DEST/traffic_totals.pre-billing.json" ]; then
+        install -m 0600 /usr/local/etc/xray/traffic_totals.json "$DEST/traffic_totals.pre-billing.json"
+    fi
+fi
 # Restart also starts an inactive service, and picks up updated unit files.
 systemctl restart xray >/dev/null 2>&1 || true
 systemctl restart huilang-main >/dev/null 2>&1 || true
 systemctl enable --now huilang-tasks.timer
+systemctl enable --now huilang-maintenance.timer
 
 for i in 1 2 3 4 5 6 7 8; do
     if systemctl is-active --quiet xray && systemctl is-active --quiet huilang-main; then
@@ -637,17 +684,8 @@ done
 echo "${SERVER_IP}" > /opt/huilang/main/server_ip
 chmod 644 /opt/huilang/main/server_ip
 
-apt-get clean >/dev/null 2>&1 || true
-apt-get autoremove -y >/dev/null 2>&1 || true
-
-mkdir -p /etc/systemd/journald.conf.d
-cat > /etc/systemd/journald.conf.d/limits.conf << 'JDEOF'
-[Journal]
-SystemMaxUse=100M
-RuntimeMaxUse=20M
-JDEOF
-journalctl --vacuum-size=100M >/dev/null 2>&1 || true
-systemctl restart systemd-journald >/dev/null 2>&1 || true
+# Maintenance is scoped to HuiLang. Leave existing host log limits, archived
+# journals, package caches and packages owned by other services untouched.
 systemctl disable --now tuned >/dev/null 2>&1 || true
 
 echo ""
@@ -673,7 +711,7 @@ else
 fi
 echo ""
 
-echo -e "${GREEN}--- HuiLang Web Panel (v1.1.7) ---${NC}"
+echo -e "${GREEN}--- HuiLang Web Panel (v1.1.8) ---${NC}"
 echo -e "  URL:        ${YELLOW}https://${SERVER_IP}:${PANEL_PORT}${PANEL_PATH}/login${NC}"
 if [ "$AUTH_MISSING" -eq 1 ]; then
     printf '  Username:   %s\n' "$PANEL_USER"

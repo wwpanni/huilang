@@ -1,11 +1,13 @@
 """Run with python3 -B -m unittest discover -s tests -p test_panel_tasks.py."""
 
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from threading import Barrier, Event
@@ -30,7 +32,9 @@ class PanelTasksTest(unittest.TestCase):
         self.admin = Mock()
         self.admin.install.return_value = "已安装"
         self.admin.uninstall.return_value = "已卸载"
-        self.mocked(patch.dict(sys.modules, fail2ban_admin=self.admin))
+        self.disk = Mock()
+        self.disk.run_scheduled.return_value = "清理完成"
+        self.mocked(patch.dict(sys.modules, fail2ban_admin=self.admin, disk_admin=self.disk))
         self.start = self.mocked(patch.object(tasks.subprocess, "run"))
         self.start.return_value = subprocess.CompletedProcess([], 0, "", "")
 
@@ -53,7 +57,7 @@ class PanelTasksTest(unittest.TestCase):
         first = self.add(name="  规则；仅显示  ", command="not a command")
         self.assertEqual(self.latest(), dict(first, name="规则；仅显示", kind="firewall_save",
                          schedule="now", at="", weekday=0, enabled=True, next_run=info["now"],
-                         status="waiting", last_run="", message=""))
+                         status="waiting", last_run="", message="", items=[]))
         self.add("cert_renew")
         self.start.assert_not_called()
         tasks.run_due()
@@ -77,6 +81,97 @@ class PanelTasksTest(unittest.TestCase):
         self.assertEqual(logs[1]["name"], "规则；仅显示")
         self.assertEqual(logs[1]["time"], info["now"])
         self.assertEqual(logs[1]["status"], "success")
+
+    def test_cleanup_rejects_invalid_or_corrupt_items(self):
+        invalid = [None, [], "temp", {"temp": True}, [True], [[]], [{}], ["temp", "temp"],
+                   ["logs"], ["cache"], ["locks", "journal"], ["/tmp"], ["temp,cert"]]
+        for params in [{}, {"items": ["temp"], "path": "/tmp"}] + [{"items": i} for i in invalid]:
+            with self.subTest(params=params), self.assertRaises(ValueError):
+                self.add("disk_cleanup", **params)
+        self.assertEqual(tasks.snapshot()["tasks"], [])
+        self.add("disk_cleanup", items=["temp"])
+        with tasks._db(write=True) as db:
+            db.execute("UPDATE tasks SET items='temp,cache'")
+        tasks.run_due()
+        self.assertEqual(self.latest()["status"], "failed")
+        self.disk.run_scheduled.assert_not_called()
+        self.start.assert_not_called()
+
+    def test_cleanup_once_and_retry_use_saved_items_and_limit_messages(self):
+        items = ["temp", "cert", "locks"]
+        task = self.add("disk_cleanup", "once", at="2026-01-06T13:00", items=items)
+        self.assertEqual(self.latest()["name"], "磁盘清理")
+        self.assertEqual(self.latest()["items"], items)
+        self.disk.run_scheduled.side_effect = [RuntimeError("清理忙"), "好" * 600]
+        tasks.run_due()
+        self.disk.run_scheduled.assert_not_called()
+        self.at("2026-01-06 13:00")
+        tasks.run_due()
+        self.assertFalse(self.latest()["enabled"])
+        self.assertEqual(self.latest()["message"], "清理忙")
+        tasks.change("run", dict(task, items=["cache"]))
+        tasks.run_due()
+        self.assertEqual(self.disk.run_scheduled.call_args_list, [call(items), call(items)])
+        self.assertEqual(self.latest()["message"], "好" * 500)
+        logs = tasks.snapshot()["logs"]
+        self.assertEqual([log["status"] for log in logs], ["success", "failed"])
+        self.assertEqual(logs[0]["message"], "好" * 500)
+        self.start.assert_not_called()
+
+    def test_cleanup_recurring_pause_resume_and_failure(self):
+        daily = self.add("disk_cleanup", "daily", at="12:31", items=["cert"])
+        tasks.change("toggle", daily)
+        with self.assertRaisesRegex(ValueError, "启用"):
+            tasks.change("run", daily)
+        self.at("2026-01-05 12:31")
+        tasks.run_due()
+        self.disk.run_scheduled.assert_not_called()
+        tasks.change("toggle", daily)
+        tasks.change("run", daily)
+        self.add("disk_cleanup", "weekly", at="12:32", weekday=1, items=["locks", "temp"])
+        self.disk.run_scheduled.side_effect = ["成功", ValueError("暂不可用")]
+        self.at("2026-01-05 12:32")
+        tasks.run_due()
+        self.assertEqual(self.disk.run_scheduled.call_args_list, [call(["cert"]), call(["locks", "temp"])])
+        weekly, daily = tasks.snapshot()["tasks"]
+        self.assertEqual(daily["next_run"], "2026-01-06 12:31:00")
+        self.assertEqual(weekly["next_run"], "2026-01-12 12:32:00")
+        self.assertEqual(weekly["status"], "failed")
+        self.assertEqual(weekly["message"], "暂不可用")
+
+    def test_cleanup_concurrent_upgrade_preserves_existing_task_and_log(self):
+        old_id = "a" * 32
+        with closing(sqlite3.connect(tasks.DB_PATH)) as db, db:
+            db.execute("""CREATE TABLE tasks (id TEXT PRIMARY KEY, name TEXT, kind TEXT, schedule TEXT,
+                          at TEXT, weekday INTEGER, enabled INTEGER, next_run INTEGER,
+                          status TEXT, last_run INTEGER, message TEXT)""")
+            db.execute("CREATE TABLE logs (name TEXT, time INTEGER, status TEXT, message TEXT)")
+            db.execute("""INSERT INTO tasks VALUES (?, '旧任务', 'firewall_save', 'now', '', 0,
+                          0, NULL, 'success', 1, '已保存')""", (old_id,))
+            db.execute("INSERT INTO logs VALUES ('旧任务', 1, 'success', '已保存')")
+        before = tasks.snapshot()
+        self.assertEqual(before["tasks"][0]["items"], [])
+        barrier = Barrier(4)
+
+        def submit(_):
+            barrier.wait(timeout=5)
+            try:
+                tasks.change("add", dict(kind="disk_cleanup", schedule="now", items=["locks"]))
+                return True
+            except ValueError:
+                return False
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            self.assertEqual(sum(pool.map(submit, range(4))), 1)
+        after = tasks.snapshot()
+        self.assertEqual(after["tasks"][1:], before["tasks"])
+        self.assertEqual(after["logs"], before["logs"])
+        tasks.change("run", {"id": old_id})
+        tasks.run_due()
+        self.start.assert_called_once()
+        self.disk.run_scheduled.assert_called_once_with(["locks"])
+        self.assertEqual(self.latest()["message"], "清理完成")
+        self.assertEqual(tasks.snapshot()["logs"][2:], before["logs"])
 
     def test_once_delayed_and_manual_retry(self):
         install = self.add("install_fail2ban", "once", at="2026-01-06T13:00")

@@ -12,6 +12,7 @@ See README.md.
 """
 
 import json, os, functools, datetime, subprocess, uuid, shutil, secrets, sys, threading, time, re, hashlib, hmac, socket
+import base64
 import ipaddress
 import tempfile
 from pathlib import Path
@@ -19,40 +20,36 @@ from urllib.parse import quote, urlsplit
 sys.path.insert(0, os.path.dirname(__file__))
 from flask import Flask, Blueprint, request, session, redirect, url_for, render_template_string, jsonify
 import sqlite3
+import billing
 import traffic_store
 import fail2ban_admin
 import panel_tasks
 import access_log
 import limit_firewall
 import node_firewall
+import subscriptions
+import disk_admin
+import login_retention
 
 
 def atomic_write_json(path, data, keep=5, chmod=None, chown=None):
-    tmp_path = path + ".tmp"
-    with open(tmp_path, "w") as f:
+    with disk_admin.staged_file(Path(path)) as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
         f.flush()
         os.fsync(f.fileno())
-    if os.path.exists(path):
-        try:
-            ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d%H%M%S%f")
-            bak = path + ".bak." + ts
-            shutil.copy2(path, bak)
-        except Exception:
-            pass
-        try:
-            baks = sorted(
-                p for p in os.listdir(os.path.dirname(path))
-                if p.startswith(os.path.basename(path) + ".bak.")
-            )
-            for old in baks[:-keep]:
-                try:
+        if os.path.exists(path):
+            try:
+                ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d%H%M%S%f")
+                bak = path + ".bak." + ts
+                shutil.copy2(path, bak)
+                baks = sorted(
+                    p for p in os.listdir(os.path.dirname(path))
+                    if p.startswith(os.path.basename(path) + ".bak.")
+                )
+                for old in baks[:-keep]:
                     os.unlink(os.path.join(os.path.dirname(path), old))
-                except Exception:
-                    pass
-        except Exception:
-            pass
-    os.replace(tmp_path, path)
+            except OSError:
+                pass
     if chown is not None:
         try:
             os.chown(path, chown[0], chown[1])
@@ -147,6 +144,10 @@ app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
 def _security_headers(resp):
     if os.path.exists(TLS_CRT_FILE):
         resp.headers["Strict-Transport-Security"] = "max-age=31536000"
+    if request.endpoint in ('subscription_feed', 'panel.user_subscription'):
+        resp.headers['Cache-Control'] = 'private, no-store'
+        resp.headers['Referrer-Policy'] = 'no-referrer'
+        resp.headers['X-Robots-Tag'] = 'noindex, nofollow'
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["X-Frame-Options"] = "DENY"
     access_log.record_request('panel', request, resp, request.environ.get('SERVER_PORT'))
@@ -294,7 +295,7 @@ def _limit_update(mutator, *, sync_ports=False):
             except Exception:
                 # The account change is already durable. Do not invite a duplicate add.
                 app.logger.exception('Limit panel port sync failed; pending background retry')
-                return True, '租户变更已保存，但面板端口同步未确认。请勿重复创建，稍后重试访问；如仍打不开，请检查 Limit 服务和助手。'
+                return True, '租户变更已保存，但面板端口同步未确认。请勿重复创建，稍后重试访问；如仍打不开，请检查租户服务和助手。'
         return True, res
     except Exception as e:
         return False, str(e)
@@ -359,22 +360,23 @@ def _alloc_panel_port(ts, base_port):
             return p
     return 0
 
-def _limit_host():
-    # Prefer the configured server address. Never copy the installer's placeholder
-    # or a loopback address when public IP detection was unavailable.
-    for host in (_server_addr(), urlsplit(request.host_url).hostname):
-        if not host:
-            continue
-        try:
-            ip = ipaddress.ip_address(host)
-        except ValueError:
-            if len(host) <= 253 and re.fullmatch(r'(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}', host):
-                return host
-        else:
-            # Limit listens on IPv4 and its redirect rules use the IPv4 NAT table.
-            if ip.version == 4 and not (ip.is_loopback or ip.is_unspecified or ip.is_multicast):
-                return str(ip)
+def _server_host(host):
+    """Accept a domain or a usable IPv4 address, never a URL or installer placeholder."""
+    if not host:
+        return ''
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        if len(host) <= 253 and re.fullmatch(r'(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}', host):
+            return host
+    else:
+        if ip.version == 4 and not (ip.is_loopback or ip.is_unspecified or ip.is_multicast):
+            return str(ip)
     return ''
+
+
+def _limit_host():
+    return _server_host(_server_addr()) or _server_host(urlsplit(request.host_url).hostname)
 
 
 def _limit_login_url(host, port, path):
@@ -407,17 +409,12 @@ def _limit_view():
     out = []
     host = _limit_host()
     for t in _limit_load():
-        used = int(t.get("used_up", 0)) + int(t.get("used_down", 0))
-        q = int(t.get("quota_bytes", 0) or 0)
         pp = t.get("panel_port", "")
         out.append({"id": t.get("id", ""), "name": t.get("name", ""), "path": t.get("path", ""),
                     "user": t.get("user", ""), "pass": t.get("pass", ""), "port": pp,
                     "allowed_protocols": _tenant_protocols(t),
                     "addr": _limit_login_url(host, pp, t.get('path')),
-                    "exhausted": bool(t.get("exhausted")),
-                    "quota_gb": (round(q / 1073741824, 2) if q else 0),
-                    "used_h": human_bytes(used), "quota_h": human_bytes(q),
-                    "pct": (min(100, int(used * 100 / q)) if q else 0)})
+                    **billing.usage(t, human_bytes)})
     return out
 
 _limit_state_cache = {"t": 0.0, "on": False}
@@ -448,9 +445,9 @@ def _pause_limit():
                     "clear"], check=True, timeout=20)
     for name in ["huilang-limit.service", *units]:
         if _limit_ctl("show", "-p", "ActiveState", "--value", name).strip() not in ("inactive", "failed"):
-            raise RuntimeError("Limit stop failed")
+            raise RuntimeError("租户服务停止失败")
         if _limit_ctl("show", "-p", "UnitFileState", "--value", name).strip().startswith("enabled"):
-            raise RuntimeError("Limit disable failed")
+            raise RuntimeError("租户服务自启未关闭")
 
 
 def _switch_limit(on):
@@ -478,7 +475,7 @@ def _switch_limit(on):
                     break
                 time.sleep(0.25)
             else:
-                raise RuntimeError("Limit runtime not ready")
+                raise RuntimeError("租户服务尚未就绪")
             _limit_ctl("is-active", "--quiet", "huilang-limit")
             _limit_ctl("is-enabled", "--quiet", "huilang-limit")
         except Exception:
@@ -850,6 +847,7 @@ APP_DIR = Path(__file__).resolve().parent
 BASE_CSS += (APP_DIR / 'mobile.css').read_text(encoding='utf-8')
 SIDEBAR_JS = (APP_DIR / 'sidebar.js').read_text(encoding='utf-8')
 ADMIN_JS = (APP_DIR / 'admin.js').read_text(encoding='utf-8')
+SUBSCRIPTION_JS = (APP_DIR / 'subscriptions.js').read_text(encoding='utf-8')
 ADMIN_PAGES = (APP_DIR / 'admin.html').read_text(encoding='utf-8')
 
 LOGIN_HTML = """
@@ -888,7 +886,16 @@ QRLIB = r'''/**
 var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],f={},c=function(t,r){o=function(t){for(var r=new Array(t),e=0;e<t;e+=1){r[e]=new Array(t);for(var n=0;n<t;n+=1)r[e][n]=null}return r}(i=4*e+17),l(0,0),l(i-7,0),l(0,i-7),s(),h(),d(t,r),e>=7&&v(t),null==a&&(a=p(e,n,u)),w(a,r)},l=function(t,r){for(var e=-1;e<=7;e+=1)if(!(t+e<=-1||i<=t+e))for(var n=-1;n<=7;n+=1)r+n<=-1||i<=r+n||(o[t+e][r+n]=0<=e&&e<=6&&(0==n||6==n)||0<=n&&n<=6&&(0==e||6==e)||2<=e&&e<=4&&2<=n&&n<=4)},h=function(){for(var t=8;t<i-8;t+=1)null==o[t][6]&&(o[t][6]=t%2==0);for(var r=8;r<i-8;r+=1)null==o[6][r]&&(o[6][r]=r%2==0)},s=function(){for(var t=B.getPatternPosition(e),r=0;r<t.length;r+=1)for(var n=0;n<t.length;n+=1){var i=t[r],a=t[n];if(null==o[i][a])for(var u=-2;u<=2;u+=1)for(var f=-2;f<=2;f+=1)o[i+u][a+f]=-2==u||2==u||-2==f||2==f||0==u&&0==f}},v=function(t){for(var r=B.getBCHTypeNumber(e),n=0;n<18;n+=1){var a=!t&&1==(r>>n&1);o[Math.floor(n/3)][n%3+i-8-3]=a}for(n=0;n<18;n+=1){a=!t&&1==(r>>n&1);o[n%3+i-8-3][Math.floor(n/3)]=a}},d=function(t,r){for(var e=n<<3|r,a=B.getBCHTypeInfo(e),u=0;u<15;u+=1){var f=!t&&1==(a>>u&1);u<6?o[u][8]=f:u<8?o[u+1][8]=f:o[i-15+u][8]=f}for(u=0;u<15;u+=1){f=!t&&1==(a>>u&1);u<8?o[8][i-u-1]=f:u<9?o[8][15-u-1+1]=f:o[8][15-u-1]=f}o[i-8][8]=!t},w=function(t,r){for(var e=-1,n=i-1,a=7,u=0,f=B.getMaskFunction(r),c=i-1;c>0;c-=2)for(6==c&&(c-=1);;){for(var g=0;g<2;g+=1)if(null==o[n][c-g]){var l=!1;u<t.length&&(l=1==(t[u]>>>a&1)),f(n,c-g)&&(l=!l),o[n][c-g]=l,-1==(a-=1)&&(u+=1,a=7)}if((n+=e)<0||i<=n){n-=e,e=-e;break}}},p=function(t,r,e){for(var n=A.getRSBlocks(t,r),o=b(),i=0;i<e.length;i+=1){var a=e[i];o.put(a.getMode(),4),o.put(a.getLength(),B.getLengthInBits(a.getMode(),t)),a.write(o)}var u=0;for(i=0;i<n.length;i+=1)u+=n[i].dataCount;if(o.getLengthInBits()>8*u)throw"code length overflow. ("+o.getLengthInBits()+">"+8*u+")";for(o.getLengthInBits()+4<=8*u&&o.put(0,4);o.getLengthInBits()%8!=0;)o.putBit(!1);for(;!(o.getLengthInBits()>=8*u||(o.put(236,8),o.getLengthInBits()>=8*u));)o.put(17,8);return function(t,r){for(var e=0,n=0,o=0,i=new Array(r.length),a=new Array(r.length),u=0;u<r.length;u+=1){var f=r[u].dataCount,c=r[u].totalCount-f;n=Math.max(n,f),o=Math.max(o,c),i[u]=new Array(f);for(var g=0;g<i[u].length;g+=1)i[u][g]=255&t.getBuffer()[g+e];e+=f;var l=B.getErrorCorrectPolynomial(c),h=k(i[u],l.getLength()-1).mod(l);for(a[u]=new Array(l.getLength()-1),g=0;g<a[u].length;g+=1){var s=g+h.getLength()-a[u].length;a[u][g]=s>=0?h.getAt(s):0}}var v=0;for(g=0;g<r.length;g+=1)v+=r[g].totalCount;var d=new Array(v),w=0;for(g=0;g<n;g+=1)for(u=0;u<r.length;u+=1)g<i[u].length&&(d[w]=i[u][g],w+=1);for(g=0;g<o;g+=1)for(u=0;u<r.length;u+=1)g<a[u].length&&(d[w]=a[u][g],w+=1);return d}(o,n)};f.addData=function(t,r){var e=null;switch(r=r||"Byte"){case"Numeric":e=M(t);break;case"Alphanumeric":e=x(t);break;case"Byte":e=m(t);break;case"Kanji":e=L(t);break;default:throw"mode:"+r}u.push(e),a=null},f.isDark=function(t,r){if(t<0||i<=t||r<0||i<=r)throw t+","+r;return o[t][r]},f.getModuleCount=function(){return i},f.make=function(){if(e<1){for(var t=1;t<40;t++){for(var r=A.getRSBlocks(t,n),o=b(),i=0;i<u.length;i++){var a=u[i];o.put(a.getMode(),4),o.put(a.getLength(),B.getLengthInBits(a.getMode(),t)),a.write(o)}var g=0;for(i=0;i<r.length;i++)g+=r[i].dataCount;if(o.getLengthInBits()<=8*g)break}e=t}c(!1,function(){for(var t=0,r=0,e=0;e<8;e+=1){c(!0,e);var n=B.getLostPoint(f);(0==e||t>n)&&(t=n,r=e)}return r}())},f.createTableTag=function(t,r){t=t||2;var e="";e+='<table style="',e+=" border-width: 0px; border-style: none;",e+=" border-collapse: collapse;",e+=" padding: 0px; margin: "+(r=void 0===r?4*t:r)+"px;",e+='">',e+="<tbody>";for(var n=0;n<f.getModuleCount();n+=1){e+="<tr>";for(var o=0;o<f.getModuleCount();o+=1)e+='<td style="',e+=" border-width: 0px; border-style: none;",e+=" border-collapse: collapse;",e+=" padding: 0px; margin: 0px;",e+=" width: "+t+"px;",e+=" height: "+t+"px;",e+=" background-color: ",e+=f.isDark(n,o)?"#000000":"#ffffff",e+=";",e+='"/>';e+="</tr>"}return e+="</tbody>",e+="</table>"},f.createSvgTag=function(t,r,e,n){var o={};"object"==typeof arguments[0]&&(t=(o=arguments[0]).cellSize,r=o.margin,e=o.alt,n=o.title),t=t||2,r=void 0===r?4*t:r,(e="string"==typeof e?{text:e}:e||{}).text=e.text||null,e.id=e.text?e.id||"qrcode-description":null,(n="string"==typeof n?{text:n}:n||{}).text=n.text||null,n.id=n.text?n.id||"qrcode-title":null;var i,a,u,c,g=f.getModuleCount()*t+2*r,l="";for(c="l"+t+",0 0,"+t+" -"+t+",0 0,-"+t+"z ",l+='<svg version="1.1" xmlns="http://www.w3.org/2000/svg"',l+=o.scalable?"":' width="'+g+'px" height="'+g+'px"',l+=' viewBox="0 0 '+g+" "+g+'" ',l+=' preserveAspectRatio="xMinYMin meet"',l+=n.text||e.text?' role="img" aria-labelledby="'+y([n.id,e.id].join(" ").trim())+'"':"",l+=">",l+=n.text?'<title id="'+y(n.id)+'">'+y(n.text)+"</title>":"",l+=e.text?'<description id="'+y(e.id)+'">'+y(e.text)+"</description>":"",l+='<rect width="100%" height="100%" fill="white" cx="0" cy="0"/>',l+='<path d="',a=0;a<f.getModuleCount();a+=1)for(u=a*t+r,i=0;i<f.getModuleCount();i+=1)f.isDark(a,i)&&(l+="M"+(i*t+r)+","+u+c);return l+='" stroke="transparent" fill="black"/>',l+="</svg>"},f.createDataURL=function(t,r){t=t||2,r=void 0===r?4*t:r;var e=f.getModuleCount()*t+2*r,n=r,o=e-r;return I(e,e,(function(r,e){if(n<=r&&r<o&&n<=e&&e<o){var i=Math.floor((r-n)/t),a=Math.floor((e-n)/t);return f.isDark(a,i)?0:1}return 1}))},f.createImgTag=function(t,r,e){t=t||2,r=void 0===r?4*t:r;var n=f.getModuleCount()*t+2*r,o="";return o+="<img",o+=' src="',o+=f.createDataURL(t,r),o+='"',o+=' width="',o+=n,o+='"',o+=' height="',o+=n,o+='"',e&&(o+=' alt="',o+=y(e),o+='"'),o+="/>"};var y=function(t){for(var r="",e=0;e<t.length;e+=1){var n=t.charAt(e);switch(n){case"<":r+="&lt;";break;case">":r+="&gt;";break;case"&":r+="&amp;";break;case'"':r+="&quot;";break;default:r+=n}}return r};return f.createASCII=function(t,r){if((t=t||1)<2)return function(t){t=void 0===t?2:t;var r,e,n,o,i,a=1*f.getModuleCount()+2*t,u=t,c=a-t,g={"██":"█","█ ":"▀"," █":"▄","  ":" "},l={"██":"▀","█ ":"▀"," █":" ","  ":" "},h="";for(r=0;r<a;r+=2){for(n=Math.floor((r-u)/1),o=Math.floor((r+1-u)/1),e=0;e<a;e+=1)i="█",u<=e&&e<c&&u<=r&&r<c&&f.isDark(n,Math.floor((e-u)/1))&&(i=" "),u<=e&&e<c&&u<=r+1&&r+1<c&&f.isDark(o,Math.floor((e-u)/1))?i+=" ":i+="█",h+=t<1&&r+1>=c?l[i]:g[i];h+="\n"}return a%2&&t>0?h.substring(0,h.length-a-1)+Array(a+1).join("▀"):h.substring(0,h.length-1)}(r);t-=1,r=void 0===r?2*t:r;var e,n,o,i,a=f.getModuleCount()*t+2*r,u=r,c=a-r,g=Array(t+1).join("██"),l=Array(t+1).join("  "),h="",s="";for(e=0;e<a;e+=1){for(o=Math.floor((e-u)/t),s="",n=0;n<a;n+=1)i=1,u<=n&&n<c&&u<=e&&e<c&&f.isDark(o,Math.floor((n-u)/t))&&(i=0),s+=i?g:l;for(o=0;o<t;o+=1)h+=s+"\n"}return h.substring(0,h.length-1)},f.renderTo2dContext=function(t,r){r=r||2;for(var e=f.getModuleCount(),n=0;n<e;n++)for(var o=0;o<e;o++)t.fillStyle=f.isDark(n,o)?"black":"white",t.fillRect(n*r,o*r,r,r)},f};t.stringToBytes=(t.stringToBytesFuncs={default:function(t){for(var r=[],e=0;e<t.length;e+=1){var n=t.charCodeAt(e);r.push(255&n)}return r}}).default,t.createStringToBytes=function(t,r){var e=function(){for(var e=S(t),n=function(){var t=e.read();if(-1==t)throw"eof";return t},o=0,i={};;){var a=e.read();if(-1==a)break;var u=n(),f=n()<<8|n();i[String.fromCharCode(a<<8|u)]=f,o+=1}if(o!=r)throw o+" != "+r;return i}(),n="?".charCodeAt(0);return function(t){for(var r=[],o=0;o<t.length;o+=1){var i=t.charCodeAt(o);if(i<128)r.push(i);else{var a=e[t.charAt(o)];"number"==typeof a?(255&a)==a?r.push(a):(r.push(a>>>8),r.push(255&a)):r.push(n)}}return r}};var r,e,n,o,i,a=1,u=2,f=4,c=8,g={L:1,M:0,Q:3,H:2},l=0,h=1,s=2,v=3,d=4,w=5,p=6,y=7,B=(r=[[],[6,18],[6,22],[6,26],[6,30],[6,34],[6,22,38],[6,24,42],[6,26,46],[6,28,50],[6,30,54],[6,32,58],[6,34,62],[6,26,46,66],[6,26,48,70],[6,26,50,74],[6,30,54,78],[6,30,56,82],[6,30,58,86],[6,34,62,90],[6,28,50,72,94],[6,26,50,74,98],[6,30,54,78,102],[6,28,54,80,106],[6,32,58,84,110],[6,30,58,86,114],[6,34,62,90,118],[6,26,50,74,98,122],[6,30,54,78,102,126],[6,26,52,78,104,130],[6,30,56,82,108,134],[6,34,60,86,112,138],[6,30,58,86,114,142],[6,34,62,90,118,146],[6,30,54,78,102,126,150],[6,24,50,76,102,128,154],[6,28,54,80,106,132,158],[6,32,58,84,110,136,162],[6,26,54,82,110,138,166],[6,30,58,86,114,142,170]],e=1335,n=7973,i=function(t){for(var r=0;0!=t;)r+=1,t>>>=1;return r},(o={}).getBCHTypeInfo=function(t){for(var r=t<<10;i(r)-i(e)>=0;)r^=e<<i(r)-i(e);return 21522^(t<<10|r)},o.getBCHTypeNumber=function(t){for(var r=t<<12;i(r)-i(n)>=0;)r^=n<<i(r)-i(n);return t<<12|r},o.getPatternPosition=function(t){return r[t-1]},o.getMaskFunction=function(t){switch(t){case l:return function(t,r){return(t+r)%2==0};case h:return function(t,r){return t%2==0};case s:return function(t,r){return r%3==0};case v:return function(t,r){return(t+r)%3==0};case d:return function(t,r){return(Math.floor(t/2)+Math.floor(r/3))%2==0};case w:return function(t,r){return t*r%2+t*r%3==0};case p:return function(t,r){return(t*r%2+t*r%3)%2==0};case y:return function(t,r){return(t*r%3+(t+r)%2)%2==0};default:throw"bad maskPattern:"+t}},o.getErrorCorrectPolynomial=function(t){for(var r=k([1],0),e=0;e<t;e+=1)r=r.multiply(k([1,C.gexp(e)],0));return r},o.getLengthInBits=function(t,r){if(1<=r&&r<10)switch(t){case a:return 10;case u:return 9;case f:case c:return 8;default:throw"mode:"+t}else if(r<27)switch(t){case a:return 12;case u:return 11;case f:return 16;case c:return 10;default:throw"mode:"+t}else{if(!(r<41))throw"type:"+r;switch(t){case a:return 14;case u:return 13;case f:return 16;case c:return 12;default:throw"mode:"+t}}},o.getLostPoint=function(t){for(var r=t.getModuleCount(),e=0,n=0;n<r;n+=1)for(var o=0;o<r;o+=1){for(var i=0,a=t.isDark(n,o),u=-1;u<=1;u+=1)if(!(n+u<0||r<=n+u))for(var f=-1;f<=1;f+=1)o+f<0||r<=o+f||0==u&&0==f||a==t.isDark(n+u,o+f)&&(i+=1);i>5&&(e+=3+i-5)}for(n=0;n<r-1;n+=1)for(o=0;o<r-1;o+=1){var c=0;t.isDark(n,o)&&(c+=1),t.isDark(n+1,o)&&(c+=1),t.isDark(n,o+1)&&(c+=1),t.isDark(n+1,o+1)&&(c+=1),0!=c&&4!=c||(e+=3)}for(n=0;n<r;n+=1)for(o=0;o<r-6;o+=1)t.isDark(n,o)&&!t.isDark(n,o+1)&&t.isDark(n,o+2)&&t.isDark(n,o+3)&&t.isDark(n,o+4)&&!t.isDark(n,o+5)&&t.isDark(n,o+6)&&(e+=40);for(o=0;o<r;o+=1)for(n=0;n<r-6;n+=1)t.isDark(n,o)&&!t.isDark(n+1,o)&&t.isDark(n+2,o)&&t.isDark(n+3,o)&&t.isDark(n+4,o)&&!t.isDark(n+5,o)&&t.isDark(n+6,o)&&(e+=40);var g=0;for(o=0;o<r;o+=1)for(n=0;n<r;n+=1)t.isDark(n,o)&&(g+=1);return e+=Math.abs(100*g/r/r-50)/5*10},o),C=function(){for(var t=new Array(256),r=new Array(256),e=0;e<8;e+=1)t[e]=1<<e;for(e=8;e<256;e+=1)t[e]=t[e-4]^t[e-5]^t[e-6]^t[e-8];for(e=0;e<255;e+=1)r[t[e]]=e;var n={glog:function(t){if(t<1)throw"glog("+t+")";return r[t]},gexp:function(r){for(;r<0;)r+=255;for(;r>=256;)r-=255;return t[r]}};return n}();function k(t,r){if(void 0===t.length)throw t.length+"/"+r;var e=function(){for(var e=0;e<t.length&&0==t[e];)e+=1;for(var n=new Array(t.length-e+r),o=0;o<t.length-e;o+=1)n[o]=t[o+e];return n}(),n={getAt:function(t){return e[t]},getLength:function(){return e.length},multiply:function(t){for(var r=new Array(n.getLength()+t.getLength()-1),e=0;e<n.getLength();e+=1)for(var o=0;o<t.getLength();o+=1)r[e+o]^=C.gexp(C.glog(n.getAt(e))+C.glog(t.getAt(o)));return k(r,0)},mod:function(t){if(n.getLength()-t.getLength()<0)return n;for(var r=C.glog(n.getAt(0))-C.glog(t.getAt(0)),e=new Array(n.getLength()),o=0;o<n.getLength();o+=1)e[o]=n.getAt(o);for(o=0;o<t.getLength();o+=1)e[o]^=C.gexp(C.glog(t.getAt(o))+r);return k(e,0).mod(t)}};return n}var A=function(){var t=[[1,26,19],[1,26,16],[1,26,13],[1,26,9],[1,44,34],[1,44,28],[1,44,22],[1,44,16],[1,70,55],[1,70,44],[2,35,17],[2,35,13],[1,100,80],[2,50,32],[2,50,24],[4,25,9],[1,134,108],[2,67,43],[2,33,15,2,34,16],[2,33,11,2,34,12],[2,86,68],[4,43,27],[4,43,19],[4,43,15],[2,98,78],[4,49,31],[2,32,14,4,33,15],[4,39,13,1,40,14],[2,121,97],[2,60,38,2,61,39],[4,40,18,2,41,19],[4,40,14,2,41,15],[2,146,116],[3,58,36,2,59,37],[4,36,16,4,37,17],[4,36,12,4,37,13],[2,86,68,2,87,69],[4,69,43,1,70,44],[6,43,19,2,44,20],[6,43,15,2,44,16],[4,101,81],[1,80,50,4,81,51],[4,50,22,4,51,23],[3,36,12,8,37,13],[2,116,92,2,117,93],[6,58,36,2,59,37],[4,46,20,6,47,21],[7,42,14,4,43,15],[4,133,107],[8,59,37,1,60,38],[8,44,20,4,45,21],[12,33,11,4,34,12],[3,145,115,1,146,116],[4,64,40,5,65,41],[11,36,16,5,37,17],[11,36,12,5,37,13],[5,109,87,1,110,88],[5,65,41,5,66,42],[5,54,24,7,55,25],[11,36,12,7,37,13],[5,122,98,1,123,99],[7,73,45,3,74,46],[15,43,19,2,44,20],[3,45,15,13,46,16],[1,135,107,5,136,108],[10,74,46,1,75,47],[1,50,22,15,51,23],[2,42,14,17,43,15],[5,150,120,1,151,121],[9,69,43,4,70,44],[17,50,22,1,51,23],[2,42,14,19,43,15],[3,141,113,4,142,114],[3,70,44,11,71,45],[17,47,21,4,48,22],[9,39,13,16,40,14],[3,135,107,5,136,108],[3,67,41,13,68,42],[15,54,24,5,55,25],[15,43,15,10,44,16],[4,144,116,4,145,117],[17,68,42],[17,50,22,6,51,23],[19,46,16,6,47,17],[2,139,111,7,140,112],[17,74,46],[7,54,24,16,55,25],[34,37,13],[4,151,121,5,152,122],[4,75,47,14,76,48],[11,54,24,14,55,25],[16,45,15,14,46,16],[6,147,117,4,148,118],[6,73,45,14,74,46],[11,54,24,16,55,25],[30,46,16,2,47,17],[8,132,106,4,133,107],[8,75,47,13,76,48],[7,54,24,22,55,25],[22,45,15,13,46,16],[10,142,114,2,143,115],[19,74,46,4,75,47],[28,50,22,6,51,23],[33,46,16,4,47,17],[8,152,122,4,153,123],[22,73,45,3,74,46],[8,53,23,26,54,24],[12,45,15,28,46,16],[3,147,117,10,148,118],[3,73,45,23,74,46],[4,54,24,31,55,25],[11,45,15,31,46,16],[7,146,116,7,147,117],[21,73,45,7,74,46],[1,53,23,37,54,24],[19,45,15,26,46,16],[5,145,115,10,146,116],[19,75,47,10,76,48],[15,54,24,25,55,25],[23,45,15,25,46,16],[13,145,115,3,146,116],[2,74,46,29,75,47],[42,54,24,1,55,25],[23,45,15,28,46,16],[17,145,115],[10,74,46,23,75,47],[10,54,24,35,55,25],[19,45,15,35,46,16],[17,145,115,1,146,116],[14,74,46,21,75,47],[29,54,24,19,55,25],[11,45,15,46,46,16],[13,145,115,6,146,116],[14,74,46,23,75,47],[44,54,24,7,55,25],[59,46,16,1,47,17],[12,151,121,7,152,122],[12,75,47,26,76,48],[39,54,24,14,55,25],[22,45,15,41,46,16],[6,151,121,14,152,122],[6,75,47,34,76,48],[46,54,24,10,55,25],[2,45,15,64,46,16],[17,152,122,4,153,123],[29,74,46,14,75,47],[49,54,24,10,55,25],[24,45,15,46,46,16],[4,152,122,18,153,123],[13,74,46,32,75,47],[48,54,24,14,55,25],[42,45,15,32,46,16],[20,147,117,4,148,118],[40,75,47,7,76,48],[43,54,24,22,55,25],[10,45,15,67,46,16],[19,148,118,6,149,119],[18,75,47,31,76,48],[34,54,24,34,55,25],[20,45,15,61,46,16]],r=function(t,r){var e={};return e.totalCount=t,e.dataCount=r,e},e={};return e.getRSBlocks=function(e,n){var o=function(r,e){switch(e){case g.L:return t[4*(r-1)+0];case g.M:return t[4*(r-1)+1];case g.Q:return t[4*(r-1)+2];case g.H:return t[4*(r-1)+3];default:return}}(e,n);if(void 0===o)throw"bad rs block @ typeNumber:"+e+"/errorCorrectionLevel:"+n;for(var i=o.length/3,a=[],u=0;u<i;u+=1)for(var f=o[3*u+0],c=o[3*u+1],l=o[3*u+2],h=0;h<f;h+=1)a.push(r(c,l));return a},e}(),b=function(){var t=[],r=0,e={getBuffer:function(){return t},getAt:function(r){var e=Math.floor(r/8);return 1==(t[e]>>>7-r%8&1)},put:function(t,r){for(var n=0;n<r;n+=1)e.putBit(1==(t>>>r-n-1&1))},getLengthInBits:function(){return r},putBit:function(e){var n=Math.floor(r/8);t.length<=n&&t.push(0),e&&(t[n]|=128>>>r%8),r+=1}};return e},M=function(t){var r=a,e=t,n={getMode:function(){return r},getLength:function(t){return e.length},write:function(t){for(var r=e,n=0;n+2<r.length;)t.put(o(r.substring(n,n+3)),10),n+=3;n<r.length&&(r.length-n==1?t.put(o(r.substring(n,n+1)),4):r.length-n==2&&t.put(o(r.substring(n,n+2)),7))}},o=function(t){for(var r=0,e=0;e<t.length;e+=1)r=10*r+i(t.charAt(e));return r},i=function(t){if("0"<=t&&t<="9")return t.charCodeAt(0)-"0".charCodeAt(0);throw"illegal char :"+t};return n},x=function(t){var r=u,e=t,n={getMode:function(){return r},getLength:function(t){return e.length},write:function(t){for(var r=e,n=0;n+1<r.length;)t.put(45*o(r.charAt(n))+o(r.charAt(n+1)),11),n+=2;n<r.length&&t.put(o(r.charAt(n)),6)}},o=function(t){if("0"<=t&&t<="9")return t.charCodeAt(0)-"0".charCodeAt(0);if("A"<=t&&t<="Z")return t.charCodeAt(0)-"A".charCodeAt(0)+10;switch(t){case" ":return 36;case"$":return 37;case"%":return 38;case"*":return 39;case"+":return 40;case"-":return 41;case".":return 42;case"/":return 43;case":":return 44;default:throw"illegal char :"+t}};return n},m=function(r){var e=f,n=t.stringToBytes(r),o={getMode:function(){return e},getLength:function(t){return n.length},write:function(t){for(var r=0;r<n.length;r+=1)t.put(n[r],8)}};return o},L=function(r){var e=c,n=t.stringToBytesFuncs.SJIS;if(!n)throw"sjis not supported.";!function(){var t=n("友");if(2!=t.length||38726!=(t[0]<<8|t[1]))throw"sjis not supported."}();var o=n(r),i={getMode:function(){return e},getLength:function(t){return~~(o.length/2)},write:function(t){for(var r=o,e=0;e+1<r.length;){var n=(255&r[e])<<8|255&r[e+1];if(33088<=n&&n<=40956)n-=33088;else{if(!(57408<=n&&n<=60351))throw"illegal char at "+(e+1)+"/"+n;n-=49472}n=192*(n>>>8&255)+(255&n),t.put(n,13),e+=2}if(e<r.length)throw"illegal char at "+(e+1)}};return i},D=function(){var t=[],r={writeByte:function(r){t.push(255&r)},writeShort:function(t){r.writeByte(t),r.writeByte(t>>>8)},writeBytes:function(t,e,n){e=e||0,n=n||t.length;for(var o=0;o<n;o+=1)r.writeByte(t[o+e])},writeString:function(t){for(var e=0;e<t.length;e+=1)r.writeByte(t.charCodeAt(e))},toByteArray:function(){return t},toString:function(){var r="";r+="[";for(var e=0;e<t.length;e+=1)e>0&&(r+=","),r+=t[e];return r+="]"}};return r},S=function(t){var r=t,e=0,n=0,o=0,i={read:function(){for(;o<8;){if(e>=r.length){if(0==o)return-1;throw"unexpected end of file./"+o}var t=r.charAt(e);if(e+=1,"="==t)return o=0,-1;t.match(/^\s$/)||(n=n<<6|a(t.charCodeAt(0)),o+=6)}var i=n>>>o-8&255;return o-=8,i}},a=function(t){if(65<=t&&t<=90)return t-65;if(97<=t&&t<=122)return t-97+26;if(48<=t&&t<=57)return t-48+52;if(43==t)return 62;if(47==t)return 63;throw"c:"+t};return i},I=function(t,r,e){for(var n=function(t,r){var e=t,n=r,o=new Array(t*r),i={setPixel:function(t,r,n){o[r*e+t]=n},write:function(t){t.writeString("GIF87a"),t.writeShort(e),t.writeShort(n),t.writeByte(128),t.writeByte(0),t.writeByte(0),t.writeByte(0),t.writeByte(0),t.writeByte(0),t.writeByte(255),t.writeByte(255),t.writeByte(255),t.writeString(","),t.writeShort(0),t.writeShort(0),t.writeShort(e),t.writeShort(n),t.writeByte(0);var r=a(2);t.writeByte(2);for(var o=0;r.length-o>255;)t.writeByte(255),t.writeBytes(r,o,255),o+=255;t.writeByte(r.length-o),t.writeBytes(r,o,r.length-o),t.writeByte(0),t.writeString(";")}},a=function(t){for(var r=1<<t,e=1+(1<<t),n=t+1,i=u(),a=0;a<r;a+=1)i.add(String.fromCharCode(a));i.add(String.fromCharCode(r)),i.add(String.fromCharCode(e));var f,c,g,l=D(),h=(f=l,c=0,g=0,{write:function(t,r){if(t>>>r!=0)throw"length over";for(;c+r>=8;)f.writeByte(255&(t<<c|g)),r-=8-c,t>>>=8-c,g=0,c=0;g|=t<<c,c+=r},flush:function(){c>0&&f.writeByte(g)}});h.write(r,n);var s=0,v=String.fromCharCode(o[s]);for(s+=1;s<o.length;){var d=String.fromCharCode(o[s]);s+=1,i.contains(v+d)?v+=d:(h.write(i.indexOf(v),n),i.size()<4095&&(i.size()==1<<n&&(n+=1),i.add(v+d)),v=d)}return h.write(i.indexOf(v),n),h.write(e,n),h.flush(),l.toByteArray()},u=function(){var t={},r=0,e={add:function(n){if(e.contains(n))throw"dup key:"+n;t[n]=r,r+=1},size:function(){return r},indexOf:function(r){return t[r]},contains:function(r){return void 0!==t[r]}};return e};return i}(t,r),o=0;o<r;o+=1)for(var i=0;i<t;i+=1)n.setPixel(i,o,e(i,o));var a=D();n.write(a);for(var u=function(){var t=0,r=0,e=0,n="",o={},i=function(t){n+=String.fromCharCode(a(63&t))},a=function(t){if(t<0);else{if(t<26)return 65+t;if(t<52)return t-26+97;if(t<62)return t-52+48;if(62==t)return 43;if(63==t)return 47}throw"n:"+t};return o.writeByte=function(n){for(t=t<<8|255&n,r+=8,e+=1;r>=6;)i(t>>>r-6),r-=6},o.flush=function(){if(r>0&&(i(t<<6-r),t=0,r=0),e%3!=0)for(var o=3-e%3,a=0;a<o;a+=1)n+="="},o.toString=function(){return n},o}(),f=a.toByteArray(),c=0;c<f.length;c+=1)u.writeByte(f[c]);return u.flush(),"data:image/gif;base64,"+u};return t}();qrcode.stringToBytesFuncs["UTF-8"]=function(t){return function(t){for(var r=[],e=0;e<t.length;e++){var n=t.charCodeAt(e);n<128?r.push(n):n<2048?r.push(192|n>>6,128|63&n):n<55296||n>=57344?r.push(224|n>>12,128|n>>6&63,128|63&n):(e++,n=65536+((1023&n)<<10|1023&t.charCodeAt(e)),r.push(240|n>>18,128|n>>12&63,128|n>>6&63,128|63&n))}return r}(t)},function(t){"function"==typeof define&&define.amd?define([],t):"object"==typeof exports&&(module.exports=t())}((function(){return qrcode}));
 //# sourceMappingURL=/sm/26b4b0d0b1e283d6b3ec9857ac597d7a60c76ac17be1ef4c965f03086de426bb.map'''
 
-USER_PANEL_HTML = r"""  <div class="panel" id="clients-panel">
+METER_HTML = r"""
+{% macro meter(row, kind, key) -%}
+<td data-label="流量" class="usage-cell" data-meter="{{ kind }}" data-key="{{ key }}">
+  <div><span class="traffic-up">↑ {{ row.up }}</span> <span class="traffic-down">↓ {{ row.down }}</span></div>
+  <strong>合计 <span class="traffic-total">{{ row.total }}</span></strong>
+</td>
+{%- endmacro %}
+"""
+
+USER_PANEL_HTML = METER_HTML + r"""  <div class="panel" id="clients-panel">
     <div class="panel-head">
       <span>用户</span>
       <span class="count">{{ clients|length }}</span>
@@ -896,7 +903,7 @@ USER_PANEL_HTML = r"""  <div class="panel" id="clients-panel">
     </div>
     {% if clients %}
     <table>
-      <thead><tr><th>用户</th><th>绑定节点</th><th>流量（上传/下载）</th><th>状态</th><th>操作</th></tr></thead>
+      <thead><tr><th>用户</th><th>绑定节点</th><th>流量</th><th>状态</th><th>操作</th></tr></thead>
       <tbody>
       {% for c in clients %}
       <tr class="{{ 'paused' if c.status == 'paused' else '' }}" data-cid="{{ c.id }}" data-type="user" data-admin="{{ '1' if c.is_admin else '' }}">
@@ -910,10 +917,7 @@ USER_PANEL_HTML = r"""  <div class="panel" id="clients-panel">
             {% endfor %}
           </div>
         </td>
-        <td data-label="流量">
-          <span class="traffic-up">↑ {{ c.up }}</span><br>
-          <span class="traffic-down">↓ {{ c.down }}</span>
-        </td>
+        {{ meter(c, 'user', c.id) }}
         <td class="row-state">
           {% if c.status == 'paused' %}
             <span class="tag status-pause">已暂停</span>
@@ -926,6 +930,7 @@ USER_PANEL_HTML = r"""  <div class="panel" id="clients-panel">
             <button type="button" class="btn-sm" onclick="openAddNodeModal(this.closest('tr').dataset.cid)">节点</button>
             <button type="button" class="btn-sm" onclick="exportUserYaml(this.closest('tr').dataset.cid)" title="导出该用户名下所有启用节点（mihomo/Clash YAML）">导出YAML</button>
             <button type="button" class="btn-sm" onclick="exportUserLink(this.closest('tr').dataset.cid)" title="复制标准分享链接（vless:// / hysteria2://）">复制链接</button>
+            <button type="button" class="btn-sm" onclick="openSubscription(this)" aria-haspopup="dialog">复制订阅</button>
             <button type="button" class="btn-sm" data-label="{{ c.label }}" onclick="showUserQR(this.closest('tr').dataset.cid,this.dataset.label)" title="显示节点二维码">二维码</button>
             <form class="async-form" method="post" action="{{ url_for('panel.user_toggle', name=c.id) }}" style="margin:0;">
               <input type="hidden" name="disabled" value="{{ '0' if c.status == 'paused' else '1' }}">
@@ -954,7 +959,7 @@ USER_PANEL_HTML = r"""  <div class="panel" id="clients-panel">
   </div>
 """
 
-PANEL_HTML = r"""
+PANEL_HTML = METER_HTML + r"""
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>HuiLang</title>
@@ -966,7 +971,7 @@ PANEL_HTML = r"""
   <div class="brand" id="page-title">概览</div>
   <div class="top-actions">
     <button type="button" class="theme-btn" id="themeBtn" onclick="toggleTheme()" title="切换日夜主题">☾</button>
-    <span class="tag mono" title="版本">v1.1.7</span>
+    <span class="tag mono" title="版本">v1.1.8</span>
     <a class="logout-link" href="javascript:void(0)" onclick="openPwModal()">修改账号</a>
     <a class="logout-link" href="{{ url_for('panel.logout') }}">退出登录</a>
   </div>
@@ -1001,6 +1006,7 @@ PANEL_HTML = r"""
       </div>
     </div>
     <div id="restart-msg" class="flash-msg" style="display:none;"></div>
+    <div class="ops-bar disk-alert" id="disk-alert" role="status" hidden><span></span><a href="#disk">查看磁盘占用 →</a></div>
     <div class="sv-grid">
       <div class="sv-gauge-cell">
         <div class="gauge" id="g-cpu" style="--p:0;"><span id="g-cpu-t">0%</span></div>
@@ -1025,10 +1031,22 @@ PANEL_HTML = r"""
       <div class="kv"><div class="k">系统负载</div><div class="v" id="sv-load">—</div></div>
       <div class="kv"><div class="k">连接数</div><div class="v"><span id="sv-tcp">0</span> tcp · <span id="sv-udp">0</span> udp</div></div>
       <div class="kv"><div class="k">实时速度</div><div class="v stat-inline"><span class="traffic-up">↑ <span id="sv-net-up">0 B/s</span></span><span class="traffic-down">↓ <span id="sv-net-down">0 B/s</span></span></div></div>
-      <div class="kv"><div class="k">节点服务流量 <span class="note">累计</span></div><div class="v stat-inline"><span class="traffic-up">↑ <span id="sv-tot-up">0</span></span><span class="traffic-down">↓ <span id="sv-tot-down">0</span></span></div></div>
+      <div class="kv"><div class="k">主面板流量 <span class="note">用户与转发</span></div><div class="v stat-inline"><span class="traffic-up">↑ <span id="sv-tot-up">0</span></span><span class="traffic-down">↓ <span id="sv-tot-down">0</span></span></div></div>
       <div class="kv"><div class="k">网卡总流量 <span class="note">自开机</span></div><div class="v stat-inline"><span class="traffic-up">↑ <span id="sv-nic-up">0</span></span><span class="traffic-down">↓ <span id="sv-nic-down">0</span></span></div></div>
       <div class="kv"><div class="k">最后刷新</div><div class="v" id="sv-tick">—</div></div>
     </div>
+    <div class="ops-bar usage-summary"><span>主面板流量合计 <b id="sv-total">—</b></span><a class="rate-link" href="#billing">流量统计设置</a></div>
+  </div>
+
+  <div class="panel" id="billing-panel" hidden>
+    <div class="panel-head">流量统计设置</div>
+    <form class="async-form" id="billingForm" method="post" action="{{ url_for('panel.admin_billing') }}">
+      <label for="billing-interval">主面板和租户采集间隔（秒）</label>
+      <input type="number" id="billing-interval" min="1" max="30" name="interval" value="{{ interval }}" required>
+      <p>每轮采集结束后等待 1–30 秒，建议 5 秒。采集越频繁，服务器负担越大。超额停用存在采集延迟。</p>
+      <div class="billing-note">流量合计 = 上传 + 下载。租户的所有节点和转发共用一个配额，网卡流量不计入配额。<br>可在「<a href="#tenants">租户 → 调整配额</a>」修改上限。</div>
+      <button type="submit" class="btn-sm">保存设置</button>
+    </form>
   </div>
 
 {% if error %}
@@ -1044,9 +1062,9 @@ PANEL_HTML = r"""
     {% if nodes %}
     <table>
       <colgroup>
-        <col style="width:12%"><col style="width:10%"><col style="width:16%"><col style="width:28%"><col style="width:10%"><col style="width:24%">
+        <col style="width:13%"><col style="width:8%"><col style="width:14%"><col style="width:20%"><col style="width:19%"><col style="width:10%"><col style="width:16%">
       </colgroup>
-      <thead><tr><th>名称</th><th>端口</th><th>安全 · 网络</th><th>SNI</th><th>状态</th><th>操作</th></tr></thead>
+      <thead><tr><th>名称</th><th>端口</th><th>安全 · 网络</th><th>SNI</th><th>流量</th><th>状态</th><th>操作</th></tr></thead>
       <tbody>
       {% for n in nodes %}
       <tr class="{{ 'paused' if n.status == 'paused' else '' }}">
@@ -1054,6 +1072,7 @@ PANEL_HTML = r"""
         <td class="mono" data-label="端口">{{ n.port }}</td>
         <td data-label="安全 · 网络">{{ n.security }} · {{ n.network }}</td>
         <td class="mono" data-label="SNI">{{ n.sni }}</td>
+        {{ meter(n, 'vless', n.tag) }}
         <td class="row-state">
           {% if n.status == 'paused' %}
             <span class="tag status-pause">已暂停</span>
@@ -1093,9 +1112,9 @@ PANEL_HTML = r"""
     {% if hy2_nodes %}
     <table>
       <colgroup>
-        <col style="width:12%"><col style="width:10%"><col style="width:16%"><col style="width:28%"><col style="width:10%"><col style="width:24%">
+        <col style="width:13%"><col style="width:8%"><col style="width:14%"><col style="width:20%"><col style="width:19%"><col style="width:10%"><col style="width:16%">
       </colgroup>
-      <thead><tr><th>名称</th><th>端口</th><th>安全 · 网络</th><th>SNI</th><th>状态</th><th>操作</th></tr></thead>
+      <thead><tr><th>名称</th><th>端口</th><th>安全 · 网络</th><th>SNI</th><th>流量</th><th>状态</th><th>操作</th></tr></thead>
       <tbody>
       {% for h in hy2_nodes %}
       <tr data-hy2-id="{{ h.id }}" class="{{ 'paused' if not h.enabled else '' }}">
@@ -1103,6 +1122,7 @@ PANEL_HTML = r"""
         <td class="mono" data-label="端口">{{ h.port }}</td>
         <td data-label="安全 · 网络">{{ h.security }} · {{ h.network }}</td>
         <td class="mono" data-label="SNI">{{ h.sni }}</td>
+        {{ meter(h, 'hy2', h.id) }}
         <td class="row-state">
           {% if h.enabled and h.awaiting_user %}
             <span class="tag status-pause">待绑定用户</span>
@@ -1154,10 +1174,7 @@ PANEL_HTML = r"""
         <td class="mono" data-label="本机端口">{{ f.listen_port }}</td>
         <td class="mono" data-label="目标">{{ f.target_ip }}:{{ f.target_port }}</td>
         <td class="mono" data-label="协议">{{ f.proto }}</td>
-        <td data-label="流量">
-          <span class="traffic-up">↑ {{ f.up }}</span><br>
-          <span class="traffic-down">↓ {{ f.down }}</span>
-        </td>
+        {{ meter(f, 'fwd', f.id) }}
         <td class="row-state">
           {% if f.enabled %}
             <span class="tag status-run">运行中</span>
@@ -1203,9 +1220,10 @@ PANEL_HTML = r"""
       .limit-switch input:checked + .limit-slider:before{transform:translateX(20px);}
     </style>
     <div class="panel-head">
-      <span>Limit 租户管理</span>
+      <span>租户管理</span>
       <span style="flex:1;"></span>
-      <label class="limit-switch" title="开启 / 关闭 limit用户管理">
+      <label for="limitToggle" class="switch-label">租户总开关</label>
+      <label class="limit-switch" title="开启 / 关闭租户服务">
         <input type="checkbox" id="limitToggle" {% if limit_on %}checked{% endif %}>
         <span class="limit-slider"></span>
       </label>
@@ -1213,7 +1231,7 @@ PANEL_HTML = r"""
     <div id="tenant-access" class="ops-bar limit-access" aria-live="polite"></div>
     <div id="admin-body"{% if not limit_on %} style="display:none;"{% endif %}>
       <div class="ops-bar tenant-create"><button type="button" class="btn-sm" onclick="openTenantModal()">+ 创建租户</button>
-        <span>共 {{ tenants|length }} 个租户 · 云安全组需允许授权来源访问对应入口。</span>
+        <span>共 {{ tenants|length }} 个租户 · 云安全组需允许授权来源访问对应入口。</span><a class="rate-link" href="#billing">流量统计设置</a>
       </div>
       {% if tenants %}
       <div class="admin-scroll">
@@ -1221,23 +1239,28 @@ PANEL_HTML = r"""
         <thead><tr><th>名称</th><th>可创建</th><th>入口端口</th><th>账号</th><th>流量</th><th>状态</th><th>操作</th></tr></thead>
         <tbody>
         {% for t in tenants %}
-        <tr class="{{ 'paused' if t.exhausted else '' }}">
+        <tr data-tenant="{{ t.id }}" data-level="{{ t.level }}" class="{{ 'paused' if t.exhausted else '' }}">
           <td class="tenant-label">{{ t.name }}</td>
           <td data-label="可创建"><div class="tenant-grants">{% for k in t.allowed_protocols %}<span>{{ protocol_labels[k] }}</span>{% else %}不允许新增{% endfor %}</div></td>
           <td class="mono" data-label="入口端口">{% if t.addr %}<a href="{{ t.addr }}" target="_blank" rel="noopener noreferrer" title="打开租户登录页">{{ t.port }} ↗</a>{% else %}{{ t.port }}{% endif %}<small class="limit-route" data-entry="{{ t.port }}"></small></td>
           <td class="mono" data-label="账号">{{ t.user }}</td>
-          <td data-label="流量">{{ t.used_h }} / {{ t.quota_h }} ({{ t.pct }}%)</td>
-          <td class="row-state">{% if t.exhausted %}<span class="tag status-pause">已耗尽</span>{% else %}<span class="tag status-run">正常</span>{% endif %}</td>
+          <td data-label="流量" class="tenant-usage">
+            <div class="tenant-actual">↑ {{ t.up_h }} · ↓ {{ t.down_h }}</div>
+            <strong class="tenant-total">已用 {{ t.used_h }} / {{ t.quota_h }}</strong>
+            <div class="tenant-gauge"><span style="width:{{ t.pct }}%"></span></div>
+            <span class="tenant-left">{{ t.pct }}% · 剩余 {{ t.remaining_h }}</span>
+          </td>
+          <td class="row-state"><span class="tag {{ 'status-pause' if t.exhausted or not t.enabled else 'status-run' }}">{{ t.status }}</span></td>
           <td>
             <div class="row-actions">
               <button type="button" class="btn-sm-reset" data-addr="{{ t.addr }}" onclick="copyText(this.dataset.addr,'已复制地址')">复制地址</button>
               <button type="button" class="btn-sm-reset" data-password="{{ t.pass }}" onclick="copyText(this.dataset.password,'已复制密码')">复制密码</button>
               <button type="button" class="btn-sm-reset" data-name="{{ t.name }}" data-action="{{ url_for('panel.admin_protocols', tid=t.id) }}" data-grants="{{ t.allowed_protocols|join(',') }}" onclick="openTenantModal(this)">创建权限</button>
-              <button type="button" class="btn-sm-reset" data-name="{{ t.name }}" data-id="{{ t.id }}" data-gb="{{ t.quota_gb }}" onclick="openQuotaModal(this.dataset.id,this.dataset.name,this.dataset.gb)">调整配额</button>
-              <form class="async-form" method="post" action="{{ url_for('panel.admin_reset', tid=t.id) }}" style="margin:0;">
+              <button type="button" class="btn-sm-reset" data-name="{{ t.name }}" data-id="{{ t.id }}" data-gb="{{ t.quota_gb }}" data-used="{{ t.used_gb }}" onclick="openQuotaModal(this.dataset)">调整配额</button>
+              <form class="async-form" method="post" action="{{ url_for('panel.admin_reset', tid=t.id) }}" style="margin:0;" data-confirm="清零租户 {{ t.name }} 的所有上传和下载用量？因配额耗尽而停止的节点将恢复。">
                 <button type="submit" class="btn-sm-warn">重置</button>
               </form>
-              <form class="async-form" method="post" action="{{ url_for('panel.admin_delete', tid=t.id) }}" style="margin:0;" data-confirm="删除limit用户 {{ t.name }} 及其全部节点/中转？">
+              <form class="async-form" method="post" action="{{ url_for('panel.admin_delete', tid=t.id) }}" style="margin:0;" data-confirm="删除租户 {{ t.name }} 及其全部节点/中转？">
                 <button type="submit" class="btn-sm-danger">删除</button>
               </form>
             </div>
@@ -1252,7 +1275,7 @@ PANEL_HTML = r"""
       {% endif %}
     </div>
   </div>
-""" + USER_PANEL_HTML + r"""
+""" + USER_PANEL_HTML[len(METER_HTML):] + r"""
 {% endif %}
   <div class="panel" id="fw-panel">
     <div class="panel-head">
@@ -1356,6 +1379,7 @@ PANEL_HTML = r"""
       <div id="tenantFields" class="form-grid">
         <div><label for="tenantName">租户名称</label><input id="tenantName" name="name" maxlength="60" required autocomplete="off"></div>
         <div><label for="tenantQuota">总流量配额（GB）</label><input id="tenantQuota" name="quota_gb" type="number" step="any" min="0.01" required inputmode="decimal"></div>
+        <div class="full quota-preview" role="status"></div>
       </div>
       <fieldset class="tenant-options">
         <legend>允许租户创建</legend>
@@ -1375,9 +1399,12 @@ PANEL_HTML = r"""
     <form method="post" id="quotaForm" class="async-form">
       <div class="form-grid">
         <div class="full">
-          <label>总流量配额（GB）</label>
-          <input type="number" inputmode="numeric" name="quota_gb" id="quota-gb" min="1" step="1" required autocomplete="off">
-          <div class="hint">调整后立即生效：用量低于新配额会自动恢复，达到或超过则立即停用。</div>
+          <label for="quota-gb">总流量配额（GB）</label>
+          <input type="number" inputmode="decimal" name="quota_gb" id="quota-gb" min="0.01" step="any" required autocomplete="off">
+        </div>
+        <div class="full">
+          <div class="quota-preview" role="status"></div>
+          <div class="hint">已用流量为上传与下载之和。达到配额后自动停用节点和转发；增加到高于已用量后自动恢复。</div>
         </div>
       </div>
       <div class="modal-actions" style="margin-top:18px;">
@@ -1520,6 +1547,35 @@ PANEL_HTML = r"""
   </div>
 </div>
 
+<div class="modal-backdrop" id="subscription-modal" role="dialog" aria-modal="true" aria-labelledby="sub-title">
+  <div class="modal-box">
+    <h3 id="sub-title">复制订阅</h3>
+    <div id="sub-status" class="hint" role="status"></div>
+    <form id="sub-form" hidden>
+      <fieldset id="sub-options">
+        <div class="sub-scopes">
+          <label><input type="radio" name="scope" value="all" checked>全部可用节点</label>
+          <label><input type="radio" name="scope" value="selected">指定节点</label>
+        </div>
+        <p id="sub-scope-info" class="hint"></p>
+        <div class="node-check-list" id="sub-nodes"></div>
+        <label class="sub-format">订阅格式<select id="sub-format">
+          <option value="base64">通用订阅（Base64）</option>
+          <option value="clash">Clash / Mihomo（节点 YAML）</option>
+        </select></label>
+        <p class="hint">持有链接即可获取节点配置，请勿公开分享。撤销链接不会清除客户端已下载的配置。</p>
+      </fieldset>
+      <details id="sub-grants" hidden>
+        <summary></summary><div id="sub-grant-list"></div>
+      </details>
+    </form>
+    <div class="modal-actions">
+      <button type="button" class="btn-cancel" id="sub-close">关闭</button>
+      <button type="submit" class="btn-sm" id="sub-copy" form="sub-form" disabled>复制订阅链接</button>
+    </div>
+  </div>
+</div>
+
 <div class="modal-backdrop" id="hy2PassModal">
   <div class="modal-box">
     <h3>修改 uuid/密码</h3>
@@ -1535,7 +1591,7 @@ PANEL_HTML = r"""
             <input type="text" name="newpass" id="hp-pass" required autocomplete="off" spellcheck="false" style="flex:1;min-width:0;font-family:'SFMono-Regular',Consolas,monospace;">
             <button type="button" class="btn-sm-reset" onclick="genUuidPass()" style="flex-shrink:0;margin-top:0;" title="自动生成 UUID 格式密码">生成</button>
           </div>
-          <div class="hint">点「生成」随机生成 UUID；此值将同时作为该用户的 VLESS-REALITY UUID 与各 Hysteria2 节点密码。</div>
+          <div class="hint">点「生成」随机生成 UUID；此值将同时作为该用户的 VLESS-REALITY UUID 与各 Hysteria2 节点密码。修改后原订阅链接将失效。</div>
         </div>
       </div>
       <div class="modal-actions">
@@ -1690,6 +1746,19 @@ async function genKeys(){
     }
   } catch (e) {}
 }
+function quotaPreview(form){
+  const gb = Number(form.elements.quota_gb.value);
+  const used = Number(form.dataset.used || 0);
+  const available = Math.max(0, gb - used);
+  const hint = form.querySelector('.quota-preview');
+  const fmt = n => n.toLocaleString('zh-CN',{useGrouping:false,maximumFractionDigits:3});
+  hint.textContent = form.id === 'tenantForm' ? '所有节点与转发共用配额，上传和下载各计一次。' :
+    '已用 ' + fmt(used) + ' GB。' + (gb > 0 ? (gb <= used ? '配额已用尽，节点和转发将停用。' : '剩余约 ' + fmt(available) + ' GB。') : '');
+  hint.classList.toggle('depleted', gb > 0 && gb <= used);
+}
+for (const form of [$('tenantForm'), $('quotaForm')]) {
+  form.addEventListener('input', () => quotaPreview(form));
+}
 function openTenantModal(button){
   const form = $('tenantForm');
   form.reset();
@@ -1697,17 +1766,20 @@ function openTenantModal(button){
   $('tenantTitle').textContent = button ? '创建权限 · ' + button.dataset.name : '创建租户';
   $('tenantSubmit').textContent = button ? '保存权限' : '创建租户';
   $('tenantFields').hidden = !!button;
-  $('tenantFields').querySelectorAll('input').forEach(el => el.disabled = !!button);
+  $('tenantFields').querySelectorAll('input,select').forEach(el => el.disabled = !!button);
+  quotaPreview(form);
   const allowed = button ? button.dataset.grants.split(',') : [];
   form.querySelectorAll('[name=allowed_protocols]').forEach(el => el.checked = allowed.includes(el.value));
   $('tenantModal').classList.add('open');
   form.querySelector('input:enabled').focus();
 }
-function openQuotaModal(tid, name, gb){
+function openQuotaModal({id, name, gb, used}){
   const f = $('quotaForm');
-  f.action = APIBASE + 'admin/setquota/' + tid;
+  f.action = APIBASE + 'admin/setquota/' + id;
   $('quotaModalTitle').textContent = '调整配额 · ' + name;
   $('quota-gb').value = gb || '';
+  f.dataset.used = used;
+  quotaPreview(f);
   $('quotaModal').classList.add('open');
 }
 function openVlessModal(){
@@ -1970,8 +2042,8 @@ async function asyncPost(form){
     const response = await fetch(form.action, {
       method: 'POST', credentials: 'same-origin', headers: adminHeaders, body
     });
-    if (!response.ok) throw new Error('HTTP ' + response.status);
     const data = await response.json();
+    if (!response.ok) { showToastErr(data.msg || ('HTTP ' + response.status)); return; }
     closeOpenModal();
     updatePanel(data);
     delete form._intent;
@@ -2106,7 +2178,7 @@ function renderRules(rules){
       rules.forEach(function(r){
         var mine = FW.ip && (r.from || '').replace(' (v6)', '') === FW.ip;
         var to = fwEsc(r.to), from = fwEsc(r.from);
-        if (r.limit_shared) to += '<small class="limit-route">Limit 租户共享端口</small>';
+        if (r.limit_shared) to += '<small class="limit-route">租户共享端口</small>';
         var editable = r.action === 'ALLOW' && r.direction === 'IN' && /^\d+(\/(tcp|udp))?$/.test(r.to);
         var cmt = r.comment || '';
         const parts = /^HL (.+) · ((?:管理员|租户):.+)$/.exec(cmt);
@@ -2165,7 +2237,7 @@ function fwDelete(n){
   const rule = FW.rules.find(r => r.num === n);
   if (!rule) return loadFirewall();
   const warning = rule.limit_shared && ['ALLOW','LIMIT'].includes(rule.action) ?
-    `这是 Limit 租户共享端口 ${rule.limit_shared} 的放行规则，删除后可能导致所有租户无法登录。请先确认有其他放行策略。` : '此操作只删除该条规则。';
+    `这是租户共享端口 ${rule.limit_shared} 的放行规则，删除后可能导致所有租户无法登录。请先确认有其他放行策略。` : '此操作只删除该条规则。';
   if (!confirm(`确定删除 UFW 规则 #${n}？\n${rule.action} ${rule.direction} · ${rule.from} → ${rule.to}\n${warning}`)) return;
   const fd = new FormData();
   fd.append('num', n);
@@ -2217,7 +2289,11 @@ async function pollStatus(){
     function comb(o){ return fmtB(o.used) + ' / ' + fmtB(o.total); }
     setGauge('g-mem', pct(d.mem), pct(d.mem).toFixed(1) + '%');   setT('g-mem-sub', comb(d.mem));
     setGauge('g-swap', pct(d.swap), pct(d.swap).toFixed(1) + '%'); setT('g-swap-sub', comb(d.swap));
-    setGauge('g-disk', pct(d.disk), pct(d.disk).toFixed(1) + '%'); setT('g-disk-sub', comb(d.disk));
+    const diskPct = d.disk.percent ?? pct(d.disk);
+    setGauge('g-disk', diskPct, diskPct.toFixed(1) + '%'); setT('g-disk-sub', comb(d.disk));
+    const alert = $('disk-alert');
+    alert.hidden = !d.disk_warning;
+    alert.querySelector('span').textContent = d.disk_warning || '';
     const vs = d.xray || {};
     var xst = vs.running ? 'Running' : 'Stopped';
     if (!vs.running && svXrayWasRunning && Date.now() - svXrayWasRunning < 12000) xst = '重启中…';
@@ -2230,6 +2306,7 @@ async function pollStatus(){
     setT('sv-tcp', d.tcpCount); setT('sv-udp', d.udpCount);
     setT('sv-net-up', fmtB(d.netIO.up) + '/s'); setT('sv-net-down', fmtB(d.netIO.down) + '/s');
     setT('sv-tot-up', fmtB(d.totTraffic.up));  setT('sv-tot-down', fmtB(d.totTraffic.down));
+    setT('sv-total', fmtB(d.totTraffic.up + d.totTraffic.down));
     setT('sv-nic-up', fmtB(d.netTraffic.sent)); setT('sv-nic-down', fmtB(d.netTraffic.recv));
     const now = new Date();
     const p2 = x => (x < 10 ? '0' : '') + x;
@@ -2263,6 +2340,7 @@ async function doRestart(ep, label){
 setInterval(() => { if (!document.hidden && !$('sys-status').hidden) pollStatus(); }, 5000);
 </script>
 <script>""" + ADMIN_JS + r"""</script>
+<script>""" + SUBSCRIPTION_JS + r"""</script>
 <script>""" + SIDEBAR_JS + r"""</script>
 
 </body></html>
@@ -2301,12 +2379,41 @@ def admin_api(f):
     return wrapper
 
 
-def _admin_data(*, flags=()):
+def _admin_data(*, flags=(), allow_items=False):
     data = request.get_json(silent=True)
+    if allow_items and isinstance(data, dict) and 'items' in data:
+        items = data.pop('items')
+        if data.get('kind') != 'disk_cleanup' or data.get('action') != 'add':
+            raise ValueError('清理范围仅用于创建磁盘清理任务')
+        disk_admin.validate_items(items)
+    else:
+        items = None
     if not isinstance(data, dict) or not all(
             type(v) is bool if k in flags else type(v) in (str, int) for k, v in data.items()):
         raise ValueError('无效的操作参数')
+    if items is not None:
+        data['items'] = items
     return data
+
+
+@panel.route('/disk/scan', methods=['POST'])
+@admin_api
+def disk_scan():
+    return jsonify(ok=True, **disk_admin.scan())
+
+
+@panel.route('/disk/policy', methods=['POST'])
+@admin_api
+def disk_policy():
+    disk_admin.save_policy(request.get_json(silent=True))
+    return jsonify(ok=True, msg='已保存面板清理策略')
+
+
+@panel.route('/disk/clean', methods=['POST'])
+@admin_api
+def disk_clean():
+    result = disk_admin.run_manual(request.get_json(silent=True))
+    return jsonify(ok=True, result=result, msg=result['message'])
 
 
 @panel.route('/tasks/list', methods=['POST'])
@@ -2322,7 +2429,7 @@ def tasks_list():
 @panel.route('/tasks/change', methods=['POST'])
 @admin_api
 def tasks_change():
-    data = _admin_data(flags=('confirm_uninstall',))
+    data = _admin_data(flags=('confirm_uninstall',), allow_items=True)
     action = data.pop('action', '')
     msg = panel_tasks.change(action, data)
     if action == 'run' or (action == 'add' and data.get('schedule') == 'now'):
@@ -2483,13 +2590,10 @@ def gather_status():
     except Exception:
         pass
 
-    try:
-        vfs = os.statvfs("/")
-        total = vfs.f_blocks * vfs.f_frsize
-        avail = vfs.f_bavail * vfs.f_frsize
-        st["disk"] = {"used": max(total - avail, 0), "total": total}
-    except Exception:
-        pass
+    volumes = disk_admin.volumes()
+    if volumes and '/' in volumes[0]['paths'] and volumes[0]['total']:
+        st['disk'] = {k: volumes[0][k] for k in ('used', 'total', 'percent')}
+    st['disk_warning'] = '；'.join(v['warning'] for v in volumes if v['warning'])
 
     try:
         with open("/proc/loadavg") as f:
@@ -2535,9 +2639,15 @@ def human_bytes(n):
         n /= 1024
     return f"{n:.1f}PB"
 
+def _traffic_view(row):
+    up, down = row.get('up', 0), row.get('down', 0)
+    return dict(up=human_bytes(up), down=human_bytes(down), total=human_bytes(up + down))
+
+
 def _usage_of(traffic, name):
     """用户的用量 = vless 计数(name) + hy2 计数(name_hy2)。
     用户可能只有 vless、只有 hy2、或两者都有，有什么就算什么。"""
+    name = traffic_store.user_key(name)
     a = traffic.get(name) or {}
     b = traffic.get(name + "_hy2") or {}
     return {"up": int(a.get("up", 0)) + int(b.get("up", 0)),
@@ -2775,6 +2885,7 @@ def _prune_user_bindings(users, proto, node):
         new_bs = [b for b in bs if not (b.get("proto") == proto and str(b.get("node")) == str(node))]
         if len(new_bs) != len(bs):
             u["bindings"] = new_bs
+            subscriptions.prune(u)
             changed = True
     return changed
 
@@ -3340,86 +3451,6 @@ def is_real_node(inbound):
 def real_node_inbounds(inbounds):
     return [(i, ib) for i, ib in enumerate(inbounds) if is_real_node(ib)]
 
-def _login_lock_load():
-    try:
-        with open(LOGIN_LOCK_PATH) as f:
-            data = json.load(f)
-        if not isinstance(data, dict):
-            data = {}
-    except Exception:
-        data = {}
-    now = time.time()
-    changed = False
-    for k in list(data):
-        rec = data[k]
-        try:
-            if isinstance(rec, dict) and (rec.get("locked_until") or 0) <= now and (rec.get("fails") or 0) < LOGIN_LOCK_FAIL_LIMIT:
-                pass
-        except Exception:
-            data.pop(k, None)
-            changed = True
-    if not data:
-        data = {}
-    return data
-
-def _login_lock_ctx():
-    """跨 worker 互斥（gunicorn 2 进程共享文件锁）。非 Linux 环境降级为无锁。"""
-    try:
-        import fcntl
-        lf = open(LOGIN_LOCK_PATH + ".lock", "w")
-        fcntl.flock(lf, fcntl.LOCK_EX)
-        return lf
-    except Exception:
-        return None
-
-def _login_lock_mutate(fn):
-    lf = _login_lock_ctx()
-    try:
-        return fn()
-    finally:
-        if lf is not None:
-            try:
-                lf.close()
-            except Exception:
-                pass
-
-def _login_lock_left(ip, user):
-    """剩余锁定秒数；未锁定返回 0。"""
-    now = time.time()
-    rec = _login_lock_load().get("%s|%s" % (ip, user))
-    if not isinstance(rec, dict):
-        return 0
-    return max(0, int((rec.get("locked_until") or 0) - now))
-
-def _login_lock_fail(ip, user):
-    """记录一次失败；达到阈值写入锁定时间。返回当前剩余锁定秒数（0=未锁定）。"""
-    now = time.time()
-    key = "%s|%s" % (ip, user)
-    def _do():
-        data = _login_lock_load()
-        rec = data.get(key)
-        if not isinstance(rec, dict):
-            rec = {"fails": 0, "locked_until": 0}
-        if (rec.get("locked_until") or 0) <= now:
-            rec["fails"] = (rec.get("fails") or 0) + 1
-            if rec["fails"] >= LOGIN_LOCK_FAIL_LIMIT:
-                rec["locked_until"] = now + LOGIN_LOCK_SECONDS
-                rec["fails"] = 0
-        data[key] = rec
-        atomic_write_json(LOGIN_LOCK_PATH, data, keep=1)
-        return rec
-    return max(0, int(_login_lock_mutate(_do).get("locked_until") - now))
-
-def _login_lock_clear(ip, user):
-    """登录成功清除该组合的计数与锁定。"""
-    key = "%s|%s" % (ip, user)
-    def _do():
-        data = _login_lock_load()
-        if key in data:
-            data.pop(key, None)
-            atomic_write_json(LOGIN_LOCK_PATH, data, keep=1)
-    _login_lock_mutate(_do)
-
 def _fmt_lock_left(sec):
     sec = int(sec)
     h, m = divmod(sec, 3600)
@@ -3437,23 +3468,25 @@ def login():
         ip = request.remote_addr or "?"
         user = (request.form.get("username") or "").strip()
         pw = request.form.get("password") or ""
-        left = _login_lock_left(ip, user)
-        if left > 0:
-            error = "该 IP 的账号 %s 已锁定，剩余 %s 自动解锁" % (user, _fmt_lock_left(left))
-        else:
-            au, ah = _auth()
-            if au and user == au and _verify_pw(pw, ah):
-                _login_lock_clear(ip, user)
-                session["logged_in"] = True
-                session.permanent = True
-                session["last_activity"] = time.time()
-                return redirect(url_for("panel.index"))
-            left = _login_lock_fail(ip, user)
+        if len(user) > 64:
+            return render_template_string(LOGIN_HTML, error="用户名或密码错误")
+        key = "%s|%s" % (ip, user)
+        try:
+            left = login_retention.left(LOGIN_LOCK_PATH, key)
             if left > 0:
-                error = ("密码错误已达 %d 次，该 IP 的账号 %s 已锁定 6 小时，"
-                         "到时自动解锁" % (LOGIN_LOCK_FAIL_LIMIT, user))
+                error = "该 IP 的账号 %s 已锁定，剩余 %s 自动解锁" % (user, _fmt_lock_left(left))
             else:
-                error = "用户名或密码错误"
+                au, ah = _auth()
+                if au and user == au and _verify_pw(pw, ah) and login_retention.clear(LOGIN_LOCK_PATH, key):
+                    session["logged_in"] = True
+                    session.permanent = True
+                    session["last_activity"] = time.time()
+                    return redirect(url_for("panel.index"))
+                left = login_retention.fail(LOGIN_LOCK_PATH, key, LOGIN_LOCK_FAIL_LIMIT, LOGIN_LOCK_SECONDS)
+                error = ("密码错误已达 %d 次，该 IP 的账号 %s 已锁定 6 小时，到时自动解锁" %
+                         (LOGIN_LOCK_FAIL_LIMIT, user)) if left else "用户名或密码错误"
+        except (OSError, ValueError):
+            return render_template_string(LOGIN_HTML, error="登录保护数据暂不可用，请联系管理员"), 503
     return render_template_string(LOGIN_HTML, error=error)
 
 @panel.route("/logout")
@@ -3628,6 +3661,7 @@ def user_remove_node(name, proto, node):
                            if not (b.get("proto") == proto and str(b.get("node")) == str(node))]
         if len(rec["bindings"]) == before:
             raise RuntimeError("该用户未绑定该节点")
+        subscriptions.prune(rec)
         ok, err = _apply_user_change(users)
         if err:
             msg = "已移除绑定，但 %s" % err
@@ -3655,8 +3689,11 @@ def user_setpass(name):
                       if u.get("name") != name and u.get("password") == newpass), None)
         if clash:
             raise RuntimeError("该密码已被用户 %s 使用，每个用户密码必须唯一" % clash)
+        has_vless = any(b.get('proto') == 'vless' for b in rec.get('bindings', []))
+        if newpass != rec.get('password') or (has_vless and newpass != rec.get('uuid')):
+            rec.pop('subscriptions', None)
         rec["password"] = newpass
-        if any(b.get("proto") == "vless" for b in rec.get("bindings", [])):
+        if has_vless:
             rec["uuid"] = newpass
         ok, err = _apply_user_change(users)
         if err:
@@ -3695,15 +3732,16 @@ def user_toggle(name):
     return _panel_state(msg, True)
 
 @panel.route("/user/reset_traffic/<name>", methods=["POST"])
-@login_required
+@admin_api
 def user_reset_traffic(name):
     try:
         data = get_users()
         rec = next((u for u in data["users"] if u.get("name") == name), None)
         if rec is None:
             raise RuntimeError("未找到用户 %s" % name)
-        traffic_store.reset_entry(name)
-        traffic_store.reset_entry(name + "_hy2")
+        key = traffic_store.user_key(name)
+        traffic_store.reset_entry(key)
+        traffic_store.reset_entry(key + "_hy2")
         msg = "用户 %s 的流量统计已清零" % name
     except Exception as e:
         msg = "重置失败：%s" % e
@@ -3722,8 +3760,9 @@ def user_delete(name):
             raise RuntimeError("未找到用户 %s" % name)
         users.remove(rec)
         ok, err = _apply_user_change(users)
-        traffic_store.remove_entry(name)
-        traffic_store.remove_entry(name + "_hy2")
+        key = traffic_store.user_key(name)
+        traffic_store.remove_entry(key)
+        traffic_store.remove_entry(key + "_hy2")
         if err:
             return _panel_state("已删除用户，但 %s" % err, False)
         msg = "用户 %s 已从全部节点删除" % name
@@ -3732,11 +3771,22 @@ def user_delete(name):
         return _panel_state(msg, False)
     return _panel_state(msg, True)
 
-def _yaml_scalar(s):
-    s = str(s)
-    if s == "" or s != s.strip() or re.search(r"[:#\[\]\{\},&\*!|>'\"%@`]", s):
-        return json.dumps(s, ensure_ascii=False)
-    return s
+def _proxy_yaml(proxies):
+    # JSON-quoted strings are YAML scalars too. In particular, preserve leading
+    # zeroes in short IDs and prevent names/newlines becoming extra YAML keys.
+    lines = ['proxies:']
+    for proxy in proxies:
+        lines.append('  - name: ' + json.dumps(proxy['name'], ensure_ascii=False))
+        for key, value in proxy.items():
+            if key == 'name':
+                continue
+            if isinstance(value, dict):
+                lines.append(f'    {key}:')
+                for subkey, item in value.items():
+                    lines.append(f'      {subkey}: ' + json.dumps(item, ensure_ascii=False))
+            else:
+                lines.append(f'    {key}: ' + json.dumps(value, ensure_ascii=False))
+    return '\n'.join(lines) + '\n'
 
 @panel.route("/user/export_yaml/<name>", methods=["POST"])
 @login_required
@@ -3753,23 +3803,7 @@ def user_export_yaml(name):
         if not proxies:
             return ("用户 %s 没有启用的可导出节点" % name, 400)
 
-        lines = ["proxies:"]
-        for p in proxies:
-            lines.append("  - name: %s" % _yaml_scalar(p["name"]))
-            for k, v in p.items():
-                if k == "name":
-                    continue
-                if isinstance(v, dict):
-                    lines.append("    %s:" % k)
-                    for k2, v2 in v.items():
-                        lines.append("      %s: %s" % (k2, _yaml_scalar(v2)))
-                elif isinstance(v, bool):
-                    lines.append("    %s: %s" % (k, "true" if v else "false"))
-                elif isinstance(v, int):
-                    lines.append("    %s: %d" % (k, v))
-                else:
-                    lines.append("    %s: %s" % (k, _yaml_scalar(v)))
-        return "\n".join(lines) + "\n", 200, {"Content-Type": "text/plain; charset=utf-8"}
+        return _proxy_yaml(proxies), 200, {"Content-Type": "text/plain; charset=utf-8"}
     except Exception as e:
         return ("导出失败：%s" % e, 500)
 
@@ -3805,19 +3839,18 @@ def _proxy_link(e):
             q.append(("sni", e["sni"]))
     qs = "&".join("%s=%s" % (k, quote(str(v), safe="")) for k, v in q)
     frag = quote(str(e.get("name") or "vless"), safe="")
-    return "vless://%s@%s:%s?%s#%s" % (e.get("uuid", ""), e.get("server", ""),
+    return "vless://%s@%s:%s?%s#%s" % (quote(str(e.get("uuid", "")), safe=""), e.get("server", ""),
                                        e.get("port", ""), qs, frag)
 
-def _user_proxy_entries(rec):
-    """收集用户可用节点描述。返回 [(yaml代理dict, 链接参数dict), ...]。
-    yaml dict 字段与 v14 完全一致以保证 mihomo 输出逐字节不变。"""
+def _user_proxy_entries(rec, *, metadata_only=False, server=None):
+    """收集用户可用节点。仅列出选项时不派生公钥、也不组装凭据。"""
     with open(CONFIG_PATH) as f:
         cfg = json.load(f)
     disabled_inb = load_disabled_inbounds()
     paused_ports = {d.get("port") for d in disabled_inb}
     hy2_nodes_raw = load_hy2_nodes()
     hy2_by_id = {h.get("id"): h for h in hy2_nodes_raw}
-    ADDR = _server_addr()
+    ADDR = server or _server_addr()
     entries = []
     name = rec.get("name") or ""
     # Build the same node display names the panel shows, so that the exported
@@ -3838,18 +3871,20 @@ def _user_proxy_entries(rec):
                        if x.get("protocol") in VLESS_PROTOCOLS and int(x.get("port", 0)) == int(port)), None)
             if ib is None:
                 continue
+            vname = (ib.get("ui_remark") or "").strip() or ("VLESS-REALITY %d" % _vless_rank.get(int(port), 0))
+            if metadata_only:
+                entries.append(dict(key=subscriptions.binding_key(b), name=vname, port=int(port)))
+                continue
             stream = ib.get("streamSettings", {}) or {}
             reality = stream.get("realitySettings") or {}
             sec = stream.get("security")
             network_raw = stream.get("network") or "tcp"
             server_name = (reality.get("serverNames") or [""])[0] or ""
             flow = user_flow_raw(rec, ib)
-            pub = _reality_public_key(reality.get("privateKey", ""))
-            if not pub:
-                pub = stream.get("ui_public_key", "") or ""
+            # 订阅刷新复用创建节点时已保存的公钥，仅旧节点需要临时派生。
+            pub = stream.get('ui_public_key') or _reality_public_key(reality.get('privateKey', ''))
             short_id = (reality.get("shortIds") or [""])[0] or ""
             uid = rec.get("uuid", "")
-            vname = (ib.get("ui_remark") or "").strip() or ("VLESS-REALITY %d" % _vless_rank.get(int(port), 0))
             if sec == "reality":
                 p = {
                     "name": vname,
@@ -3890,9 +3925,12 @@ def _user_proxy_entries(rec):
             h = hy2_by_id.get(str(b.get("node")))
             if h is None or not h.get("enabled", True):
                 continue
+            hnode = h.get("name") or ("hy%d" % _hy2_idx.get(h.get("id"), 0))
+            if metadata_only:
+                entries.append(dict(key=subscriptions.binding_key(b), name=hnode, port=int(h['port'])))
+                continue
             hname = rec.get("hy2_name") or rec.get("name") or name
             pw = rec.get("password", "") or ""
-            hnode = h.get("name") or ("hy%d" % _hy2_idx.get(h.get("id"), 0))
             p = {
                 "name": hnode,
                 "type": "hysteria2",
@@ -3908,6 +3946,71 @@ def _user_proxy_entries(rec):
                 "sni": h.get("sni", "") or "",
             }))
     return entries
+
+@panel.route('/user/subscription', methods=['POST'])
+@admin_api
+@_node_write
+def user_subscription():
+    """Only authenticated administrators can issue or revoke a user's links."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get('name'), str):
+        raise ValueError('请选择用户')
+    store = load_users()
+    if store is None:
+        raise RuntimeError('无法读取用户列表，请刷新面板后重试')
+    user = next((u for u in store['users'] if u['name'] == data['name']), None)
+    if not user:
+        raise ValueError('未找到用户，请刷新面板')
+    action = data.get('action')
+    if action == 'revoke':
+        subscriptions.revoke(user, data.get('id'))
+        save_users(store)
+        return jsonify(ok=True, grants=user['subscriptions'])
+    if action not in ('list', 'create'):
+        raise ValueError('无效的订阅操作')
+    nodes = [] if user.get('disabled') else _user_proxy_entries(user, metadata_only=True)
+    if action == 'list':
+        return jsonify(ok=True, nodes=nodes, disabled=bool(user.get('disabled')),
+                       grants=user.get('subscriptions', []))
+    if not _server_host(_server_addr()):
+        raise ValueError('节点服务器地址不可用，请先在 server_ip 中配置有效的 IPv4 或域名')
+    grant_id, created = subscriptions.issue(user, data.get('nodes'), {n['key'] for n in nodes})
+    if created:
+        save_users(store)
+    path = url_for('subscription_feed', token=subscriptions.token(app.secret_key, grant_id))
+    return jsonify(ok=True, path=path, grants=user['subscriptions'])
+
+
+# Separate from the secret panel prefix. This read-only endpoint accepts no
+# user name, node selector, or admin session as proof of access.
+@app.route('/sub/<token>')
+def subscription_feed(token):
+    grant_id = subscriptions.verified_id(app.secret_key, token)
+    fmt = request.args.get('format', 'base64')
+    if not grant_id or fmt not in ('base64', 'clash'):
+        return '', 404
+    try:
+        store = load_users()  # Never migrate or rewrite files on a subscription request.
+        user = subscriptions.resolve(store['users'], grant_id) if store else None
+        if not user:
+            return '', 404
+        # Never use the anonymous request's Host as a destination for credentials.
+        server = _server_host(_server_addr())
+        if not server:
+            return '', 503
+        entries = _user_proxy_entries(user, server=server)
+        if not entries:
+            return '', 404
+        if fmt == 'clash':
+            body = _proxy_yaml([proxy for proxy, _ in entries])
+        else:
+            links = '\n'.join(_proxy_link(entry) for _, entry in entries) + '\n'
+            body = base64.b64encode(links.encode('utf-8'))
+        return body, 200, {'Content-Type': 'text/plain; charset=utf-8'}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
+        # Do not include request paths, grant contents or node secrets in errors.
+        return '', 503
+
 
 @panel.route("/user/export_link/<name>", methods=["POST"])
 @login_required
@@ -3984,6 +4087,7 @@ def inbound_add():
         rs = inbound["streamSettings"].get("realitySettings")
         if rs and request.form.get("reality_private"):
             rs["privateKey"] = request.form["reality_private"].strip()
+            inbound['streamSettings'].pop('ui_public_key', None)  # 原来自动生成的公钥已不匹配
             if request.form.get("reality_public"):
                 inbound["streamSettings"]["ui_public_key"] = request.form["reality_public"].strip()
 
@@ -4015,6 +4119,7 @@ def inbound_delete(port):
         disabled = load_disabled_inbounds()
         d_idx = next((i for i, d in enumerate(disabled)
                       if d.get("port") == port), None)
+        deleted = removed or (disabled[d_idx] if d_idx is not None else {})
         if d_idx is not None:
             disabled.pop(d_idx)
             save_disabled_inbounds(disabled)
@@ -4028,6 +4133,8 @@ def inbound_delete(port):
         data = load_users()
         if data is not None and _prune_user_bindings(data['users'], 'vless', port):
             save_users(data)
+        if deleted.get('tag'):
+            traffic_store.remove_node('vless:' + deleted['tag'])
         warning = _ufw_reconcile()
         msg = "入站 :%d 已删除%s" % (
             port, ("（含其客户端）" if removed is not None else "（已暂停条目）"))
@@ -4183,6 +4290,7 @@ def hy2node_delete(node_id):
         if data is not None:
             if _prune_user_bindings(data["users"], "hy2", node_id):
                 save_users(data)
+        traffic_store.remove_node('hy2:' + node_id)
         warning = _ufw_reconcile()
         msg = "Hysteria2 节点 %s 已删除" % (node.get("name") or node.get("id"))
     except Exception as e:
@@ -4450,7 +4558,7 @@ def firewall_delete():
         if target['action'] in ('ALLOW', 'LIMIT'):
             base = limit_firewall.status()['base']
             if _limit_port_rule(target, base) and request.form.get('confirm_limit') != str(base):
-                raise ValueError('这是 Limit 共享端口的放行规则，删除可能影响所有租户，请刷新后确认')
+                raise ValueError('这是租户共享端口的放行规则，删除可能影响所有租户，请刷新后确认')
         current_ip = request.remote_addr or ""
         panel_port = _panel_port()
         if not _panel_access_after_delete(current_ip, panel_port, rules, num):
@@ -4559,6 +4667,7 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
     xray_running = _xray_running()
     xray_ver = _xray_version()
     panel_username = (_auth()[0] or "")
+    interval = billing.interval()
     try:
         with open(CONFIG_PATH) as f:
             cfg = json.load(f)
@@ -4571,6 +4680,7 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
         paused_ports = {d.get("port") for d in disabled_inb}
 
         traffic = traffic_store.read_totals()
+        per_node = {} if patch_name is not None else traffic_store.read_nodes()
 
         nodes = []
         nodes_json = []
@@ -4595,6 +4705,8 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
             first_client = (inbound.get("settings", {}).get("clients") or [{}])[0] or {}
             nodes.append({
                 "idx": display_idx + 1,
+                "tag": inbound.get('tag', ''),
+                **_traffic_view(per_node.get('vless:' + str(inbound.get('tag', '')), {})),
                 "idx0": orig_idx,
                 "protocol": inbound.get("protocol", "-").upper(),
                 "port": port,
@@ -4632,6 +4744,7 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
             protected = h.get("id") in PROTECTED_HY2_IDS
             hy2_nodes.append({
                 "id": h.get("id"),
+                **_traffic_view(per_node.get('hy2:' + str(h.get('id')), {})),
                 "name": h.get("name"),
                 "seq_name": h.get("name") or ("hy%d" % (i + 1)),
                 "port": h.get("port"),
@@ -4672,8 +4785,7 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
                          ("+UDP" if f.get("udp") else ""),
                 "enabled": f.get("enabled", True),
                 "protected": c,
-                "up": human_bytes(_fwd_traffic.get("up", 0)),
-                "down": human_bytes(_fwd_traffic.get("down", 0)),
+                **_traffic_view(_fwd_traffic),
             })
             fwd_json.append({
                 "id": f.get("id"),
@@ -4697,7 +4809,7 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
             t = _usage_of(traffic, uname)
             row = {
                 "type": "user", "id": uname, "label": uname,
-                "up": human_bytes(t["up"]), "down": human_bytes(t["down"]),
+                **_traffic_view(t),
                 "status": "paused" if u.get("disabled") else "running",
                 "has_hy2": False,
                 "has_vless": False,
@@ -4741,7 +4853,7 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
             waiting = [h['id'] for h in hy2_nodes if h['awaiting_user']]
             return render_template_string(USER_PANEL_HTML, clients=clients), len(users_recs), waiting
         html = render_template_string(
-            PANEL_HTML, ok=True, error=None,
+            PANEL_HTML, ok=True, error=None, interval=interval,
             flash_msg=flash_msg, flash_type=flash_type,
             nodes=nodes,
             hy2_nodes=hy2_nodes,
@@ -4761,13 +4873,38 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
     except Exception as e:
         if patch_name is not None:
             raise
-        html = render_template_string(PANEL_HTML, ok=False, error=f"{e}",
+        html = render_template_string(PANEL_HTML, ok=False, error=f"{e}", interval=interval,
                                       flash_msg=flash_msg, flash_type=flash_type,
                                       nodes=[], hy2_nodes=[], fwd_nodes=[], protocol_labels=TENANT_PROTOCOLS,
                                       nodes_json="[]", hy2_json="[]", fwd_json="[]", clients=[], tenants=[],
                                       xray_running=xray_running, xray_ver=xray_ver,
                                       panel_username=panel_username)
         return html, {"nodes": [], "hy2": [], "fwd": []}
+
+@panel.route('/admin/usage', methods=['POST'])
+@admin_api
+def admin_usage():
+    scope = _admin_data().get('scope')
+    if scope == 'tenants':
+        rows = {t['id']: billing.usage(t, human_bytes) for t in _limit_load()}
+    elif scope in ('vless', 'hy2', 'fwd'):
+        values = traffic_store.read_totals() if scope == 'fwd' else traffic_store.read_nodes()
+        prefix = scope + ':'
+        rows = {key[len(prefix):]: _traffic_view(row) for key, row in values.items() if key.startswith(prefix)}
+    elif scope == 'users':
+        values = traffic_store.read_totals()
+        rows = {u['name']: _traffic_view(_usage_of(values, u['name'])) for u in get_users()['users']}
+    else:
+        raise ValueError('无效的流量视图')
+    return jsonify(ok=True, rows=rows)
+
+
+@panel.route('/admin/billing', methods=['POST'])
+@admin_api
+def admin_billing():
+    billing.save(request.form.get('interval'))
+    return _panel_state('流量采集间隔已保存。')
+
 
 @panel.route("/admin/add", methods=["POST"])
 @admin_api
@@ -4776,18 +4913,14 @@ def admin_add():
     allowed = _protocols_from_form()
     if len(name) > 60 or not name.isprintable():
         return _panel_state('请填写 1–60 个可见字符作为租户名称', ok=False)
-    qg = (request.form.get("quota_gb") or "").strip()
-    try:
-        q = int(float(qg) * 1073741824)
-    except Exception:
-        q = 0
-    if not name or q <= 0:
-        return _panel_state("请填写名称与有效的总配额(GB)", ok=False)
+    q = billing.quota_bytes(request.form.get('quota_gb'))
+    if not name:
+        return _panel_state('请填写租户名称', ok=False)
     base_port = _limit_panel_port()
     made = {}
     def _mut(ts):
         if any(x.get("name") == name for x in ts):
-            raise RuntimeError("limit用户名称已存在")
+            raise RuntimeError("租户名称已存在")
         pp = _alloc_panel_port(ts, base_port)
         if not pp:
             raise RuntimeError("无可用随机端口")
@@ -4806,7 +4939,7 @@ def admin_add():
     if not ok:
         return _panel_state("创建失败：%s" % err, ok=False)
     addr = _limit_login_url(_limit_host(), made['port'], made['tp'])
-    return _panel_state("已创建 Limit 租户 %s\n面板: %s\n账号: %s\n密码: %s（请立即保存）"
+    return _panel_state("已创建租户 %s\n面板: %s\n账号: %s\n密码: %s（请立即保存）"
                         % (name, addr or '请检查服务器地址', made['user'], made['pw']), warning=err)
 
 @panel.route('/admin/protocols/<tid>', methods=['POST'])
@@ -4823,60 +4956,58 @@ def admin_protocols(tid):
 
 
 @panel.route("/admin/reset/<tid>", methods=["POST"])
-@login_required
+@admin_api
 def admin_reset(tid):
     def _mut(ts):
         for t in ts:
             if t.get("id") == tid:
                 t["used_up"] = 0; t["used_down"] = 0
                 t["retired_up"] = 0; t["retired_down"] = 0
-                t["exhausted"] = False; t["enabled"] = True
+                t['meter_epoch'] = t.get('meter_epoch', 0) + 1
+                billing.reconcile(t, allow_restore=True)
                 for it in t.get("vless", []) + t.get("hy2", []) + t.get("fwd", []):
                     it["used_up"] = 0; it["used_down"] = 0
                 return
-        raise RuntimeError("未找到该limit用户")
+        raise RuntimeError("未找到该租户")
     ok, err = _limit_update(_mut)
     if ok:
-        return _panel_state("已重置该limit用户流量配额", ok=True)
+        return _panel_state("已清零该租户的上传和下载用量", ok=True)
     return _panel_state("重置失败：%s" % err, ok=False)
 
 @panel.route("/admin/setquota/<tid>", methods=["POST"])
-@login_required
+@admin_api
 def admin_setquota(tid):
-    qg = (request.form.get("quota_gb") or "").strip()
-    try:
-        q = int(float(qg) * 1073741824)
-    except Exception:
-        q = 0
-    if q <= 0:
-        return _panel_state("请填写有效的总配额(GB)", ok=False)
+    q = billing.quota_bytes(request.form.get('quota_gb'))
     def _mut(ts):
         for t in ts:
             if t.get("id") == tid:
-                t["quota_bytes"] = q
-                used = int(t.get("used_up", 0)) + int(t.get("used_down", 0))
-                if used < q:
-                    t["exhausted"] = False; t["enabled"] = True
-                else:
-                    t["exhausted"] = True; t["enabled"] = False
+                old = int(t.get('quota_bytes') or 0)
+                # Ignore the one-byte rounding error from displaying quota in GB.
+                if abs(q - old) > 1:
+                    t['quota_bytes'] = q
+                billing.reconcile(t, allow_restore=t['quota_bytes'] > old)
                 return
-        raise RuntimeError("未找到该limit用户")
+        raise RuntimeError("未找到该租户")
     ok, err = _limit_update(_mut)
     if ok:
-        return _panel_state("已调整该limit用户配额", ok=True)
+        return _panel_state("已保存租户配额，节点状态由采集服务自动同步。", ok=True)
     return _panel_state("调整失败：%s" % err, ok=False)
 
 @panel.route("/admin/delete/<tid>", methods=["POST"])
-@login_required
+@admin_api
 def admin_delete(tid):
     def _mut(ts):
         n = len(ts)
         ts[:] = [t for t in ts if t.get("id") != tid]
         if len(ts) == n:
-            raise RuntimeError("未找到该limit用户")
+            raise RuntimeError("未找到该租户")
     ok, err = _limit_update(_mut, sync_ports=True)
     if ok:
-        return _panel_state("已删除limit用户（其节点/中转将在 limit 侧自动清理）", warning=err)
+        try:
+            login_retention.inspect_records(Path(LIMIT_DATA_DIR) / 'login_lock.json', clean=True, removed_tenant=tid)
+        except (ValueError, OSError):
+            err = '；'.join(filter(None, [err, '历史登录记录未清理，请检查磁盘清理页']))
+        return _panel_state("已删除租户，其节点和转发将自动清理。", warning=err)
     return _panel_state("删除失败：%s" % err, ok=False)
 
 @panel.route("/admin/limit_toggle", methods=["POST"])
@@ -4887,7 +5018,7 @@ def admin_limit_toggle():
         _limit_state_cache.update(t=0.0)
         _switch_limit(on)
         if not on:
-            return jsonify(ok=True, msg='Limit 服务已暂停')
+            return jsonify(ok=True, msg='租户服务已暂停')
     except Exception as e:
         return jsonify(ok=False, msg="操作失败：%s" % e)
     finally:
@@ -4895,9 +5026,9 @@ def admin_limit_toggle():
     # A failed check must not report a successful service start as a failed switch.
     try:
         access = _limit_access(*_ufw_state())
-        return jsonify(ok=True, msg='Limit 服务已开启', limit=access)
+        return jsonify(ok=True, msg='租户服务已开启', limit=access)
     except (RuntimeError, OSError, subprocess.SubprocessError):
-        return jsonify(ok=True, msg='Limit 已开启，暂时无法核对防火墙，请重试检查')
+        return jsonify(ok=True, msg='租户服务已开启，暂时无法核对防火墙，请重试检查')
 
 
 @panel.route("/panel_ack_allowlist", methods=["POST"])
@@ -4937,7 +5068,7 @@ def _start_collector():
             accumulate_once()
         except Exception:
             pass
-        time.sleep(5)
+        time.sleep(billing.interval())
 
 _collector = threading.Thread(target=_start_collector, daemon=True)
 _collector.start()

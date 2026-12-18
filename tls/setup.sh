@@ -12,7 +12,7 @@ MAIN=/opt/huilang/main
 ACME_HOME=/root/.acme.sh
 ACME="$ACME_HOME/acme.sh"
 APPLY=/usr/local/libexec/huilang/apply-cert.sh
-CERT_LOG=/var/log/huilang-cert-issue.log
+CERT_LOG=/var/log/huilang/huilang-cert-issue.log
 CERT_HOST=""
 NEED_ISSUE=0
 
@@ -25,6 +25,10 @@ if [ "${HUILANG_AUTO_CERT:-1}" = "0" ]; then
     log "[*] 自动面板证书已关闭（HUILANG_AUTO_CERT=0），继续使用自签证书。"
     exit 0
 fi
+
+# Maintenance takes this same advisory lock before rotating the issue log.
+exec 9>>"$MAIN/.cert-issue.lock"
+flock -w 30 9 || { warn '[!] 证书日志正在维护，请稍后重试。'; exit 1; }
 
 # The panel itself uses /opt/huilang/main/server_ip (public IPv4).
 if [ -f "$MAIN/server_ip" ]; then

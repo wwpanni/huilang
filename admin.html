@@ -31,6 +31,7 @@
           <select name="kind" id="kind-select">
             <option value="firewall_save">保存防火墙快照</option>
             <option value="cert_renew">检查面板证书续期</option>
+            <option value="disk_cleanup">磁盘清理</option>
             <option value="install_fail2ban">安装 Fail2ban</option>
             <option value="uninstall_fail2ban">卸载 Fail2ban（保留配置）</option>
           </select>
@@ -47,6 +48,12 @@
           <option value="4">周四</option><option value="5">周五</option><option value="6">周六</option><option value="7">周日</option>
         </select></div>
         <div class="full" hidden><label for="task-at">执行时间（服务器时区）</label><input type="time" name="at" id="task-at" required></div>
+        <fieldset class="full settings-card disk-options" id="task-cleanup" hidden disabled>
+          <legend>清理范围</legend>
+          <label><input type="checkbox" value="locks" name="items" checked>过期登录记录</label>
+          <label><input type="checkbox" value="temp" name="items" checked>面板临时文件</label>
+          <label><input type="checkbox" value="cert" name="items" checked>证书申请日志</label>
+        </fieldset>
         <div class="hint full" id="task-help"></div>
       </div>
       <div class="modal-actions" style="margin-top:18px;">
@@ -56,6 +63,61 @@
     </form>
   </div>
 </div>
+
+<section class="panel ops-panel" id="disk-panel" hidden>
+  <div class="panel-head"><span>磁盘清理</span><div class="ph-actions">
+    <button class="btn-sm-reset" type="button" id="disk-plan">定时清理</button>
+    <button class="btn-sm" type="button" id="disk-scan">立即扫描</button>
+  </div></div>
+  <div class="ops-note disk-status" role="status"></div>
+  <div id="disk-volumes"></div>
+  <div class="tab-strip" id="disk-tabs">
+    <button type="button" data-tab="clean" aria-pressed="true">可清理项</button>
+    <button type="button" data-tab="usage" aria-pressed="false">其他占用</button>
+    <button type="button" data-tab="history" aria-pressed="false">清理历史</button>
+  </div>
+  <div id="disk-clean">
+    <div id="disk-items"></div>
+    <div class="ops-bar install-card"><div><strong id="disk-estimate">请选择项目</strong><p>按文件大小估算，不含压缩收益。<a href="#retention">调整保留策略 →</a></p></div>
+      <button type="button" class="btn-sm-danger" id="disk-run" disabled>清理选中项</button>
+    </div>
+  </div>
+  <div id="disk-usage" hidden>
+    <div class="ops-note">只统计常见位置的文件大小，不代表整盘用量。系统日志、安全记录、缓存及备份不参与清理。</div>
+    <div id="disk-other"></div>
+  </div>
+  <div id="disk-history" hidden>
+    <div class="ops-note">最近 100 条记录。对比执行前后的可用空间，包含同一时间其他程序的写入，变化可能为负。</div>
+    <div id="disk-records"></div>
+  </div>
+</section>
+
+<section class="panel ops-panel" id="retention-panel" hidden>
+  <div class="panel-head"><span>日志设置</span><div class="ph-actions"><button type="button" class="btn-sm-reset" onclick="loadDisk()">重新读取</button></div></div>
+  <div class="ops-note disk-status" role="status"></div>
+  <form id="disk-policy">
+    <div class="settings-grid">
+      <fieldset class="settings-card">
+        <legend>证书申请日志</legend>
+        <p>达到阈值后压缩归档。超出份数或天数的归档会在下次维护时删除。证书和私钥不参与清理。</p>
+        <div class="form-grid">
+          <div class="full"><label for="cert-mb">轮转阈值（1–100 MiB）</label><input type="number" min="1" max="100" id="cert-mb" name="cert_mb" required></div>
+          <div><label for="cert-keep">份数（1–20）</label><input type="number" min="1" max="20" id="cert-keep" name="cert_keep" required></div>
+          <div><label for="cert-days">天数（1–365）</label><input type="number" min="1" max="365" id="cert-days" name="cert_days" required></div>
+        </div>
+      </fieldset>
+      <fieldset class="settings-card">
+        <legend>面板数据</legend>
+        <p>只清除面板写入时遗留、有专用标记且未在使用的临时文件。不扫描通用临时目录。</p>
+        <div class="form-grid"><div class="full"><label for="temp-hours">临时文件保留时间（24–720 小时）</label><input id="temp-hours" type="number" name="temp_hours" min="24" max="720" required></div></div>
+        <p class="settings-preview">锁定到期后清除；未达锁定次数的记录从最后一次失败起保留 24 小时。当前锁定始终保护。</p>
+      </fieldset>
+    </div>
+    <div class="ops-bar"><button type="submit" class="btn-sm" disabled>保存设置</button><a href="#disk">返回磁盘清理</a></div>
+  </form>
+  <div class="ops-note" id="rotation-status"></div>
+  <div id="disk-rotation"></div>
+</section>
 
 <section class="panel ops-panel" id="guard-panel" hidden>
   <div class="panel-head"><span>Fail2ban</span><span id="guard-state" class="tag"></span>
@@ -78,7 +140,7 @@
   </div>
   <div id="guard-config" hidden>
     <div class="ops-bar">
-      <div class="ops-copy"><strong>防护参数</strong><p>只修改下方字段。封禁方式和日志源沿用当前系统配置。</p></div>
+      <div class="ops-copy"><strong>防护参数</strong><p>发现周期最长 10 年，每年按 365 天计算。封禁方式和日志源沿用当前系统配置。</p></div>
       <button type="button" id="config-example" class="btn-sm-reset" disabled>填入示例值</button>
       <button type="button" id="config-read" class="btn-sm-reset">重新读取</button>
     </div>
@@ -89,8 +151,13 @@
           <legend>全局默认值 <small>DEFAULT</small></legend>
           <p>对未单独设定参数的防护规则生效。</p>
           <div class="form-grid">
-            <div class="full"><label for="defaults-maxretry">最大尝试次数</label><input id="defaults-maxretry" type="number" min="1" max="10000" required></div>
-            <div><label for="defaults-findtime">发现周期（秒）</label><input id="defaults-findtime" type="number" min="1" max="315360000" required></div>
+            <div class="full"><label for="defaults-findtime">发现周期</label>
+              <div class="findtime-fields">
+                <input id="defaults-findtime" type="number" min="1" max="315360000" required>
+                <select id="defaults-findtime-unit" aria-label="全局发现周期单位"></select>
+              </div>
+            </div>
+            <div><label for="defaults-maxretry">最大尝试次数</label><input id="defaults-maxretry" type="number" min="1" max="10000" required></div>
             <div><label for="defaults-bantime">封禁时间（秒）</label><input id="defaults-bantime" type="number" min="-1" max="315360000" required></div>
           </div>
           <p class="settings-preview" id="defaults-preview"></p>
@@ -101,8 +168,13 @@
           <div class="form-grid">
             <div><label for="sshd-enabled">防护状态</label><select id="sshd-enabled"><option value="on">启用</option><option value="off">停用</option></select></div>
             <div><label for="sshd-port">端口（逗号分隔，最多 15 个）</label><input id="sshd-port" type="text" required maxlength="512" placeholder="22,2222"></div>
-            <div class="full"><label for="sshd-maxretry">最大尝试次数</label><input id="sshd-maxretry" type="number" min="1" max="10000" required></div>
-            <div><label for="sshd-findtime">发现周期（秒）</label><input id="sshd-findtime" type="number" min="1" max="315360000" required></div>
+            <div class="full"><label for="sshd-findtime">发现周期</label>
+              <div class="findtime-fields">
+                <input id="sshd-findtime" type="number" min="1" max="315360000" required>
+                <select id="sshd-findtime-unit" aria-label="SSH 发现周期单位"></select>
+              </div>
+            </div>
+            <div><label for="sshd-maxretry">最大尝试次数</label><input id="sshd-maxretry" type="number" min="1" max="10000" required></div>
             <div><label for="sshd-bantime">封禁时间（秒）</label><input id="sshd-bantime" type="number" min="-1" max="315360000" required></div>
             <div class="full"><label for="sshd-ignoreip">白名单（IP 或网段，空格分隔）</label><input id="sshd-ignoreip" type="text" maxlength="4096" placeholder="127.0.0.1/8 ::1" autocomplete="off"></div>
           </div>
@@ -120,23 +192,26 @@
   <div class="panel-head"><span>访问日志</span><span class="count" id="access-count"></span>
     <div class="ph-actions"><button type="button" class="btn-sm-reset" onclick="loadAccessLogs()">刷新</button></div>
   </div>
+  <div class="tab-strip" id="access-tabs" role="group" aria-label="日志分类">
+    <button type="button" data-tab="all" aria-pressed="true">全部</button>
+    <button type="button" data-tab="ssh" aria-pressed="false">SSH 登录</button>
+    <button type="button" data-tab="login" aria-pressed="false">面板登录</button>
+    <button type="button" data-tab="other" aria-pressed="false">其他</button>
+  </div>
   <form class="ops-bar" id="access-filter">
-    <select aria-label="日志来源" name="source">
-      <option value="all">全部来源</option><option value="panel">主面板</option><option value="tenant">租户面板</option>
-      <option value="ssh">SSH 登录</option><option value="firewall">UFW 防火墙</option>
-    </select>
+    <select aria-label="日志来源" name="source"></select>
     <input name="ip" type="text" aria-label="来源 IP" maxlength="45" placeholder="按完整 IPv4 或 IPv6 筛选" autocomplete="off">
     <select name="limit" aria-label="显示条数"><option value="50">最近 50 条</option><option value="100">最近 100 条</option><option value="200">最近 200 条</option></select>
     <button class="btn-sm" type="submit">查询</button><button class="btn-sm-reset" type="reset">重置</button>
   </form>
-  <div class="ops-note">记录主面板与租户面板访问、SSH 登录和 UFW 已记录的入站事件，不包含所有网络连接。IP 归属地为离线估算，不代表访客实际位置。</div>
+  <div class="ops-note"><span id="access-scope"></span>IP 归属地为离线估算，不代表访客实际位置。</div>
   <div id="access-info" class="ops-note" role="status"></div>
   <div id="access-results"></div>
 </section>
 
 <div class="modal-backdrop" id="limit-modal" role="dialog" aria-modal="true" aria-labelledby="limit-title">
   <div class="modal-box">
-    <h3 id="limit-title">Limit 租户共享端口</h3>
+    <h3 id="limit-title">租户共享端口</h3>
     <form id="limit-form">
       <div class="form-grid">
         <div id="limit-explain" class="full hint"></div>

@@ -20,7 +20,9 @@ NAMES = {
     "uninstall_fail2ban": "卸载 Fail2ban",
     "firewall_save": "保存防火墙快照",
     "cert_renew": "检查面板证书续期",
+    "disk_cleanup": "磁盘清理",
 }
+CLEANUP_ITEMS = ("locks", "temp", "cert")
 PACKAGE_TASKS = ("install_fail2ban", "uninstall_fail2ban")
 SERVICES = {
     "firewall_save": ("huilang-firewall-save.service", 90),
@@ -39,11 +41,14 @@ def _db(write=False):
             db.execute("""CREATE TABLE IF NOT EXISTS tasks (
                 id TEXT PRIMARY KEY, name TEXT, kind TEXT, schedule TEXT,
                 at TEXT, weekday INTEGER, enabled INTEGER, next_run INTEGER,
-                status TEXT, last_run INTEGER, message TEXT)""")
+                status TEXT, last_run INTEGER, message TEXT, items TEXT NOT NULL DEFAULT '')""")
             db.execute("""CREATE TABLE IF NOT EXISTS logs (
                 name TEXT, time INTEGER, status TEXT, message TEXT)""")
             with db:
                 db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                # 旧库首次写入时持写锁检查并升级，避免多个进程同时添加同一列。
+                if write and not any(row["name"] == "items" for row in db.execute("PRAGMA table_info(tasks)")):
+                    db.execute("ALTER TABLE tasks ADD COLUMN items TEXT NOT NULL DEFAULT ''")
                 yield db
     except sqlite3.Error as exc:
         raise RuntimeError("无法读写计划任务数据库") from exc
@@ -58,6 +63,7 @@ def snapshot():
         tasks = [dict(row) for row in db.execute("SELECT * FROM tasks ORDER BY rowid DESC")]
         logs = [dict(row) for row in db.execute("SELECT * FROM logs ORDER BY rowid DESC")]
     for task in tasks:
+        task["items"] = task["items"].split(",") if task.get("items") else []
         task["enabled"] = bool(task["enabled"])
         task["next_run"] = _format(task["next_run"])
         task["last_run"] = _format(task["last_run"])
@@ -109,6 +115,16 @@ def _check_submission(db, task, data):
         raise ValueError("已有相同的计划任务")
 
 
+def _cleanup_items(items):
+    # 只保存固定标识，执行前也要校验，不能从队列传入路径或其他清理操作。
+    if not isinstance(items, list) or not items:
+        raise ValueError("请至少选择一项磁盘清理内容")
+    if (len(items) > len(CLEANUP_ITEMS) or any(item not in CLEANUP_ITEMS for item in items)
+            or len(set(items)) != len(items)):
+        raise ValueError("不支持或重复的磁盘清理项")
+    return items
+
+
 def _add(db, data, now):
     kind, schedule = data.get("kind"), data.get("schedule")
     if not isinstance(kind, str) or kind not in NAMES:
@@ -129,14 +145,19 @@ def _add(db, data, now):
         if type(day) not in (str, int) or not re.fullmatch("[1-7]", str(day)):
             raise ValueError("请选择星期（1 至 7）")
         weekday = int(day)
+    items = ""
+    if kind == "disk_cleanup":
+        if data.keys() - {"kind", "schedule", "name", "at", "weekday", "items"}:
+            raise ValueError("无效的磁盘清理参数")
+        items = ",".join(_cleanup_items(data.get("items")))
     task = dict(id=uuid.uuid4().hex, name=name.strip() or NAMES[kind], kind=kind,
-                schedule=schedule, at=at, weekday=weekday)
+                schedule=schedule, at=at, weekday=weekday, items=items)
     task["next_run"] = _next_run(task, now)
     _check_submission(db, task, data)
     if db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] >= MAX_TASKS:
         raise ValueError("任务数量已达上限，请删除不再需要的任务")
-    db.execute("""INSERT INTO tasks (id,name,kind,schedule,at,weekday,enabled,next_run,status,message)
-                  VALUES (:id,:name,:kind,:schedule,:at,:weekday,1,:next_run,'waiting','')""", task)
+    db.execute("""INSERT INTO tasks (id,name,kind,schedule,at,weekday,items,enabled,next_run,status,message)
+                  VALUES (:id,:name,:kind,:schedule,:at,:weekday,:items,1,:next_run,'waiting','')""", task)
     return "任务已加入执行队列" if schedule == "now" else "计划任务已添加"
 
 
@@ -202,7 +223,11 @@ def _package_task(kind):
         signal.signal(signal.SIGALRM, previous)
 
 
-def _execute(kind):
+def _execute(task):
+    kind = task["kind"]
+    if kind == "disk_cleanup":
+        import disk_admin
+        return disk_admin.run_scheduled(_cleanup_items(task["items"].split(",")))
     if kind in PACKAGE_TASKS:
         return _package_task(kind)
     unit, timeout = SERVICES[kind]
@@ -252,7 +277,7 @@ def run_due():
             if not task:
                 break
             try:
-                message = _execute(task["kind"])
+                message = _execute(task)
                 status = "success"
             except subprocess.TimeoutExpired:
                 status, message = "failed", "命令执行超时，请检查系统服务状态"

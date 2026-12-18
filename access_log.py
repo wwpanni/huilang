@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack
 from datetime import datetime
+from functools import lru_cache
 import gettext
 import ipaddress
 import json
@@ -21,9 +22,13 @@ _SOURCES = {
 }
 _EVENTS = {'visit': '访问面板', 'login_ok': '登录成功', 'login_fail': '登录失败',
            'logout': '退出登录', 'not_found': '访问不存在的地址'}
+_GROUP_SOURCES = {'all': tuple(_SOURCES), 'ssh': ('ssh',), 'login': ('panel', 'tenant'),
+                  'other': ('panel', 'tenant', 'firewall')}
+_PANEL_EVENTS = {'all': _EVENTS, 'login': ('login_ok', 'login_fail', 'logout'), 'other': ('visit', 'not_found')}
 _UFW = {'BLOCK': '拦截', 'ALLOW': '放行', 'AUDIT': '审计', 'LIMIT BLOCK': '限速拦截', 'REJECT': '拒绝'}
 _WINDOW = 500
 _GEO_DIR = Path('/usr/share/GeoIP')
+_ISO_DIR = Path('/usr/share/iso-codes/json')
 
 
 def _address(value):
@@ -73,10 +78,10 @@ def record_request(source, request, response, port):
     record(source, request.remote_addr, event, port() if callable(port) else port)
 
 
-def _event(source, message):
+def _event(source, message, group='all'):
     if source in ('panel', 'tenant'):
         fields = message.split(' ')
-        if len(fields) == 5 and fields[:2] == ['HUILANG-ACCESS', source] and fields[2] in _EVENTS:
+        if len(fields) == 5 and fields[:2] == ['HUILANG-ACCESS', source] and fields[2] in _PANEL_EVENTS[group]:
             return fields[3], _EVENTS[fields[2]], _port(fields[4])
     elif source == 'ssh':
         # 从末尾识别可信的连接字段；用户名可能带空格，port 是客户端临时端口。
@@ -93,7 +98,7 @@ def _event(source, message):
     return None
 
 
-def _recent(source):
+def _recent(source, group='all'):
     # 不使用 --all：journalctl JSON 默认会将过长的消息替换为 null，限制返回体积。
     result = subprocess.run(['journalctl', '--quiet', '--no-pager', '--output=json',
                              '--output-fields=MESSAGE', f'--lines={_WINDOW}', *_SOURCES[source][1:]],
@@ -104,7 +109,7 @@ def _recent(source):
             entry = json.loads(line)
             if not isinstance(entry, dict) or not isinstance(entry.get('MESSAGE'), str):
                 continue
-            parsed = _event(source, entry['MESSAGE'])
+            parsed = _event(source, entry['MESSAGE'], group)
             if not parsed:
                 continue
             ip, event, port = parsed
@@ -115,19 +120,62 @@ def _recent(source):
             continue
 
 
+@lru_cache(maxsize=2)
+def _region_names(standard):
+    """按 ISO 码取本机中文译名，避免依赖不同数据库的英文拼写。"""
+    if standard == '3166-1':
+        try:
+            from babel import Locale
+            return Locale.parse('zh_CN').territories
+        except Exception:  # Babel 或语言包未安装，尝试发行版 iso-codes
+            pass
+    try:
+        domain = f'iso_{standard}'
+        translate = gettext.translation(domain, languages=['zh_CN']).gettext
+        key = 'alpha_2' if standard == '3166-1' else 'code'
+        with (_ISO_DIR / f'{domain}.json').open(encoding='utf-8') as file:
+            return {row[key]: translate(row['name']) for row in json.load(file)[standard]}
+    except Exception:  # 无译名时仍可使用 MMDB 自带的中文字段
+        return {}
+
+
+def _chinese(value):
+    # gettext 缺少某条译文时会原样返回外文，不能将其当成中文地名。
+    return value if isinstance(value, str) and re.search(r'[\u3400-\u9fff]', value) else ''
+
+
+def _country_name(code):
+    return _chinese(_region_names('3166-1').get(code)) if code else ''
+
+
 def _mmdb_name(data):
     def name(item):
         names = item.get('names') or {}
-        return names.get('zh-CN') or names.get('en') or item.get('iso_code')
+        return _chinese(names.get('zh-CN') or names.get('zh-Hans') or names.get('zh'))
 
     if not data:
         return ''
-    parts = [data.get('country', {}), *data.get('subdivisions', []), data.get('city', {})]
-    return ' · '.join(dict.fromkeys(filter(None, map(name, parts))))
+    country = data.get('country') or {}
+    code = country.get('iso_code')
+    country_name = name(country) or _country_name(code)
+    if not country_name:
+        return ''  # 交给下一级国家库，不显示缺少国家信息的孤立地名。
+    parts = [country_name]
+    # MaxMind 的 subdivisions 从大到小排列，只取首个有中文名的省/州级区域。
+    for subdivision in data.get('subdivisions') or ():
+        province = name(subdivision)
+        if not province and code and subdivision.get('iso_code'):
+            key = f"{code}-{subdivision['iso_code']}"
+            province = _chinese(_region_names('3166-2').get(key))
+        if province:
+            parts.extend((province, name(data.get('city') or {})))
+            break
+    return ' · '.join(dict.fromkeys(filter(None, parts)))
 
 
 def _database(stack):
     """优先读取管理员提供的 MMDB，再尝试发行版的离线 GeoIP 国家库。"""
+    databases = []
     for kind in ('City', 'Country'):
         path = _GEO_DIR / f'GeoLite2-{kind}.mmdb'
         if path.is_file():
@@ -135,7 +183,7 @@ def _database(stack):
                 import maxminddb
                 reader = maxminddb.open_database(str(path))
                 stack.callback(reader.close)
-                return f'离线 GeoLite2 {kind}', lambda ip: _mmdb_name(reader.get(str(ip)))
+                databases.append((f'GeoLite2 {kind}', lambda ip, db=reader: _mmdb_name(db.get(str(ip)))))
             except Exception:  # 可选依赖或数据库损坏不影响读取日志
                 continue
 
@@ -146,20 +194,34 @@ def _database(stack):
             try:
                 import GeoIP
                 db = GeoIP.open(str(path), GeoIP.GEOIP_STANDARD)
-                readers[version] = db.country_name_by_addr if version == 4 else db.country_name_by_addr_v6
+                readers[version] = db.country_code_by_addr if version == 4 else db.country_code_by_addr_v6
             except Exception:
                 continue
     if readers:
-        translate = gettext.translation('iso_3166-1', languages=['zh_CN'], fallback=True).gettext
-
         def country(ip):
             reader = readers.get(ip.version)
-            value = reader(str(ip)) if reader else None
-            return translate(value) if value else ''
+            return _country_name(reader(str(ip))) if reader else ''
 
         versions = ' / '.join(f'IPv{v}' for v in readers)
-        return f'离线 GeoIP 国家/地区库（{versions}）', country
-    return '无可用的离线 IP 库，公网归属地显示为未知', lambda ip: ''
+        databases.append((f'GeoIP 国家/地区库（{versions}）', country))
+    if not databases:
+        return '无可用的离线 IP 库，公网归属地显示为未知', lambda ip: ''
+
+    def lookup(ip):
+        # 城市库可能缺少当前地址，按 IP 逐级回退，不把不同库的结果拼在一起。
+        error = None
+        for _, read in databases:
+            try:
+                value = read(ip)
+                if value:
+                    return value
+            except Exception as exc:
+                error = exc
+        if error:
+            raise error
+        return ''
+
+    return '离线 ' + ' → '.join(name for name, _ in databases), lookup
 
 
 def _location(ip, lookup):
@@ -178,9 +240,12 @@ def query(data):
     """仅供主面板管理员：每来源限定最近的日志窗口，按服务器本地时间显示。"""
     if not isinstance(data, dict):
         raise ValueError('无效的日志筛选条件')
+    group = data.get('group', 'all')
     source = data.get('source', 'all')
     limit = str(data.get('limit', 100))
     ip = data.get('ip', '')
+    if not isinstance(group, str) or group not in _GROUP_SOURCES:
+        raise ValueError('请选择有效的日志分组')
     if not isinstance(source, str) or source not in ('all', *_SOURCES):
         raise ValueError('请选择有效的日志来源')
     if limit not in ('50', '100', '200'):
@@ -190,9 +255,11 @@ def query(data):
     wanted = str(_address(ip.strip())) if ip.strip() else ''
 
     events, warnings = [], []
-    for key in _SOURCES if source == 'all' else (source,):
+    for key in _GROUP_SOURCES[group]:
+        if source != 'all' and source != key:
+            continue
         try:
-            events.extend((ts, row) for ts, row in _recent(key) if not wanted or row['ip'] == wanted)
+            events.extend((ts, row) for ts, row in _recent(key, group) if not wanted or row['ip'] == wanted)
         except (OSError, subprocess.SubprocessError):
             warnings.append(f'{_SOURCES[key][0]} 日志读取失败或超时，请检查 journalctl')
     events.sort(key=lambda item: item[0], reverse=True)

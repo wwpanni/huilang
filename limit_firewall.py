@@ -33,7 +33,7 @@ def _base():
     data, _ = _root_file(UNIT)
     ports = re.findall(rb'(?m)^ExecStart=/usr/local/bin/gunicorn --chdir /opt/huilang/limit [^\n]*? -b 0\.0\.0\.0:(\d+)\s', data)
     if len(ports) != 1 or not 50000 <= int(ports[0]) <= 60000:
-        raise RuntimeError('无法确认 Limit 服务的标准共享端口（50000–60000）')
+        raise RuntimeError('无法确认租户服务的标准共享端口（50000–60000）')
     return int(ports[0])
 
 
@@ -88,7 +88,7 @@ def _parse(data):
             clean = data.replace(block, b'', 1)
             if TAG.encode() not in clean:
                 return clean, (base, source)
-    raise RuntimeError('UFW after.rules 中的 Limit 托管段已被修改或重复，请人工核对')
+    raise RuntimeError('UFW after.rules 中的租户托管段已被修改或重复，请人工核对')
 
 
 def _insert(data, policy):
@@ -140,7 +140,7 @@ def _live(check_ufw, check_position=True):
         if (head.count(f'-A INPUT -j {BEFORE}') != 1 or head.count(f'-A INPUT -j {LAST}') != 1
                 or f'-A {BEFORE} -j ufw-user-input' not in lines
                 or head.index(f'-A INPUT -j {BEFORE}') >= head.index(f'-A INPUT -j {LAST}')):
-            raise RuntimeError('UFW 入站链顺序异常，无法安全启用 Limit 托管规则')
+            raise RuntimeError('UFW 入站链顺序异常，无法安全启用租户托管规则')
         pos = head.index(f'-A INPUT -j {LAST}')
         if (any(' -j ACCEPT' in s for s in head[:pos])
                 or any(' -j f2b-' in s for s in head[pos:])):
@@ -159,13 +159,13 @@ def _live(check_ufw, check_position=True):
                 _run(['iptables', '-w', '5', '-C', *rule.split()[1:]])
                 owned.append(rule)
                 continue
-        raise RuntimeError('发现无法识别的 Limit 运行规则，未覆盖')
+        raise RuntimeError('发现无法识别的租户运行规则，未覆盖')
     if check_ufw and check_position and owned:
         before = [s for s in lines if s.startswith(f'-A {BEFORE} ')]
         after = [s for s in lines if s.startswith(f'-A {LAST} ')]
         count = sum(TAG in s for s in before)
         if any(TAG not in s for s in before[:count]) or any(TAG in s for s in after[:-1]):
-            raise RuntimeError('Limit 规则顺序异常，请重新应用托管策略')
+            raise RuntimeError('租户规则顺序异常，请重新应用托管策略')
     return owned
 
 
@@ -179,7 +179,7 @@ def _sync(current, desired, test=False, reapply=False):
 
 def _require_active():
     if not re.search(r'(?m)^Status:\s+active\s*$', _run(['ufw', 'status'])):
-        raise RuntimeError('UFW 未启用，Limit 托管策略未生效')
+        raise RuntimeError('UFW 未启用，租户托管策略未生效')
 
 
 def status():
@@ -192,13 +192,13 @@ def status():
         if policy:
             result.update(enabled=True, source=policy[1])
             if policy[0] != result['base'] or data != _insert(clean, policy):
-                raise RuntimeError('Limit 共享端口或托管段位置已变更，请重新应用策略')
+                raise RuntimeError('租户共享端口或托管段位置已变更，请重新应用策略')
             _require_active()
             if sorted(_live(True)) != sorted(_rules(*policy)):
-                raise RuntimeError('Limit 运行规则与持久配置不一致，请重新应用策略')
+                raise RuntimeError('租户运行规则与持久配置不一致，请重新应用策略')
             result['active'] = True
         elif not result['base']:
-            result['warning'] = '未检测到 Limit 租户服务'
+            result['warning'] = '未检测到租户服务'
         elif _live(False):
             # A static recovery snapshot may outlive a manual reset of UFW files.
             result.update(enabled=True, warning='仅检测到残留运行规则，请移除或重新应用策略')
@@ -209,7 +209,7 @@ def status():
 
 def change(action, source='', confirm_all=False):
     if action not in ('enable', 'disable'):
-        raise ValueError('不支持的 Limit 防火墙操作')
+        raise ValueError('不支持的租户防火墙操作')
     enable = action == 'enable'
     if enable:
         source = _source(source)
@@ -226,13 +226,13 @@ def change(action, source='', confirm_all=False):
         desired = _rules(*target) if target else []
         current = _live(enable, check_position=False)
         if not enable and not previous and not current:
-            return '未配置 Limit 托管规则'
+            return '未配置租户托管规则'
         _sync(current, desired, test=True, reapply=enable)
         _write(data, updated, info)
         try:
             _sync(current, desired, reapply=enable)
             if sorted(_live(enable)) != sorted(desired):
-                raise RuntimeError('Limit 热更新校验失败')
+                raise RuntimeError('租户热更新校验失败')
         except Exception as exc:
             errors = []
             try:
@@ -244,9 +244,9 @@ def change(action, source='', confirm_all=False):
             except Exception as rollback:
                 errors.append(str(rollback))
             if errors:
-                raise RuntimeError('Limit 规则回滚未确认，请立即检查：' + '；'.join(errors)) from exc
+                raise RuntimeError('租户规则回滚未确认，请立即检查：' + '；'.join(errors)) from exc
             raise
-    return '已启用 Limit 租户入口保护' if enable else '已移除托管规则，恢复原有 UFW 策略'
+    return '已启用租户入口保护' if enable else '已移除托管规则，恢复原有 UFW 策略'
 
 
 if __name__ == '__main__':

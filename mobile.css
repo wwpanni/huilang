@@ -1,4 +1,4 @@
-/* 主面板和 Limit 使用同一套布局，异步替换的表格不需要 JS 二次处理。 */
+/* 主面板和租户使用同一套布局，异步替换的表格不需要 JS 二次处理。 */
 .top-actions { display: flex; flex: none; align-items: center; gap: 12px; }
 .topbar .brand { min-width: 0; overflow-wrap: anywhere; }
 .brand .logo { flex: none; }
@@ -167,6 +167,42 @@
 #tenantForm .tenant-options label:has(:checked) { background: var(--wash); border-color: var(--accent); color: var(--accent); }
 .tenant-options input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 #tenantForm .modal-actions { margin-top: 18px; }
+.usage-cell, .tenant-usage, .quota-body, .usage-summary { font-variant-numeric: tabular-nums; }
+.console .usage-cell, .console .tenant-usage { line-height: 1.65; font-size: 12px; color: var(--muted); }
+.console .usage-cell { white-space: normal; }
+.usage-cell :is(.traffic-up,.traffic-down), .usage-cell strong { display: inline-block; white-space: nowrap; }
+.usage-cell strong, .tenant-total, .quota-values strong, .quota-preview, .billing-note a { color: var(--accent); }
+.console .rate-link { color: var(--accent); font-size: 12px; font-weight: 500; background: var(--wash); padding: 5px 9px; border-radius: 6px; }
+.usage-summary { border-top: 1px solid var(--line); border-bottom: 0; gap: 8px 20px; }
+.usage-summary .rate-link { margin-left: auto; }
+.console .switch-label { font-size: 13px; margin: 0; color: var(--muted); cursor: pointer; }
+#billingForm { padding: 22px; max-width: 820px; }
+#billingForm label { display: block; font-size: 14px; margin-bottom: 8px; }
+#billingForm input { font-size: 14px; padding: 10px 12px; width: 100%; max-width: 160px; border: 1px solid var(--line); color: inherit; background: var(--surface); border-radius: 6px; }
+#billingForm p, .billing-note, .quota-preview, .quota-detail { font-size: 13px; line-height: 1.75; margin: 8px 0 0; }
+#billingForm p, .billing-note, .quota-detail { color: var(--muted); }
+.billing-note { margin: 18px 0; padding: 12px 14px; background: var(--wash); border-radius: 7px; }
+.quota-body { padding: 20px; }
+.quota-values { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 18px; color: var(--muted); font-size: 13px; }
+.quota-values strong { display: block; margin-top: 5px; font-size: clamp(15px,2vw,20px); }
+.tenant-gauge { height: 5px; margin: 5px 0; background: var(--line); border-radius: 8px; overflow: hidden; }
+.tenant-gauge span { display: block; height: 100%; background: var(--meter, var(--accent)); transition: width .3s; }
+.quota-body .tenant-gauge { margin: 18px 0 14px; height: 9px; }
+[data-level=warn] { --meter: #d9a506; --alert: #866000; }
+[data-level=high] { --meter: #eb771a; --alert: #ad4800; }
+[data-level=full], .quota-preview.depleted { --meter: #df4545; --alert: #bd3030; }
+html.dark [data-level=warn] { --alert: #f8d767; }
+html.dark [data-level=high] { --alert: #ffa961; }
+html.dark [data-level=full], html.dark .quota-preview.depleted { --alert: #ff9191; }
+#q-warning:not(:empty), .quota-preview.depleted { color: var(--alert, var(--muted)); }
+#q-warning:not(:empty) { margin-top: 14px; padding: 10px 14px; border-left: 3px solid var(--meter, var(--muted)); background: var(--wash); font-size: 14px; }
+.console [data-level]:not([data-level=normal]) .row-state .tag { color: var(--alert); background: var(--wash); }
+@media (max-width: 700px) {
+  .quota-body, #billingForm { padding: 14px; }
+  .quota-values { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px 8px; }
+  #billingForm input { font-size: 16px; min-height: 44px; }
+  .usage-summary .rate-link { margin-left: 0; }
+}
 html.dark .console {
   --line: #343a44; --muted: #a4afbe; --surface: #1a1e24; --wash: #20252c; --accent: #85abff;
 }
@@ -247,6 +283,7 @@ html.dark .console {
 .settings-card .form-grid label { font-size: 13px; color: inherit; margin-bottom: 6px; }
 .settings-card .form-grid :is(select,input) { font-size: 14px; min-height: 38px; color: inherit; background: var(--surface); border-color: var(--line); }
 .settings-card .form-grid :focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.findtime-fields { display: grid; grid-template-columns: minmax(0, 1fr) 5em; gap: 8px; }
 #access-results td:first-child { font-variant-numeric: tabular-nums; }
 @media (max-width: 1120px) {
   .settings-grid { grid-template-columns: minmax(0,1fr); padding: 14px; }
@@ -284,6 +321,8 @@ html.dark .console {
   .ops-bar, .ops-note, .tab-strip { padding-inline: 14px; }
   .tab-strip { gap: 12px; }
   .tab-strip button { font-size: 13px; padding: 0; }
+  #access-tabs { justify-content: space-between; }
+  #access-tabs button { min-width: 40px; }
   .ops-actions { margin-top: 6px; }
   .ops-actions button { flex: 1; }
   .ops-bar input, .ops-bar select { min-height: 44px; font-size: 16px; max-width: 100%; }
@@ -297,6 +336,7 @@ html.dark .console {
   .limit-access .ops-copy { flex-basis: 100%; }
   .limit-access button { flex: 1; }
   #access-filter { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); }
+  #access-filter [name=source][hidden] ~ [name=limit] { grid-column: 1 / -1; }
   #access-filter input { grid-column: 1 / -1; grid-row: 2; width: 100%; }
 }
 @media (max-width: 400px) {
@@ -305,4 +345,45 @@ html.dark .console {
   .console .ops-panel { width: calc(100% - 16px); }
   .console .tab-strip { gap: 9px; padding-inline: 10px; }
   #guard-ban select { width: 100%; }
+}
+
+/* 用户订阅：选择区与撤销记录独立滚动，长节点名在标签内换行。 */
+#subscription-modal .modal-box { width: 480px; }
+#subscription-modal .hint { color: var(--muted); font-size: 13px; line-height: 1.6; margin: 10px 0; }
+#subscription-modal #sub-status:empty { display: none; }
+#sub-options { padding: 0; border: 0; margin: 0; min-width: 0; }
+.sub-scopes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+#sub-options label { display: flex; align-items: center; gap: 8px; color: inherit; cursor: pointer; font-size: 13px; margin: 0; }
+.sub-scopes label, #sub-nodes label { border: 1px solid var(--line); border-radius: 7px; padding: 9px; min-height: 42px; }
+#sub-options .sub-scopes label:has(:checked) { color: var(--accent); border-color: currentColor; background: var(--wash); }
+#sub-options input { margin: 0; flex: none; width: 16px; height: 16px; min-height: 0; accent-color: var(--accent); }
+#sub-nodes, #sub-grant-list { max-height: min(28vh, 230px); overflow: auto; display: grid; gap: 6px; margin-bottom: 14px; }
+#sub-nodes small { display: block; color: var(--muted); margin-top: 4px; font-size: 12px; }
+#sub-options select { min-width: 0; flex: 1; color: inherit; background: var(--surface); padding: 8px; border: 1px solid var(--line); border-radius: 6px; font-size: 13px; }
+#sub-grants summary { color: var(--accent); font-size: 13px; cursor: pointer; padding-block: 8px; }
+#sub-grant-list button { flex: none; }
+#subscription-modal .modal-actions { margin-top: 14px; }
+
+/* Disk management is administrator-only. */
+.disk-alert { color: #be6019; background: var(--wash); overflow-wrap: anywhere; }
+#disk-volumes { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(320px,100%),1fr)); gap: 12px; padding: 18px; }
+.disk-volume { --meter: #18a67d; padding: 16px; border-radius: 10px; background: var(--wash); font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
+.disk-volume[data-level="1"], .disk-volume[data-level="2"] { --meter: #d38922; }
+.disk-volume[data-level="3"], .disk-volume[data-level="4"] { --meter: #dc5656; }
+.disk-volume div:first-child { display: flex; justify-content: space-between; font-size: 15px; gap: 8px; }
+.disk-volume b, .disk-volume > strong { color: var(--meter); }
+.disk-volume small { display: block; font-size: 12px; color: var(--muted); }
+.disk-volume .tenant-gauge { height: 8px; margin: 10px 0; }
+#task-cleanup label, .disk-check { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 14px; min-height: 32px; color: inherit; }
+#task-cleanup input, .disk-check input { width: 17px; height: 17px; min-height: 0; flex: none; margin: 0; accent-color: var(--accent); }
+#disk-panel td, #retention-panel td { white-space: normal; overflow-wrap: anywhere; line-height: 1.65; }
+#disk-items small { padding-left: 25px; }
+@media (max-width: 960px) {
+  #disk-volumes { padding: 12px; }
+  #disk-run { width: 100%; }
+  #task-cleanup label, .disk-check { min-height: 40px; }
+}
+@media (max-width: 380px) {
+  #sub-options .sub-format { display: grid; }
+  #sub-options .sub-scopes label { padding-inline: 6px; gap: 5px; }
 }

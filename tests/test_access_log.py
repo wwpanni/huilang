@@ -22,6 +22,8 @@ class AccessLogTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.records = {}
+        log._region_names.cache_clear()
+        self.addCleanup(log._region_names.cache_clear)
 
         def journalctl(argv, **kwargs):
             self.assertEqual(argv[0], 'journalctl')
@@ -38,7 +40,8 @@ class AccessLogTests(unittest.TestCase):
 
         for name, target in [('run', patch('subprocess.run', side_effect=journalctl)),
                              ('select', patch('select.select', return_value=([], [2], []))),
-                             ('write', patch('os.write')), ('geo', patch.object(log, '_GEO_DIR', self.root))]:
+                             ('write', patch('os.write')), ('geo', patch.object(log, '_GEO_DIR', self.root)),
+                             ('iso', patch.object(log, '_ISO_DIR', self.root))]:
             setattr(self, name, target.start())
             self.addCleanup(target.stop)
 
@@ -108,11 +111,45 @@ class AccessLogTests(unittest.TestCase):
         self.assertNotIn('::ffff:192.0.2.3', self.run.call_args[0][0])
 
     def test_restrict_filters_before_launching_any_command(self):
-        for data in [None, {'source': '-u.other'}, {'source': []}, {'limit': -1}, {'ip': []},
+        for data in [None, {'group': 'panel'}, {'group': []}, {'source': '-u.other'}, {'source': []},
+                     {'limit': -1}, {'ip': []},
                      {'ip': '192.0.2.1/24'}, {'ip': '2026-01-01'}, {'ip': 'fe80::1%eth0'}]:
             with self.assertRaises(ValueError):
                 log.query(data)
         self.run.assert_not_called()
+
+    def test_groups_intersect_sources_and_do_not_read_unrelated_journals(self):
+        self.records = {
+            'panel': [journal('HUILANG-ACCESS panel login_ok 192.0.2.1 1234', 7),
+                      journal('HUILANG-ACCESS panel visit 192.0.2.2 1234', 6),
+                      journal('HUILANG-ACCESS panel visit 192.0.2.1 1234 /sub/secret-key', 8)],
+            'tenant': [journal('HUILANG-ACCESS tenant logout 192.0.2.3 4321', 5),
+                       journal('HUILANG-ACCESS tenant not_found 192.0.2.4 -', 4),
+                       journal('HUILANG-ACCESS tenant login_fail 192.0.2.5 4321', 3)],
+            'ssh': [journal('Failed password for secret-name from 192.0.2.6 port 12345 ssh2', 2)],
+            'firewall': [journal('[UFW BLOCK] IN=eth0 OUT= SRC=192.0.2.7 DPT=443', 1)],
+        }
+        for group, source, journals, expected in [
+                ('all', 'all', ['panel', 'tenant', 'ssh', 'firewall'], [1, 2, 3, 4, 5, 6, 7]),
+                ('ssh', 'all', ['ssh'], [6]), ('ssh', 'ssh', ['ssh'], [6]),
+                ('login', 'all', ['panel', 'tenant'], [1, 3, 5]), ('login', 'tenant', ['tenant'], [3, 5]),
+                ('other', 'all', ['panel', 'tenant', 'firewall'], [2, 4, 7]), ('other', 'panel', ['panel'], [2]),
+                ('ssh', 'tenant', [], []), ('login', 'firewall', [], []), ('other', 'ssh', [], [])]:
+            with self.subTest(group=group, source=source):
+                self.run.reset_mock()
+                result = log.query(dict(group=group, source=source))
+                self.assertEqual([r['ip'] for r in result['rows']], [f'192.0.2.{n}' for n in expected])
+                self.assertEqual([call.args[0][-1] for call in self.run.call_args_list],
+                                 [log._SOURCES[key][-1] for key in journals])
+                self.assertNotIn('secret', str(result))
+
+    def test_group_and_ip_filter_before_limiting(self):
+        self.records['panel'] = [journal('HUILANG-ACCESS panel login_ok 192.0.2.1 1234')]
+        for i in range(1, 61):
+            self.records['panel'].append(journal('HUILANG-ACCESS panel visit 192.0.2.1 1234', i))
+            self.records['panel'].append(journal('HUILANG-ACCESS panel login_fail 192.0.2.2 1234', i))
+        result = log.query(dict(group='login', ip='::ffff:192.0.2.1', limit=50))
+        self.assertEqual([r['event'] for r in result['rows']], ['登录成功'])
 
     def test_partial_errors_and_limit(self):
         self.records['ssh'] = subprocess.TimeoutExpired('journalctl', 1)
@@ -128,27 +165,83 @@ class AccessLogTests(unittest.TestCase):
         self.records['panel'] = [journal('HUILANG-ACCESS panel visit 8.8.8.8 9999')] * 3
         (self.root / 'GeoIP.dat').touch()
         (self.root / 'GeoIPv6.dat').touch()
-        legacy, modern = Mock(), Mock()
-        legacy.open.return_value.country_name_by_addr.return_value = 'Example'
-        legacy.open.return_value.country_name_by_addr_v6.return_value = 'Example6'
+        legacy, modern, babel = Mock(), Mock(), Mock()
+        babel.Locale.parse.return_value.territories = {'US': '美国', 'GB': '英国'}
+        legacy.open.return_value.country_code_by_addr.return_value = 'US'
+        legacy.open.return_value.country_code_by_addr_v6.return_value = 'GB'
         reader = modern.open_database.return_value
         reader.get.return_value = {'country': {'names': {'zh-CN': '某国'}}, 'city': {'names': {'en': 'Example'}}}
-        with patch.dict(sys.modules, {'GeoIP': legacy, 'maxminddb': modern}):
+        with patch.dict(sys.modules, {'GeoIP': legacy, 'maxminddb': modern, 'babel': babel}):
             result = log.query({})
-            self.assertEqual(result['rows'][0]['location'], 'Example')
-            legacy.open.return_value.country_name_by_addr.assert_called_once_with('8.8.8.8')
+            self.assertEqual(result['rows'][0]['location'], '美国')
+            legacy.open.return_value.country_code_by_addr.assert_called_once_with('8.8.8.8')
             self.records['tenant'] = [journal('HUILANG-ACCESS tenant visit 2606:4700:4700::1111 45678')]
             result = log.query({'source': 'tenant'})
-            self.assertEqual(result['rows'][0]['location'], 'Example6')
+            self.assertEqual(result['rows'][0]['location'], '英国')
+            legacy.open.return_value.country_code_by_addr_v6.assert_called_once_with('2606:4700:4700::1111')
+            babel.Locale.parse.assert_called_once_with('zh_CN')
             (self.root / 'GeoLite2-City.mmdb').touch()
             result = log.query({'source': 'panel'})
             reader.get.assert_called_once_with('8.8.8.8')
             reader.close.assert_called_once_with()
-            self.assertEqual(result['rows'][0]['location'], '某国 · Example')
+            self.assertEqual(result['rows'][0]['location'], '某国')
             reader.get.side_effect = ValueError('private')
+            self.assertEqual(log.query({'source': 'panel'})['rows'][0]['location'], '美国')
+            legacy.open.return_value.country_code_by_addr.return_value = None
             result = log.query({'source': 'panel'})
             self.assertEqual(result['rows'][0]['location'], '未知')
             self.assertTrue(result['warnings'])
+            self.assertNotIn('private', str(result))
+
+    def test_mmdb_localized_names_degrade_without_english_or_duplicate_regions(self):
+        data = {'country': {'names': {'zh-CN': '中国'}},
+                'subdivisions': [{'names': {'zh-CN': '广东省'}}, {'names': {'zh-CN': '某区'}}],
+                'city': {'names': {'zh-CN': '深圳市', 'en': 'Shenzhen'}}}
+        self.assertEqual(log._mmdb_name(data), '中国 · 广东省 · 深圳市')
+        data['city']['names'].pop('zh-CN')
+        self.assertEqual(log._mmdb_name(data), '中国 · 广东省')
+        data['city'] = data['subdivisions'][0] = {'names': {'zh-CN': '北京市'}}
+        self.assertEqual(log._mmdb_name(data), '中国 · 北京市')
+        data['city'] = None
+        data['subdivisions'] = [{'names': {'en': 'Beijing'}}]
+        self.assertEqual(log._mmdb_name(data), '中国')
+        data['city'] = {'names': {'zh-CN': '深圳市'}}
+        self.assertEqual(log._mmdb_name(data), '中国')
+        del data['country']
+        self.assertEqual(log._mmdb_name(data), '')
+
+    def test_iso_codes_fallback_without_babel_and_without_chinese_translations(self):
+        for standard, item in [('3166-1', {'alpha_2': 'US', 'name': 'United States'}),
+                               ('3166-2', {'code': 'US-CA', 'name': 'California'})]:
+            (self.root / f'iso_{standard}.json').write_text(json.dumps({standard: [item]}), encoding='utf-8')
+        data = {'country': {'iso_code': 'US'}, 'subdivisions': [{'iso_code': 'CA'}],
+                'city': {'names': {'en': 'Example'}}}
+        with patch.dict(sys.modules, {'babel': None}), patch('gettext.translation') as translations:
+            translations.return_value.gettext.side_effect = {'United States': '美国', 'California': '加利福尼亚州'}.get
+            self.assertEqual(log._mmdb_name(data), '美国 · 加利福尼亚州')
+            log._region_names.cache_clear()
+            translations.return_value.gettext.side_effect = lambda value: value
+            self.assertEqual(log._mmdb_name(data), '')
+            log._region_names.cache_clear()
+            translations.side_effect = FileNotFoundError()
+            self.assertEqual(log._mmdb_name(data), '')
+
+    def test_per_ip_country_database_fallback_and_private_addresses(self):
+        self.records['panel'] = [journal(f'HUILANG-ACCESS panel visit {ip} 9999', i) for i, ip in
+                                 enumerate(['8.8.8.8', '1.1.1.1', '127.0.0.1', '192.168.1.1'])]
+        city, country, modern = Mock(), Mock(), Mock()
+        for kind in ('City', 'Country'):
+            (self.root / f'GeoLite2-{kind}.mmdb').touch()
+        modern.open_database.side_effect = [city, country]
+        city.get.side_effect = [{'country': {'names': {'zh-CN': '某国'}}}, None]
+        country.get.return_value = {'country': {'names': {'zh-CN': '美国'}}}
+        with patch.dict(sys.modules, {'maxminddb': modern}):
+            result = log.query({'group': 'other'})
+        self.assertEqual([r['location'] for r in result['rows']], ['内网或保留地址', '本机', '某国', '美国'])
+        self.assertEqual(city.get.call_count, 2)
+        country.get.assert_called_once_with('8.8.8.8')
+        city.close.assert_called_once_with()
+        country.close.assert_called_once_with()
 
 
 if __name__ == '__main__':

@@ -1,0 +1,19 @@
+[Unit]
+Description=Maintain HuiLang login records, temporary files and certificate issue logs
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/huilang/main
+ExecStart=/usr/bin/python3 -B -E -s /opt/huilang/main/disk_admin.py
+UMask=0077
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/huilang/main /usr/local/etc/xray -/opt/huilang/limit/data /var/log/huilang
+TimeoutStartSec=5min

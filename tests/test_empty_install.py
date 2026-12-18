@@ -50,6 +50,21 @@ class InstallDataTests(unittest.TestCase):
         for name, value in saved.items():
             self.assertEqual(self.read(name), value)
 
+    def test_upgrade_backfills_managed_stats_without_replacing_custom_tags(self):
+        self.seed(True)
+        cfg = self.read('config')
+        cfg['api']['services'] = ['LoggerService']
+        cfg.pop('stats')
+        cfg.pop('policy')
+        cfg['inbounds'].extend([dict(protocol='vless',port=443), dict(protocol='vless',port=2443, tag='private')])
+        (self.root/'config.json').write_text(json.dumps(cfg))
+        self.seed(False)
+        self.seed(False)
+        cfg = self.read('config')
+        self.assertEqual(cfg['api']['services'], ['LoggerService','HandlerService','StatsService'])
+        self.assertEqual([i['tag'] for i in cfg['inbounds']], ['api','huilang-vless-443','private'])
+        self.assertTrue(cfg['policy']['system']['statsInboundDownlink'])
+
     def test_legacy_users_remain_eligible_for_migration(self):
         (self.root/'config.json').write_text('{"inbounds":[{"protocol":"vless","port":443}]}')
         self.seed(True)

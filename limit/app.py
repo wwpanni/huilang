@@ -19,7 +19,9 @@ from flask import Flask, request, session, redirect, render_template_string, jso
 from flask.sessions import SecureCookieSessionInterface
 import traffic_store
 import access_log
+import billing
 import node_firewall
+import login_retention
 
 BASE = "/opt/huilang/limit"
 DATA_DIR = BASE + "/data"
@@ -287,42 +289,6 @@ def human(n):
     return "%.1fPB" % n
 
 
-def _lk_load():
-    try:
-        with open(LOGIN_LOCK_PATH) as f:
-            return json.load(f)
-    except Exception:
-        return {}
-
-
-def _lk_save(d):
-    try:
-        tmp = LOGIN_LOCK_PATH + ".tmp"
-        with open(tmp, 'w') as f:
-            json.dump(d, f)
-        os.replace(tmp, LOGIN_LOCK_PATH)
-    except Exception:
-        pass
-
-
-def _lk_left(tid, ip):
-    d = _lk_load().get("%s|%s" % (tid, ip))
-    return max(0, int(d.get("until", 0) - time.time())) if d else 0
-
-
-def _lk_fail(tid, ip):
-    d = _lk_load(); k = "%s|%s" % (tid, ip)
-    rec = d.get(k) or {"fails": 0, "until": 0}
-    rec["fails"] = rec.get("fails", 0) + 1
-    if rec["fails"] >= LOCK_FAIL:
-        rec["until"] = time.time() + LOCK_SECONDS; rec["fails"] = 0
-    d[k] = rec; _lk_save(d)
-
-
-def _lk_clear(tid, ip):
-    d = _lk_load(); d.pop("%s|%s" % (tid, ip), None); _lk_save(d)
-
-
 def _used_tcp(ts):
     u = set()
     for t in ts:
@@ -407,6 +373,14 @@ def _on(x):
     return x.get("enabled", True)
 
 
+def _serving(t):
+    return _on(t) and not billing.exhausted(t)
+
+
+def _xray_nodes(t):
+    return t.get('vless', []) + t.get('fwd', [])
+
+
 def _vless_email(tid, port):
     return "t%s-v%s" % (tid, port)
 
@@ -488,14 +462,15 @@ def build_tenant_config(t, api_port):
 def _sig(ts):
     rel = []
     for t in ts:
-        rel.append({"id": t["id"], "e": t.get("enabled", True), "x": t.get("exhausted", False),
+        rel.append({"id": t["id"], "e": t.get("enabled", True), "x": billing.exhausted(t),
                     "pp": t.get("panel_port"), "ap": t.get("api_port"),
-                    "v": [[n["port"], _on(n), n.get("security"), n.get("network"), n.get("sni"),
+                    "v": [[n.get("port"), _on(n), n.get("security"), n.get("network"), n.get("sni"),
                            n.get("reality_private"), n.get("short_id"), n.get("uuid")]
                           for n in t.get("vless", [])],
-                    "f": [[f["listen_port"], f["target_ip"], f["target_port"], f.get("tcp"), f.get("udp"), _on(f)]
+                    "f": [[f.get("id"), f.get("listen_port"), f.get("target_ip"), f.get("target_port"),
+                           f.get("tcp"), f.get("udp"), _on(f)]
                           for f in t.get("fwd", [])],
-                    "h": [[h["id"], h["port"], h.get("listen"), h.get("secret"), h.get("sni"),
+                    "h": [[h["id"], h.get("port"), h.get("listen"), h.get("secret"), h.get("sni"),
                            h.get("masquerade"), h.get("password"), _on(h)] for h in t.get("hy2", [])]})
     return hashlib.sha256(json.dumps(rel, sort_keys=True).encode()).hexdigest()
 
@@ -515,136 +490,111 @@ def _xray_conf(tid):
     return os.path.join(XRAY_DIR, "%s.json" % tid)
 
 
-# Reconcile every tenant's desired state into reality: one xray process per
-# tenant (its own config + own stats API), the per-node hy2 yamls, and the ufw
-# ports. Called whenever the tenant signature changes (see _collect_once).
+def _services(ts):
+    """Map a service to its owner, served nodes and configuration file."""
+    wanted, stopped = {}, {}
+    for t in ts:
+        live = _serving(t)
+        nodes = _xray_nodes(t)
+        if nodes:
+            unit = XRAY_UNIT % t['id']
+            path = Path(_xray_conf(t['id']))
+            if live and t.get('api_port') and any(map(_on, nodes)):
+                wanted[unit] = (path, t, nodes, None)
+            else:
+                stopped[unit] = path
+        for h in t.get('hy2', []):
+            nid = _hy2_nid(t['id'], h['id'])
+            unit = HY2_UNIT % nid
+            path = Path(HY2_DIR) / (nid + '.yaml')
+            if live and _on(h):
+                wanted[unit] = (path, t, [h], h)
+            else:
+                stopped[unit] = path
+    return wanted, stopped
+
+
+def _active(unit):
+    return _run(['systemctl', 'is-active', '--quiet', unit]).returncode == 0
+
+
+def _start_service(unit, path, tenant, nodes, hy2):
+    if hy2 is None:
+        config = json.dumps(build_tenant_config(tenant, int(tenant['api_port'])), indent=2)
+    else:
+        config = _hy2_yaml(hy2['port'], hy2.get('password'), hy2.get('listen', '127.0.0.1:0'),
+                           hy2.get('secret', ''), hy2.get('masquerade', ''))
+    changed = not path.is_file() or path.read_text() != config
+    active = _active(unit)
+    if active and not changed:
+        return
+    if changed:
+        tmp = path.with_suffix('.tmp')
+        tmp.write_text(config)
+        tmp.chmod(0o640)
+        os.replace(tmp, path)
+    # Only the panel starts instances, after checking the persisted quota on boot.
+    try:
+        _priv(op='systemctl', action='restart' if active else 'start', unit=unit)
+    except ApplyError:
+        if changed and active:
+            # A failed restart may leave the previous process alive. Make sure
+            # the next apply cannot mistake the file for its running config.
+            path.unlink(missing_ok=True)
+        raise
+    # A known new process starts at zero, even if the first poll already exceeds
+    # the previous process's final reading. Do not reset any cumulative totals.
+    for n in nodes:
+        n.update(last_up=0, last_down=0)
+        n.pop('last_protocols', None)
+    tenant['runtime_epoch'] = tenant.get('runtime_epoch', 0) + 1
+
+
 def apply_all(ts, do_redir=True):
-    # Keep login available even when a tenant's node or its firewall update fails.
-    redirect_error = None
+    # Persisted quota holds take priority over every start, even if a different
+    # unit, the login redirect or a firewall update fails. Retry partial applies.
+    global _runtime_dirty
+    # A partial restore can start one instance and leave the old (exhausted)
+    # signature on disk. If that tenant immediately hits quota again, the old
+    # signature must not suppress a fresh stop. All callers hold _lock().
+    _runtime_dirty = True
+    wanted, stopped = _services(ts)
+    for path in Path(XRAY_DIR).glob('*.json'):
+        unit = XRAY_SVC if path.stem == 'config' else XRAY_UNIT % path.stem
+        if unit not in wanted:
+            stopped[unit] = path
+    for path in Path(HY2_DIR).glob('*.yaml'):
+        unit = HY2_UNIT % path.stem
+        if unit not in wanted:
+            stopped[unit] = path
+    errors = []
+    for unit, path in stopped.items():
+        try:
+            _priv(op='systemctl', action='disable', unit=unit)  # helper: disable --now
+            path.unlink(missing_ok=True)
+        except (ApplyError, OSError) as exc:
+            errors.append(exc)
     if do_redir:
         try:
             _redir_sync([t.get('panel_port') for t in ts])
         except ApplyError as exc:
-            # A redirect outage must not prevent applying quota limits or removing nodes.
-            redirect_error = exc
+            errors.append(exc)
     os.makedirs(XRAY_DIR, exist_ok=True)
-    live = {}
-    for t in ts:
-        if t.get("exhausted") or not t.get("enabled", True):
-            continue
-        api_port = int(t.get("api_port") or 0)
-        if not api_port or not (t.get('vless') or t.get('fwd')):
-            continue
-        live[t["id"]] = json.dumps(build_tenant_config(t, api_port), indent=2)
-    for tid, cfg in live.items():
-        path = _xray_conf(tid)
-        try:
-            cur = Path(path).read_text()
-        except Exception:
-            cur = None
-        changed = (cur != cfg)
-        if changed:
-            tmp = path + ".tmp"
-            Path(tmp).write_text(cfg)
-            try:
-                os.chmod(tmp, 0o640)
-            except Exception:
-                pass
-            os.replace(tmp, path)
-        unit = XRAY_UNIT % tid
-        _priv(op="systemctl", action="enable", unit=unit)
-        active = _run(["systemctl", "is-active", "--quiet", unit]).returncode == 0
-        if not active:
-            _priv(op="systemctl", action="start", unit=unit)
-        elif changed:
-            _priv(op="systemctl", action="restart", unit=unit)
-    for fn in os.listdir(XRAY_DIR):
-        if fn.endswith(".json") and fn[:-5] not in live:
-            tid = fn[:-5]
-            if tid != "config":
-                _priv(op="systemctl", action="disable", unit=XRAY_UNIT % tid)
-            try:
-                os.remove(os.path.join(XRAY_DIR, fn))
-            except Exception:
-                pass
-    if os.path.exists(XRAY_CONFIG):
-        # migrate away from the old shared huilang-limit-xray instance
-        _priv(op="systemctl", action="disable", unit=XRAY_SVC)
-        try:
-            os.remove(XRAY_CONFIG)
-        except Exception:
-            pass
-
     os.makedirs(HY2_DIR, exist_ok=True)
-    want = {}
-    for t in ts:
-        if t.get("exhausted") or not t.get("enabled", True):
-            continue
-        for h in t.get("hy2", []):
-            if not _on(h):
-                continue
-            want[_hy2_nid(t["id"], h["id"])] = (h["port"], h.get("password"), h.get("listen", "127.0.0.1:0"),
-                                                h.get("secret", ""), h.get("masquerade", ""))
-    for fn in os.listdir(HY2_DIR):
-        if fn.endswith(".yaml") and fn[:-5] not in want:
-            _priv(op="systemctl", action="disable", unit=HY2_UNIT % fn[:-5])
-            try:
-                os.remove(os.path.join(HY2_DIR, fn))
-            except Exception:
-                pass
-    for nid, (port, password, listen, secret, masq) in want.items():
-        path = os.path.join(HY2_DIR, nid + ".yaml")
-        content = _hy2_yaml(port, password, listen, secret, masq)
+    for unit, spec in wanted.items():
         try:
-            prev = Path(path).read_text()
-        except Exception:
-            prev = None
-        changed = (prev != content)
-        if changed:
-            Path(path).write_text(content)
-            try:
-                os.chmod(path, 0o640)
-            except Exception:
-                pass
-        unit = HY2_UNIT % nid
-        _priv(op="systemctl", action="enable", unit=unit)
-        active = _run(["systemctl", "is-active", "--quiet", unit]).returncode == 0
-        if not active:
-            _priv(op="systemctl", action="start", unit=unit)
-        elif changed:
-            _priv(op="systemctl", action="restart", unit=unit)
-
+            _start_service(unit, *spec)
+        except (ApplyError, OSError, KeyError, TypeError, ValueError) as exc:
+            errors.append(exc)
     _sync_node_rules(ts)
-
-    if redirect_error:
-        raise redirect_error
-    try:
-        Path(XRAY_SIG).write_text(_sig(ts))
-    except Exception:
-        pass
+    if errors:
+        raise errors[0]
+    Path(XRAY_SIG).write_text(_sig(ts))
+    _runtime_dirty = False
 
 
-def _collect_once():
-    ts0 = load_tenants()
-    # each tenant has its own xray process + stats API, so query them one by one
-    xuser = {}
-    xin = {}
-    for t in ts0:
-        if t.get('exhausted') or not t.get('enabled', True):
-            continue
-        ap = t.get("api_port")
-        if ap and (t.get('vless') or t.get('fwd')):
-            srv = "127.0.0.1:%d" % int(ap)
-            xuser.update(traffic_store.get_xray_user_map(srv))
-            xin.update(traffic_store.get_xray_inbound_map(srv))
-    hy2nodes = [{"id": _hy2_nid(t["id"], h["id"]), "listen": h.get("listen", "127.0.0.1:0"),
-                 "secret": h.get("secret", "")} for t in ts0 if t.get("enabled", True) and not t.get("exhausted")
-                for h in t.get("hy2", []) if _on(h)]
-    hy2u = traffic_store.get_hy2_users(hy2nodes)
-
-    lk = open(LOCK_PATH, "w"); fcntl.flock(lk, fcntl.LOCK_EX)
-    ts = load_tenants()
-    dirty = changed = False
+def _ensure_ports(ts):
+    changed = False
     used_pp = {int(t.get("panel_port", 0)) for t in ts if t.get("panel_port")}
     used_api = {int(t.get("api_port", 0)) for t in ts if t.get("api_port")}
     _bp = int(_base_port() or 0)
@@ -665,66 +615,91 @@ def _collect_once():
                 if p not in used_api:
                     t["api_port"] = p; used_api.add(p); changed = True
                     break
-    for t in ts:
-        tup = int(t.get("retired_up", 0)); tdown = int(t.get("retired_down", 0))
-        for n in t.get("vless", []):
-            e = xuser.get(_vless_email(t["id"], n["port"]))
-            up = e["up"] if e else 0; down = e["down"] if e else 0
-            lu = n.get("last_up", 0); ld = n.get("last_down", 0)
-            du = up - lu if up >= lu else up
-            dd = down - ld if down >= ld else down
-            if du or dd:
-                n["used_up"] = n.get("used_up", 0) + du
-                n["used_down"] = n.get("used_down", 0) + dd
-                dirty = True
-            n["last_up"] = up; n["last_down"] = down
-            tup += n.get("used_up", 0); tdown += n.get("used_down", 0)
-        for f in t.get("fwd", []):
-            fup = fdown = 0
-            for proto in ("tcp", "udp"):
-                if (proto == "tcp" and not f.get("tcp")) or (proto == "udp" and not f.get("udp")):
-                    continue
-                e = xin.get(_fwd_tag(t["id"], f["id"], proto))
-                if e:
-                    fup += e["up"]; fdown += e["down"]
-            lu = f.get("last_up", 0); ld = f.get("last_down", 0)
-            du = fup - lu if fup >= lu else fup
-            dd = fdown - ld if fdown >= ld else fdown
-            if du or dd:
-                f["used_up"] = f.get("used_up", 0) + du
-                f["used_down"] = f.get("used_down", 0) + dd
-                dirty = True
-            f["last_up"] = fup; f["last_down"] = fdown
-            tup += f.get("used_up", 0); tdown += f.get("used_down", 0)
-        for h in t.get("hy2", []):
-            umap = hy2u.get(_hy2_nid(t["id"], h["id"]), {})
-            up = sum(x.get("up", 0) for x in umap.values())
-            down = sum(x.get("down", 0) for x in umap.values())
-            lu = h.get("last_up", 0); ld = h.get("last_down", 0)
-            du = up - lu if up >= lu else up
-            dd = down - ld if down >= ld else down
-            if du or dd:
-                h["used_up"] = h.get("used_up", 0) + du
-                h["used_down"] = h.get("used_down", 0) + dd
-                dirty = True
-            h["last_up"] = up; h["last_down"] = down
-            tup += h.get("used_up", 0); tdown += h.get("used_down", 0)
-        if t.get("used_up", 0) != tup or t.get("used_down", 0) != tdown:
-            t["used_up"] = tup; t["used_down"] = tdown
-            dirty = True
-        total = tup + tdown
-        if t.get("quota_bytes", 0) and total >= t["quota_bytes"] and not t.get("exhausted"):
-            t["exhausted"] = True; t["enabled"] = False; changed = True
-    if dirty or changed:
-        save_tenants(ts)
-    try:
-        fcntl.flock(lk, fcntl.LOCK_UN); lk.close()
-    except Exception:
-        pass
+    return changed
+
+
+def _usage_floor(t):
+    """Preserve both the tenant ledger and any older, more complete node totals."""
+    nodes = _xray_nodes(t) + t.get('hy2', [])
+    up, down = int(t.get('retired_up', 0)), int(t.get('retired_down', 0))
+    totals = dict(used_up=max(int(t.get('used_up', 0)), up + sum(n.get('used_up', 0) for n in nodes)),
+                  used_down=max(int(t.get('used_down', 0)), down + sum(n.get('used_down', 0) for n in nodes)))
+    changed = any(t.get(k) != v for k, v in totals.items())
+    t.update(totals)
+    return changed
+
+
+def _read_counters(t):
+    users, inbounds, hy2 = {}, {}, {}
+    if _serving(t):
+        if t.get('api_port') and any(map(_on, _xray_nodes(t))):
+            users, inbounds = traffic_store.get_xray_maps('127.0.0.1:%d' % int(t['api_port']))
+        nodes = [{'id': _hy2_nid(t['id'], h['id']), 'listen': h['listen'], 'secret': h.get('secret', '')}
+                 for h in t.get('hy2', []) if _on(h) and h.get('listen')]
+        if nodes:
+            hy2 = traffic_store.get_hy2_users(nodes)
+    return users, inbounds, hy2
+
+
+def _apply_counters(t, counters):
+    changed = _usage_floor(t)
+    users, inbounds, hy2 = counters
+
+    def accumulate(node, sample, protocols=()):
+        if not sample or not _on(node):
+            return False
+        up, down, advanced = traffic_store.advance(node, sample, protocols=protocols)
+        if up or down:
+            for item in (node, t):
+                item['used_up'] = item.get('used_up', 0) + up
+                item['used_down'] = item.get('used_down', 0) + down
+        return advanced
+
+    if _serving(t):
+        for n in t.get('vless', []):
+            changed |= accumulate(n, users.get(_vless_email(t['id'], n['port'])))
+        for f in t.get('fwd', []):
+            protocols = [p for p in ('tcp', 'udp') if f.get(p)]
+            sample = {p: inbounds.get(_fwd_tag(t['id'], f['id'], p), {}) for p in protocols}
+            changed |= accumulate(f, sample, protocols)
+        for h in t.get('hy2', []):
+            rows = hy2.get(_hy2_nid(t['id'], h['id']))
+            if rows:
+                changed |= accumulate(h, {d: sum(row[d] for row in rows.values()) for d in ('up', 'down')})
+    return billing.reconcile(t) or changed
+
+
+def sample_tenant(t):
+    """Sample before a tenant mutation. Caller holds _lock and saves the result."""
+    changed = _apply_counters(t, _read_counters(t))
+    if changed:
+        # Invalidate any older background snapshot even if this edit is denied.
+        t['runtime_epoch'] = t.get('runtime_epoch', 0) + 1
+    return changed
+
+
+def _sample_epoch(t):
+    return t.get('meter_epoch', 0), t.get('runtime_epoch', 0)
+
+
+def _collect_once():
+    # Slow API calls run outside the JSON lock. Re-read the ledger and compare
+    # epochs under that lock so a reset or restart wins the race.
+    samples = {t['id']: (_sample_epoch(t), _read_counters(t)) for t in load_tenants()}
+    with _lock():
+        ts = load_tenants()
+        changed = _ensure_ports(ts)
+        for t in ts:
+            sample = samples.get(t['id'])
+            if sample and sample[0] == _sample_epoch(t):
+                changed |= _apply_counters(t, sample[1])
+        if changed:
+            save_tenants(ts)
     _recover_runtime()
 
 
 _next_check = 0.0
+_runtime_dirty = False
 
 
 def _recover_runtime():
@@ -733,27 +708,28 @@ def _recover_runtime():
         return
     with _lock():
         ts = load_tenants()
+        changed = _ensure_ports(ts)
+        for t in ts:
+            if t.get('quota_bytes'):
+                changed |= _usage_floor(t)
+            changed |= billing.reconcile(t)
+        if changed:
+            # Persist holds before touching any service, including during boot.
+            save_tenants(ts)
         try:
             with open(XRAY_SIG) as f:
                 applied = f.read().strip()
-        except FileNotFoundError:
+        except OSError:
             applied = ""
-        if _sig(ts) != applied or not _next_check:
-            apply_all(ts)
-        elif time.monotonic() >= _next_check:
-            _redir_sync([t.get("panel_port") for t in ts])
-            units = []
-            for t in ts:
-                if t.get("exhausted") or not t.get("enabled", True):
-                    continue
-                if t.get("api_port") and (t.get('vless') or t.get('fwd')):
-                    units.append(XRAY_UNIT % t["id"])
-                units.extend(HY2_UNIT % _hy2_nid(t["id"], h["id"])
-                             for h in t.get("hy2", []) if _on(h))
-            if any(_run(["systemctl", "is-active", "--quiet", u]).returncode for u in units):
-                apply_all(ts, do_redir=False)
-        else:
+        if not _runtime_dirty and time.monotonic() < _next_check and _sig(ts) == applied:
             return
+        before = [_sample_epoch(t) for t in ts]
+        try:
+            apply_all(ts)
+        finally:
+            # Even a partial apply may have restarted other healthy instances.
+            if before != [_sample_epoch(t) for t in ts]:
+                save_tenants(ts)
         if not _next_check:
             with open(DATA_DIR + "/.runtime-ready", "w") as f:
                 f.write(str(os.getpid()))
@@ -761,15 +737,17 @@ def _recover_runtime():
 
 
 def _collector():
+    try:
+        _recover_runtime()
+    except Exception:
+        # Keep metering healthy tenants while another service fails to start.
+        app.logger.exception("Initial limit recovery failed, retrying")
     while True:
         try:
-            # Restore listeners before contacting stats APIs that may still be down.
-            if not _next_check:
-                _recover_runtime()
             _collect_once()
         except Exception:
             app.logger.exception("Limit collection or recovery failed, retrying")
-        time.sleep(5)
+        time.sleep(billing.interval())
 
 
 threading.Thread(target=_collector, daemon=True).start()
@@ -812,10 +790,8 @@ def _allowed_protocols(t):
 
 
 def _tenant_block(t):
-    quota = int(t.get("quota_bytes") or 0)
-    used = int(t.get("used_up", 0)) + int(t.get("used_down", 0))
-    if t.get("exhausted") or (quota and used >= quota):
-        return "流量配额已耗尽，请联系管理员补充配额。"
+    if billing.exhausted(t):
+        return "流量配额已耗尽，节点和转发已停用，请联系管理员补充配额。"
     if not t.get("enabled", True):
         return "租户已停用，请联系管理员。"
     return ""
@@ -917,18 +893,30 @@ DASH_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <main class="wrap" id="tenant-content">
 
   <span hidden id="op-result" data-ok="{{ 1 if flash_ok else 0 }}">{{ flash_msg or '' }}</span>
-  <div class="panel" id="quota-panel">
+  {% macro meter(n) -%}
+    <td data-label="流量" class="usage-cell">
+      <div><span class="traffic-up">↑ {{ human(n.used_up|default(0)) }}</span> <span class="traffic-down">↓ {{ human(n.used_down|default(0)) }}</span></div>
+      <strong>合计 <span class="traffic-total">{{ human(used_bytes(n)) }}</span></strong>
+    </td>
+  {%- endmacro %}
+  <div class="panel" id="quota-panel" data-level="{{ level }}" data-blocked="{{ 1 if blocked else 0 }}">
     <div class="panel-head">
-      <span>流量（总配额）</span>
+      <span>流量配额</span>
       <span class="count"><span id="q-used">{{ used_h }}</span> / <span id="q-quota">{{ quota_h }}</span> · <span id="q-pct">{{ pct }}</span>%</span>
     </div>
-    <div style="padding:0 20px 16px;">
-      <div style="height:10px;background:var(--line);border-radius:5px;overflow:hidden;margin-top:8px;">
-        <div id="q-fill" style="height:100%;width:{{ pct }}%;background:linear-gradient(90deg,#2f6fed,#3fb950);"></div>
+    <div class="quota-body">
+      <div class="quota-values">
+        <div>累计上传<strong class="traffic-up" id="q-up">{{ up_h }}</strong></div>
+        <div>累计下载<strong class="traffic-down" id="q-down">{{ down_h }}</strong></div>
+        <div>已用流量<strong id="q-total">{{ used_h }}</strong></div>
+        <div>剩余配额<strong id="q-left">{{ remaining_h }}</strong></div>
       </div>
+      <div class="tenant-gauge"><span id="q-fill" style="width:{{ pct }}%"></span></div>
+      <div class="quota-detail">已用流量 = 上传 + 下载。所有节点和转发共用配额，删除后已用流量仍保留。</div>
+      <div id="q-warning" role="status">{{ warning }}</div>
     </div>
-    {% if blocked or not allowed %}
-    <div class="ops-note" role="status">{{ blocked or '暂未获得新增节点或端口转发的权限。如需开通，请联系管理员。' }}</div>
+    {% if not blocked and not allowed %}
+    <div class="ops-note" role="status">暂未获得新增节点或端口转发的权限。如需开通，请联系管理员。</div>
     {% endif %}
   </div>
 
@@ -951,7 +939,7 @@ DASH_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
         <td class="mono" data-label="端口">{{ n.port }}</td>
         <td data-label="安全 · 网络">{{ ('REALITY' if n.security=='reality' else ('TLS' if n.security=='tls' else '无')) }} · {{ n.network|upper }}</td>
         <td class="mono" data-label="SNI">{{ n.sni or '—' }}</td>
-        <td data-label="流量"><span class="traffic-up">↑ {{ human(n.used_up|default(0)) }}</span><br><span class="traffic-down">↓ {{ human(n.used_down|default(0)) }}</span></td>
+        {{ meter(n) }}
         <td class="row-state">{% if active %}<span class="tag status-run">运行中</span>{% else %}<span class="tag status-pause">已暂停</span>{% endif %}</td>
         <td>
           <div class="row-actions">
@@ -990,7 +978,7 @@ DASH_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
         <td class="mono" data-label="端口">{{ h.port }}</td>
         <td data-label="安全 · 网络">TLS · UDP</td>
         <td class="mono" data-label="SNI">{{ h.sni or '—' }}</td>
-        <td data-label="流量"><span class="traffic-up">↑ {{ human(h.used_up|default(0)) }}</span><br><span class="traffic-down">↓ {{ human(h.used_down|default(0)) }}</span></td>
+        {{ meter(h) }}
         <td class="row-state">{% if active %}<span class="tag status-run">运行中</span>{% else %}<span class="tag status-pause">已暂停</span>{% endif %}</td>
         <td>
           <div class="row-actions">
@@ -1029,7 +1017,7 @@ DASH_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
         <td class="mono" data-label="本机端口">{{ f.listen_port }}</td>
         <td class="mono" data-label="目标">{{ f.target_ip }}:{{ f.target_port }}</td>
         <td class="mono" data-label="协议">{% if f.tcp %}TCP{% endif %}{% if f.udp %}+UDP{% endif %}</td>
-        <td data-label="流量"><span class="traffic-up">↑ {{ human(f.used_up|default(0)) }}</span><br><span class="traffic-down">↓ {{ human(f.used_down|default(0)) }}</span></td>
+        {{ meter(f) }}
         <td class="row-state">{% if active %}<span class="tag status-run">运行中</span>{% else %}<span class="tag status-pause">已暂停</span>{% endif %}</td>
         <td>
           <div class="row-actions">
@@ -1063,7 +1051,7 @@ DASH_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
         </div>
       </div>
     </div>
-    <div class="hint" style="margin-top:10px;">安装时自动生成 REALITY 密钥和 UUID，并在 UFW 放行 TCP 端口，备注节点名称和租户名称。</div>
+    <div class="hint" style="margin-top:10px;">安装时自动生成 REALITY 密钥和 UUID。</div>
     <div class="modal-actions" style="margin-top:16px;"><button type="button" class="btn-cancel" onclick="closeModal('addVlessModal')">取消</button><button type="submit" class="btn-sm">安装节点</button></div>
   </form>
 </div></div>
@@ -1083,7 +1071,7 @@ DASH_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
         </div>
       </div>
     </div>
-    <div class="hint" style="margin-top:10px;">节点使用自签证书。安装时自动在 UFW 放行 UDP 端口，备注节点名称和租户名称。</div>
+    <div class="hint" style="margin-top:10px;">节点使用自签证书。</div>
     <div class="modal-actions" style="margin-top:16px;"><button type="button" class="btn-cancel" onclick="closeModal('addHy2Modal')">取消</button><button type="submit" class="btn-sm">安装节点</button></div>
   </form>
 </div></div>
@@ -1099,7 +1087,6 @@ DASH_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
       <div><label>目标端口</label><input type="number" inputmode="numeric" name="target_port" id="afd-tport" min="1" max="65535" required placeholder="443"></div>
       <div class="full"><label>目标 IP / 域名</label><input type="text" name="target_ip" id="afd-tip" required autocomplete="off" placeholder="1.2.3.4"></div>
     </div>
-    <div class="hint" style="margin-top:10px;">自动在 UFW 放行 TCP 和 UDP 端口，备注转发名称和租户名称。</div>
     <div class="modal-actions" style="margin-top:16px;"><button type="button" class="btn-cancel" onclick="closeModal('addFwdModal')">取消</button><button type="submit" class="btn-sm">保存</button></div>
   </form>
 </div></div>
@@ -1228,26 +1215,35 @@ async function postToggle(button,url){
   } catch(e){showToast(e.message || '请刷新核对状态',false)}
   finally {button.disabled=false}
 }
+let pollId=0;
 function pollTraffic(){
-  fetch(P + '/traffic').then(function(r){return r.json()}).then(function(d){
-    var u=document.getElementById('q-used'); if(!u){return;}
-    if(!d.rows) return;
+  const id=++pollId;
+  fetch(P + '/traffic',{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){
+    const panel=document.getElementById('quota-panel');
+    if(id!==pollId || !panel || !d.rows) return;
+    // A hold changes which actions and forms are available. Render them from
+    // the current grants rather than enabling buttons that may no longer apply.
+    if (typeof d.blocked==='boolean' && d.blocked !== (panel.dataset.blocked==='1')) {
+      location.reload(); return;
+    }
     for(const [kind,rows] of Object.entries(d.rows)){
       for(const row of document.querySelectorAll('#'+kind+'-panel tr[data-node]')){
         const values=rows[row.dataset.node];
         if(values){
           row.querySelector('.traffic-up').textContent='↑ '+values[0];
           row.querySelector('.traffic-down').textContent='↓ '+values[1];
+          row.querySelector('.traffic-total').textContent=values[2];
         }
       }
     }
-    u.textContent=d.used_h;
-    document.getElementById('q-quota').textContent=d.quota_h;
-    document.getElementById('q-pct').textContent=d.pct;
+    panel.dataset.level=d.level;
+    const fields={used:d.used_h,total:d.used_h,left:d.remaining_h,up:d.up_h,down:d.down_h,
+      quota:d.quota_h,pct:d.pct,warning:d.warning};
+    for(const [key,value] of Object.entries(fields))document.getElementById('q-'+key).textContent=value;
     document.getElementById('q-fill').style.width=d.pct+'%';
   }).catch(function(){});
 }
-setInterval(pollTraffic,5000);
+setInterval(()=>{if(!document.hidden)pollTraffic()},5000);
 {% if flash_msg %}showToast({{ flash_msg | tojson }}, {{ 'true' if flash_ok else 'false' }});{% endif %}
 document.addEventListener('submit',async function(e){
   var f=e.target;
@@ -1280,6 +1276,14 @@ def _page_login(pt, err=None):
     return render_template_string(LOGIN_TPL, css=BASE_CSS, P="/" + pt, err=err)
 
 
+def _quota_view(t):
+    view = billing.usage(t, human)
+    warning = _tenant_block(t)
+    if not warning and view['pct'] >= 80:
+        warning = '已使用 %s%% 配额，达到上限后会自动停用全部节点和转发。' % view['pct']
+    return dict(view, warning=warning, blocked=bool(_tenant_block(t)))
+
+
 @app.route("/<pt>/")
 def index(pt):
     t = _tenant_by_req(pt)
@@ -1292,19 +1296,16 @@ def index(pt):
         n["link"] = vless_link(n)
     for h in t.get("hy2", []):
         h["link"] = hy2_link(h)
-    used = int(t.get("used_up", 0)) + int(t.get("used_down", 0))
-    q = int(t.get("quota_bytes", 0) or 0)
-    pct = (min(100, int(used * 100 / q)) if q else 0)
+    view = _quota_view(t)
     flash_msg, flash_ok = _take_flash()
     try:
         with open(os.path.join(BASE, "VERSION"), encoding="ascii") as version_file:
             version = version_file.read(64).strip()
     except OSError:
         version = "版本未知"
-    blocked = _tenant_block(t)
     return render_template_string(DASH_TPL, version=version, css=BASE_CSS, t=t, P="/" + pt,
-                                  blocked=blocked, allowed=set() if blocked else _allowed_protocols(t), ports=PROTOCOL_PORTS,
-                                  used_h=human(used), quota_h=human(q), pct=pct, sites=SITES,
+                                  allowed=set() if view['blocked'] else _allowed_protocols(t), ports=PROTOCOL_PORTS,
+                                  **view, used_bytes=billing.used_bytes, sites=SITES,
                                   qrlib=QRLIB, human=human, flash_msg=flash_msg, flash_ok=flash_ok)
 
 
@@ -1316,19 +1317,23 @@ def login(pt):
     ip = request.remote_addr or "?"
     err = None
     if request.method == "POST":
-        left = _lk_left(t["id"], ip)
-        if left > 0:
-            err = "已锁定，剩余 %d 分钟" % (left // 60)
-        else:
-            u = (request.form.get("username") or "").strip()
-            p = request.form.get("password") or ""
-            if u == t.get("user") and sha256(p) == t.get("pass_hash"):
-                _lk_clear(t["id"], ip)
-                session["auth:" + t["id"]] = True
-                session.permanent = True
-                session["t:" + t["id"]] = time.time()
-                return redirect("/%s/" % pt)
-            _lk_fail(t["id"], ip); err = "用户名或密码错误"
+        key = "%s|%s" % (t['id'], ip)
+        try:
+            left = login_retention.left(LOGIN_LOCK_PATH, key)
+            if left > 0:
+                err = "已锁定，剩余 %d 分钟" % ((left + 59) // 60)
+            else:
+                u = (request.form.get("username") or "").strip()
+                p = request.form.get("password") or ""
+                if u == t.get("user") and sha256(p) == t.get("pass_hash") and login_retention.clear(LOGIN_LOCK_PATH, key):
+                    session["auth:" + t["id"]] = True
+                    session.permanent = True
+                    session["t:" + t["id"]] = time.time()
+                    return redirect("/%s/" % pt)
+                login_retention.fail(LOGIN_LOCK_PATH, key, LOCK_FAIL, LOCK_SECONDS, tenant=True)
+                err = "用户名或密码错误"
+        except (OSError, ValueError):
+            return _page_login(pt, '登录保护数据暂不可用，请联系管理员'), 503
     return _page_login(pt, err)
 
 
@@ -1346,12 +1351,10 @@ def traffic(pt):
     t = _tenant_by_req(pt)
     if not t or not _authed(t["id"]):
         return jsonify({"used_h": "-", "quota_h": "-", "pct": 0}), 403
-    used = int(t.get("used_up", 0)) + int(t.get("used_down", 0))
-    q = int(t.get("quota_bytes", 0) or 0)
-    rows = {kind: {str(n[key]): [human(n.get("used_up", 0)), human(n.get("used_down", 0))]
+    rows = {kind: {str(n[key]): [human(n.get('used_up', 0)), human(n.get('used_down', 0)),
+                                  human(billing.used_bytes(n))]
                    for n in t.get(kind, [])} for kind, key in (("vless","port"),("hy2","id"),("fwd","id"))}
-    return jsonify({"rows":rows, "used_h": human(used), "quota_h": human(q),
-                    "pct": (min(100, int(used * 100 / q)) if q else 0)})
+    return jsonify(rows=rows, **_quota_view(t))
 
 
 def _mutate(tid, fn):
@@ -1361,6 +1364,16 @@ def _mutate(tid, fn):
         if t is None:
             return None
         import copy
+        # Preserve uncollected usage before a restart or deletion. Charges must
+        # survive a rejected operation and must not be rolled back with config.
+        if not _tenant_block(t) and sample_tenant(t):
+            save_tenants(ts)
+            if billing.exhausted(t):
+                try:
+                    apply_all(ts)
+                finally:
+                    save_tenants(ts)
+                raise ApplyError(_tenant_block(t))
         original = copy.deepcopy(ts)
         fn(t, ts)
         if ts != original:
@@ -1371,7 +1384,10 @@ def _mutate(tid, fn):
             except Exception as err:
                 app.logger.exception("Could not apply tenant change")
                 try:
-                    apply_all(original)
+                    try:
+                        apply_all(original)
+                    finally:
+                        save_tenants(original)
                 except Exception:
                     app.logger.exception("Could not restore tenant services")
                 if isinstance(err, ApplyError):
@@ -1393,8 +1409,8 @@ def toggle(pt, kind, key):
     t = _need(pt)
     if not t:
         return jsonify({"ok": False, "msg": "未登录"}), 403
-    if t.get("exhausted"):
-        return jsonify({"ok": False, "msg": "流量包已耗尽，服务已停用"})
+    if _tenant_block(t):
+        return jsonify(ok=False, msg=_tenant_block(t)), 403
     target = request.form.get("enabled")
     rid = request.form.get("request_id", "")
     if target not in ("0", "1") or not re.fullmatch(r"[a-f0-9]{32}", rid):
@@ -1404,8 +1420,8 @@ def toggle(pt, kind, key):
         node = _find_node(x, kind, key)
         if node is None:
             raise LookupError()
-        if x.get("exhausted") or not x.get("enabled", True):
-            raise ApplyError("租户已停用")
+        if _tenant_block(x):
+            raise ApplyError(_tenant_block(x))
         recent = x.setdefault("toggle_requests", [])
         if rid not in recent:
             node["enabled"] = wanted

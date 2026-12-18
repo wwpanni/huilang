@@ -14,6 +14,41 @@ async function adminRequest(path, payload) {
   return data;
 }
 
+let usageRequest = 0;
+async function pollUsage() {
+  const scope = location.hash.slice(1);
+  if (document.hidden || !['users','tenants','vless','hy2','fwd'].includes(scope)) return;
+  const panel = $(({users:'clients',tenants:'admin'}[scope] || scope) + '-panel');
+  if (!panel || panel.hidden || !panel.querySelector('[data-meter], [data-tenant]')) return;
+  const request = ++usageRequest;
+  try {
+    const {rows} = await adminRequest('admin/usage', {scope});
+    if (request !== usageRequest || !panel.isConnected || panel.hidden) return;
+    for (const cell of panel.querySelectorAll('[data-meter]')) {
+      const values = rows[cell.dataset.key];
+      if (!values || !values.up) continue;
+      for (const [field, prefix] of [['up','↑ '],['down','↓ '],['total','']]) {
+        cell.querySelector('.traffic-'+field).textContent = prefix + values[field];
+      }
+    }
+    for (const row of panel.querySelectorAll('tr[data-tenant]')) {
+      const t = rows[row.dataset.tenant];
+      if (!t) continue;
+      row.dataset.level = t.level;
+      row.classList.toggle('paused', t.exhausted);
+      row.querySelector('.tenant-actual').textContent = `↑ ${t.up_h} · ↓ ${t.down_h}`;
+      row.querySelector('.tenant-total').textContent = `已用 ${t.used_h} / ${t.quota_h}`;
+      row.querySelector('.tenant-left').textContent = `${t.pct}% · 剩余 ${t.remaining_h}`;
+      row.querySelector('.tenant-gauge span').style.width = t.pct+'%';
+      const tag = row.querySelector('.row-state .tag');
+      tag.textContent = t.status;
+      tag.className = 'tag ' + (t.exhausted || !t.enabled ? 'status-pause':'status-run');
+      Object.assign(row.querySelector('[data-gb]').dataset, {gb:t.quota_gb, used:t.used_gb});
+    }
+  } catch (_) { /* Keep the last successful sample during transient failures. */ }
+}
+setInterval(pollUsage, 5000);
+
 function element(tag, text, cls) {
   const el = document.createElement(tag);
   if (cls) el.className = cls;
@@ -70,7 +105,8 @@ async function changeHost(btn, path, payload, refresh, question) {
 
 // 计划任务：定时器实际运行在服务器，页面仅在可见时刷新执行结果。
 let taskTab = 'list', taskData, taskRequest = 0, taskTimer;
-const taskNames = {firewall_save:'保存防火墙快照', cert_renew:'检查证书续期', install_fail2ban:'安装 Fail2ban',uninstall_fail2ban:'卸载 Fail2ban'};
+const taskNames = {disk_cleanup:'磁盘清理',firewall_save:'保存防火墙快照', cert_renew:'检查证书续期', install_fail2ban:'安装 Fail2ban',uninstall_fail2ban:'卸载 Fail2ban'};
+const cleanupNames = {locks:'过期登录记录',temp:'面板临时文件',cert:'证书申请日志'};
 const packageTasks = ['install_fail2ban','uninstall_fail2ban'];
 const removalWarning = '卸载 Fail2ban 将停止所有防护规则并可能解除动态封禁。保留配置，不移除依赖。确认继续？';
 function taskSchedule(t) {
@@ -125,6 +161,7 @@ function renderTasks() {
       const paused = !t.enabled && (t.status === 'waiting' || ['daily','weekly'].includes(t.schedule));
       const name = element('div',t.name);
       if (taskNames[t.kind] && t.name !== taskNames[t.kind]) name.append(element('small',taskNames[t.kind]));
+      if (t.kind === 'disk_cleanup') name.append(element('small',t.items.map(k => cleanupNames[k]).join('、')));
       const status = element('div');
       status.append(paused ? element('span','已暂停','tag') : taskResult(t));
       if (t.message) status.append(element('small',t.message));
@@ -164,6 +201,7 @@ function taskFields() {
   const kind = $('kind-select').value;
   const schedule = $('schedule-select');
   const onceOnly = packageTasks.includes(kind);
+  $('task-cleanup').hidden = $('task-cleanup').disabled = kind !== 'disk_cleanup';
   for (const opt of schedule.options) opt.disabled = onceOnly && ['daily','weekly'].includes(opt.value);
   if (schedule.selectedOptions[0].disabled) schedule.value = 'now';
   const at = $('task-at');
@@ -171,7 +209,7 @@ function taskFields() {
   at.parentElement.hidden = at.disabled = schedule.value === 'now';
   const day = $('task-weekday');
   day.parentElement.hidden = day.disabled = schedule.value !== 'weekly';
-  const description = {install_fail2ban:'安装将启动 Fail2ban 并设置开机自启。',uninstall_fail2ban:'卸载将停止防护，保留配置。'};
+  const description = {disk_cleanup:'系统每小时已做基础维护。额外任务按执行时的保留策略清理。',install_fail2ban:'安装将启动 Fail2ban 并设置开机自启。',uninstall_fail2ban:'卸载将停止防护，保留配置。'};
   setT('task-help', (description[kind] || '') +
     '按服务器时间运行，精度为分钟。' + (taskData ? '当前：' + taskData.now + ' ' + taskData.timezone : ''));
 }
@@ -183,6 +221,11 @@ $('kind-select').onchange = $('schedule-select').onchange = taskFields;
 $('task-form').onsubmit = e => {
   e.preventDefault();
   const payload = {action:'add',...Object.fromEntries(new FormData(e.target))};
+  if (payload.kind === 'disk_cleanup') {
+    payload.items = new FormData(e.target).getAll('items');
+    if (!payload.items.length) return showToastErr('请至少选择一项清理内容');
+    if (!confirm('按保留策略清理：' + payload.items.map(k => cleanupNames[k]).join('、') + '。确认创建任务？')) return;
+  }
   if (payload.kind === 'uninstall_fail2ban') {
     if (!confirm(removalWarning)) return;
     payload.confirm_uninstall = true;
@@ -261,14 +304,35 @@ function guardPage(tab) {
 }
 $('guard-tabs').onclick = e => { if (e.target.dataset.tab) guardPage(e.target.dataset.tab); };
 const configKeys = ['maxretry','findtime','bantime'];
+const configSections = ['defaults','sshd'];
+const maxFindtime = 315360000;
+const findtimeUnits = {
+  s: {name:'秒',seconds:1}, m: {name:'分钟',seconds:60}, h: {name:'小时',seconds:3600},
+  d: {name:'天',seconds:86400}, y: {name:'年',seconds:31536000}
+};
+for (const section of configSections) {
+  const unit = $(section + '-findtime-unit');
+  for (const [key,item] of Object.entries(findtimeUnits)) unit.add(new Option(item.name,key));
+}
+function configValue(section,key) {
+  const value = $(section + '-' + key).valueAsNumber;
+  if (key !== 'findtime') return value;
+  const seconds = value * findtimeUnits[$(section + '-findtime-unit').value].seconds;
+  return Number.isInteger(value) && seconds > 0 && seconds <= maxFindtime ? seconds : NaN;
+}
 function previewConfig() {
-  for (const section of ['defaults','sshd']) {
+  for (const section of configSections) {
     const follows = [];
+    let unit = findtimeUnits[$(section + '-findtime-unit').value];
+    $(section + '-findtime').max = maxFindtime / unit.seconds;
     const [attempts, seconds, ban] = configKeys.map((key,i) => {
-      const value = $(section + '-' + key).valueAsNumber;
+      const value = configValue(section,key);
       if (section === 'sshd' && guardConfig?.inherited?.includes(key) && value === guardConfig.sshd[key]) {
-        const effective = $('defaults-' + key).valueAsNumber;
-        if (value !== effective) follows.push(['最大尝试次数','发现周期','封禁时间'][i]);
+        const effective = configValue('defaults',key);
+        if (value !== effective) {
+          follows.push(['最大尝试次数','发现周期','封禁时间'][i]);
+          if (key === 'findtime') unit = findtimeUnits[$('defaults-findtime-unit').value];
+        }
         return effective;
       }
       return value;
@@ -276,14 +340,22 @@ function previewConfig() {
     const note = follows.length ? `保存后${follows.join('、')}将沿用新的全局值。` : '';
     const input = $(section + '-bantime');
     input.setCustomValidity(ban === 0 ? '请输入正整数，永久封禁请填 -1' : '');
+    const period = unit.seconds === 1 ? `${seconds} 秒` : `${seconds / unit.seconds} ${unit.name}（${seconds} 秒）`;
     setT(section + '-preview', attempts > 0 && seconds > 0 && (ban === -1 || ban > 0) ?
-      `${note}${seconds} 秒内失败 ${attempts} 次，${ban === -1 ? '永久封禁' : `封禁 ${ban} 秒`}。` : '请输入有效的次数和时间。');
+      `${note}${period}内失败 ${attempts} 次，${ban === -1 ? '永久封禁' : `封禁 ${ban} 秒`}。` : '请输入有效的次数和时间。');
   }
 }
 function fillConfig(data) {
-  for (const key of configKeys) {
-    $('defaults-' + key).value = data.defaults[key];
-    $('sshd-' + key).value = data.sshd[key];
+  for (const section of configSections) {
+    const {findtime} = data[section];
+    const unit = $(section + '-findtime-unit');
+    // 服务器只存秒。回读相同值时保留用户选择，否则整年、天、小时无损折算，短周期保留秒。
+    if (configValue(section,'findtime') !== findtime) {
+      unit.value = ['y','d','h'].find(key => findtime % findtimeUnits[key].seconds === 0) || 's';
+    }
+    for (const key of configKeys) {
+      $(section + '-' + key).value = key === 'findtime' ? findtime / findtimeUnits[unit.value].seconds : data[section][key];
+    }
   }
   $('sshd-port').value = data.sshd.port;
   $('sshd-enabled').value = data.sshd.enabled ? 'on' : 'off';
@@ -308,6 +380,7 @@ $('config-read').onclick = () => {
 };
 $('config-example').onclick = () => {
   if (!guardConfig) return;
+  for (const section of configSections) $(section + '-findtime-unit').value = 's';
   fillConfig({defaults:{maxretry:5,findtime:300,bantime:600},sshd:{port:'22',maxretry:2,findtime:300,bantime:600,
     enabled:$('sshd-enabled').value==='on',ignoreip:$('sshd-ignoreip').value}});
   setT('config-message','示例未保存：已填入端口 22，保留防护开关和白名单。非标准 SSH 端口请自行修改。');
@@ -316,9 +389,12 @@ $('config-form').oninput = previewConfig;
 $('config-form').onsubmit = async e => {
   e.preventDefault();
   if (!guardConfig || $('config-read').disabled) return;
-  const fields = section => Object.fromEntries(configKeys.map(key => [key,$(section + '-' + key).valueAsNumber]));
+  previewConfig();
+  if (!e.target.reportValidity()) return;
+  const fields = section => Object.fromEntries(configKeys.map(key => [key,configValue(section,key)]));
   const sshd = {...fields('sshd'),port:$('sshd-port').value.trim(),enabled:$('sshd-enabled').value==='on',ignoreip:$('sshd-ignoreip').value.trim()};
   const data = {revision:guardConfig.revision,defaults:fields('defaults'),sshd};
+  if (!data.defaults.findtime || !sshd.findtime) return;
   const portNotice = sshd.enabled && sshd.port !== guardConfig.sshd.port ?
     '\n更换端口会重启正在运行的 SSH 防护组，可能短暂中断封禁，不会重启 SSH 服务。' : '';
   const summary = sshd.enabled ? `端口 ${sshd.port}。${$('sshd-preview').textContent}` : '已选择停用。';
@@ -334,21 +410,44 @@ $('config-form').onsubmit = async e => {
   finally { controls.forEach(el => el.disabled = false); $('config-example').disabled = !guardConfig; }
 };
 
-let logRequest = 0;
+const logSources = {all:'全部来源',panel:'主面板',tenant:'租户面板',ssh:'SSH 登录',firewall:'UFW 防火墙'};
+const logGroups = {
+  all: {sources:Object.keys(logSources), note:'记录面板访问、SSH 登录和 UFW 已记录的入站事件，不包含所有网络连接。'},
+  ssh: {sources:['ssh'], note:'显示 SSH 登录成功和失败记录。'},
+  login: {sources:['all','panel','tenant'], note:'显示主面板和租户面板的登录成功、登录失败及退出记录。'},
+  other: {sources:['all','panel','tenant','firewall'], note:'显示面板访问、404 和 UFW 已记录的入站事件。'}
+};
+let logGroup = 'all', logRequest = 0;
+function selectLogGroup(group) {
+  logGroup = group;
+  selectTab('access-tabs',group);
+  const {sources,note} = logGroups[group];
+  const source = $('access-filter').elements.source;
+  source.replaceChildren(...sources.map(key => new Option(logSources[key],key)));
+  source.hidden = sources.length === 1;
+  setT('access-scope',note);
+}
+selectLogGroup(logGroup);
+$('access-tabs').onclick = e => {
+  const group = e.target.dataset.tab;
+  if (!group || group === logGroup) return;
+  selectLogGroup(group);
+  loadAccessLogs();
+};
 async function loadAccessLogs() {
   const number = ++logRequest;
   const filter = Object.fromEntries(new FormData($('access-filter')));
+  filter.group = logGroup;
   filter.limit = Number(filter.limit); filter.ip = filter.ip.trim();
   $('access-results').replaceChildren(); setT('access-count',''); setT('access-info','正在读取本机日志…');
   try {
     const d = await adminRequest('logs/access',filter);
     if (number !== logRequest) return;
-    const names = {panel:'主面板',tenant:'租户面板',ssh:'SSH 登录',firewall:'UFW 防火墙'};
     const unique = new Set(d.rows.map(r => r.ip)).size;
     setT('access-count',`${d.rows.length} 条 · ${unique} 个 IP`);
     setT('access-info',[d.window,d.geo,...d.warnings].filter(Boolean).join(' · '));
     opsTable('access-results',['来源 IP','IP 归属地','时间','日志来源','事件','端口'],d.rows.map(r =>
-      [r.ip,r.location,r.time,names[r.source] || r.source,r.event,r.port]), '近期日志中没有匹配的记录');
+      [r.ip,r.location,r.time,logSources[r.source] || r.source,r.event,r.port]), '近期日志中没有匹配的记录');
   } catch (e) { if (number === logRequest) setT('access-info','查询失败：' + e.message); }
 }
 $('access-filter').onsubmit = e => { e.preventDefault(); loadAccessLogs(); };
@@ -360,11 +459,11 @@ let tenantRequest = 0, editingPolicy;
 function showSharedPort(box, info, currentIp) {
   box.replaceChildren(); box.hidden = false;
   if (!info?.base) {
-    box.textContent = info?.warning || '未检测到 Limit 共享端口，请检查租户服务部署。';
+    box.textContent = info?.warning || '未检测到租户共享端口，请检查租户服务部署。';
     return;
   }
   const copy = element('div',undefined,'ops-copy');
-  copy.append(element('strong',`Limit 租户共享端口 · ${info.base}/TCP`));
+  copy.append(element('strong',`租户共享端口 · ${info.base}/TCP`));
   let label, detail;
   if (info.ufw !== 'active') {
     label = 'UFW 未启用'; detail = '无法确认访问范围，请检查系统防火墙。';
@@ -508,3 +607,107 @@ async function loadFirewall() {
     setT('fw-summary', messages.join(' · '));
   } catch (e) { if (fwRequest === number) setT('fw-summary', '刷新失败：' + e.message); }
 }
+
+// Disk scan has no side effects. Every mutation rechecks the policy and eligibility.
+let diskState, diskRequest = 0, diskBusy = false;
+function diskSize(value) {
+  if (value == null) return '无法统计';
+  const i = Math.min(4, Math.floor(Math.log(Math.max(1, value)) / Math.log(1024)));
+  return (value / 1024**i).toFixed(i ? 2 : 0) + ' ' + ['B','KiB','MiB','GiB','TiB'][i];
+}
+function diskTab(key) {
+  selectTab('disk-tabs',key);
+  for (const tab of ['clean','usage','history']) $('disk-'+tab).hidden = key !== tab;
+}
+$('disk-tabs').onclick = e => { if (e.target.dataset.tab) diskTab(e.target.dataset.tab); };
+function diskSelection() {
+  const keys = [...$('disk-items').querySelectorAll('input:checked')].map(box => box.value);
+  const rows = (diskState?.items || []).filter(row => keys.includes(row.key));
+  $('disk-run').disabled = diskBusy || !rows.length;
+  setT('disk-estimate',`已选 ${rows.length} 项 · 预计可清理 ${diskSize(rows.reduce((n,r) => n+r.bytes, 0))}`);
+  return rows;
+}
+$('disk-items').onchange = diskSelection;
+function diskRender(data) {
+  const cfg = data.policy;
+  for (const [key,value] of Object.entries(cfg)) $('disk-policy').elements[key].value = value;
+  $('disk-volumes').replaceChildren(...data.volumes.map(v => {
+    const card = element('div',undefined,'disk-volume');
+    card.dataset.level = v.level;
+    if (!v.total) { card.textContent = v.warning; return card; }
+    const line = element('div');
+    line.append(element('strong',v.paths[0] + ' · ' + v.severity),element('b',v.percent+'%'));
+    const bar = element('div',undefined,'tenant-gauge');
+    const fill = element('span'); fill.style.width = v.percent+'%'; bar.append(fill);
+    card.append(line,bar,element('div',`已用 ${diskSize(v.used)} / ${diskSize(v.total)} · 可用 ${diskSize(v.free)}`),
+      element('small',`inode 已用 ${v.inode == null ? '未知' : v.inode+'%'} · ` + (v.paths.slice(1).join('、') || v.paths[0])));
+    if (v.warning) card.append(element('strong', v.warning));
+    return card;
+  }));
+  const notes = {locks:'已到期锁定及 24 小时无新失败的记录',temp:`超过 ${cfg.temp_hours} 小时且未使用`,cert:`${cfg.cert_mb} MiB 轮转，最多 ${cfg.cert_keep} 份、${cfg.cert_days} 天`};
+  opsTable('disk-items',['项目','当前大小','清理内容','预计减少'],data.items.map(r => {
+    const label = element('label',undefined,'disk-check');
+    const box = element('input'); box.type='checkbox'; box.value=r.key;
+    box.disabled = !!r.error || (!r.count && !r.rotate);
+    label.append(box,r.name);
+    const title = element('div'); title.append(label,element('small',notes[r.key]));
+    const detail = r.error || (r.count ? r.count + (r.key==='locks'?' 条':' 份') : '') + (r.rotate?' 压缩轮转':'') || '暂无到期项目';
+    return [title,diskSize(r.size),detail,r.error?'—':diskSize(r.bytes)];
+  }),'暂无可检查的项目');
+  const readRows = data.readonly.map(([title,size,note]) => [title,diskSize(size),note]);
+  opsTable('disk-other',['只读项目','文件大小','说明'],readRows,'暂无其他占用');
+  opsTable('disk-rotation',['系统日志源','文件大小','轮转检查'],readRows.filter(r=>r[0].includes('日志')),'未获取系统日志状态');
+  setT('rotation-status',`系统日志只读 · logrotate 定时器：${data.logrotate}。仅检查常见配置，未检测到不代表没有轮转，系统也可能使用 cron。`);
+  opsTable('disk-records',['执行时间','来源','可用空间前后','结果'],data.history.map(r =>
+    [r.time,r.source, r.delta == null ? '无法统计' : `${diskSize(r.before)} → ${diskSize(r.after)}`, (r.failed?'未全部完成 · ':'')+r.message]),'暂无清理记录');
+  diskSelection();
+}
+async function loadDisk() {
+  const request = ++diskRequest;
+  const note = text => document.querySelectorAll('.disk-status').forEach(el => el.textContent = text);
+  diskState = null;
+  $('disk-policy').querySelector('button').disabled = $('disk-run').disabled = true;
+  note('正在扫描固定目录，不会删除数据…');
+  try {
+    const data = await adminRequest('disk/scan');
+    if (request !== diskRequest) return;
+    diskState = data;
+    diskRender(data);
+    note(`服务器时间 ${data.now} · 每小时维护：${data.timer} · 扫描不会删除数据`);
+    $('disk-policy').querySelector('button').disabled = false;
+  } catch(e) {
+    if (request !== diskRequest) return;
+    diskState = null;
+    note('扫描失败，以下旧数据不可操作：'+e.message);
+  }
+}
+$('disk-scan').onclick = loadDisk;
+$('disk-plan').onclick = () => {
+  location.hash='tasks';
+  window.addEventListener('hashchange', () => {
+    openTaskDialog(); $('kind-select').value='disk_cleanup'; $('schedule-select').value='daily';
+    taskFields(); $('task-at').value='03:00';
+  },{once:true});
+};
+$('disk-policy').onsubmit = e => {
+  e.preventDefault();
+  if (!diskState) return;
+  const cfg = Object.fromEntries([...new FormData(e.target)].map(([k,v]) => [k,Number(v)]));
+  changeHost(e.target.querySelector('button'),'disk/policy',cfg,loadDisk,'新设置会用于后续自动维护和已有任务，缩短保留期可能删除更多归档。确认保存？');
+};
+$('disk-run').onclick = async () => {
+  const rows = diskSelection();
+  if (!rows.length || diskBusy || !confirm('将按当前保留策略处理：'+rows.map(r=>r.name).join('、')+'。已删除的数据无法恢复，确认执行？')) return;
+  diskBusy = true;
+  $('disk-run').disabled = $('disk-scan').disabled = true;
+  try {
+    const {result} = await adminRequest('disk/clean',{items:rows.map(r=>r.key),confirm:true,policy:diskState.policy});
+    if (result.failed) showToastErr(result.message); else showToast(result.message,false);
+    diskTab('history');
+  } catch(e) { showToastErr(e.message); }
+  finally {
+    diskBusy = false;
+    $('disk-scan').disabled = false;
+    await loadDisk();
+  }
+};

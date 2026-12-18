@@ -312,6 +312,18 @@ backend = %(sshd_backend)s
         self.assertEqual(f2b.read_config()['sshd']['findtime'], 121)
         self.assertEqual(f2b.read_config()['sshd']['bantime'], -1)
 
+    def test_day_and_year_discovery_periods_are_stored_as_seconds(self):
+        config = f2b.read_config()
+        config['defaults']['findtime'] = 2 * 86400
+        config['sshd']['findtime'] = 365 * 86400
+        f2b.save_config(config)
+        fresh = f2b.read_config()
+        self.assertEqual(fresh['defaults']['findtime'], 172800)
+        self.assertEqual(fresh['sshd']['findtime'], 31536000)
+        fresh['sshd']['findtime'] = 315360001
+        with self.assertRaises(ValueError):
+            f2b.save_config(fresh)
+
     def test_inactive_service_and_defaults_only_do_not_pin_ssh_values(self):
         self.service.return_value = False, True
         config = f2b.read_config()

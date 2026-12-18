@@ -36,7 +36,8 @@ class TenantProtocolTests(unittest.TestCase):
         self.addCleanup(logs.stop)
         self.apply = Mock()
         self.xray = Mock(return_value=Mock(returncode=0, stdout='PrivateKey: priv\nPassword (PublicKey): pub', stderr=''))
-        self.panel.update(apply_all=self.apply, _port_free=Mock(return_value=True), _run=self.xray)
+        self.panel.update(apply_all=self.apply, _port_free=Mock(return_value=True), _run=self.xray,
+                          sample_tenant=Mock(return_value=False))
         self.read = self.panel['load_tenants']
         self.save = self.panel['save_tenants']
         self.save([dict(id='one', name='租户甲', panel_port=41001, path='tenant', user='demo',
@@ -70,6 +71,9 @@ class TenantProtocolTests(unittest.TestCase):
         self.assertIn('Hysteria2', html)
         self.assertIn('>安装节点</button>', html)
         self.assertIn('>端口转发<', html)
+        self.assertNotIn('在 UFW 放行', html)
+        self.assertNotIn('备注节点名称和租户名称', html)
+        self.assertNotIn('复制订阅', html)
         self.assertNotIn('renderSection', html)
         self.assertNotIn('class="menu-toggle"', html)
         self.assertNotIn('id="sidebar"', html)

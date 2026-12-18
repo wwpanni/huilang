@@ -71,7 +71,8 @@ class AdminAPITests(unittest.TestCase):
         paths = ['tasks/list','tasks/change','fail2ban/status','fail2ban/manage','firewall/list',
                  'firewall/limit','firewall/limit/change','admin/limit_toggle','logs/access',
                  'admin/add','admin/protocols/demo','inbound/add','hy2node/add','fwd/add',
-                 'fail2ban/config','fail2ban/config/save',
+                 'admin/billing','admin/usage','admin/setquota/demo','admin/reset/demo','admin/delete/demo','user/reset_traffic/demo',
+                  'fail2ban/config','fail2ban/config/save','user/subscription','disk/scan','disk/policy','disk/clean',
                  'firewall/listeners','firewall/block','firewall/allow','firewall/comment','firewall/delete']
         for path in paths:
             self.assertEqual(self.post(path).status_code, 302)
@@ -81,6 +82,27 @@ class AdminAPITests(unittest.TestCase):
                             {**HEADERS, 'Sec-Fetch-Site': 'cross-site'}):
                 self.assertEqual(self.post(path, headers).status_code, 403)
         self.run.assert_not_called()
+
+    def test_disk_management_and_scheduled_scope(self):
+        self.login()
+        disk = self.main['disk_admin']
+        with tempfile.TemporaryDirectory() as d, patch.object(disk, 'MAIN', Path(d)), \
+                patch.object(disk, 'scan', return_value={'items':[]}), \
+                patch.dict(disk.HANDLERS, temp=lambda cfg, clean:dict(count=2, bytes=40)), \
+                patch.object(disk, 'volumes', return_value=[]):
+            self.assertEqual(self.post('disk/scan').json['items'], [])
+            cfg = dict(disk.DEFAULTS, temp_hours=48)
+            self.assertTrue(self.post('disk/policy',json=cfg).json['ok'])
+            payload = dict(items=['temp'],policy=cfg)
+            self.assertEqual(self.post('disk/clean',json=payload).status_code,400)
+            self.assertFalse(self.post('disk/clean',json=dict(payload, confirm=True)).json['result']['failed'])
+            task = dict(action='add',kind='disk_cleanup',schedule='now',items=['temp'])
+            for bad in (dict(task,items=['system']),dict(task,kind='cert_renew'),dict(task,items=None)):
+                self.assertEqual(self.post('tasks/change',json=bad).status_code,400)
+            self.assertTrue(self.post('tasks/change',json=task).json['ok'])
+            self.assertEqual(self.tasks.snapshot()['tasks'][0]['items'],['temp'])
+            self.tasks.run_due()
+            self.assertEqual([e['source'] for e in disk._history()],['计划任务','手动清理'])
 
     def test_install_is_queued_and_log_persisted(self):
         self.login()
@@ -131,9 +153,9 @@ class AdminAPITests(unittest.TestCase):
         self.assertEqual(self.post('logs/access',json={'source':'untrusted'}).status_code,400)
         self.run.assert_not_called()
         with patch.object(self.main['access_log'],'query',return_value=dict(rows=[],warnings=[],geo='local')) as query:
-            result = self.post('logs/access',json={'source':'ssh','limit':50})
+            result = self.post('logs/access',json={'group':'login','source':'tenant','limit':50})
             self.assertEqual(result.headers['Cache-Control'],'no-store')
-            query.assert_called_once_with({'source':'ssh','limit':50})
+            query.assert_called_once_with({'group':'login','source':'tenant','limit':50})
 
     @patch('shutil.which',return_value='/usr/sbin/ufw')
     def test_post_nat_port_check_delete_and_nat_mapping(self, which):

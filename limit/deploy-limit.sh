@@ -34,6 +34,15 @@ chown limitpanel:limitpanel "$BASE" "$BASE/xray"
 chmod 755 "$BASE" "$BASE/xray"
 chown limitpanel:limitpanel "$DATA"
 chmod 2770 "$DATA"
+# Create as the data owner, including on upgrades from the lockless format.
+runuser -u limitpanel -- python3 -I - "$DATA/login_lock.json.lock" <<'LOGIN_LOCK'
+import os, stat, sys
+fd = os.open(sys.argv[1], os.O_CREAT | os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+info = os.fstat(fd)
+if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid():
+    raise SystemExit('Unsafe tenant login lock')
+os.close(fd)
+LOGIN_LOCK
 # Preserve the lock inode on updates. Both panel users need to acquire it.
 if [ ! -e "$DATA/.tenants.lock" ]; then
     install -m 0660 -o limitpanel -g limitpanel /dev/null "$DATA/.tenants.lock"
@@ -53,6 +62,8 @@ install -m 0644 "$SCRIPT_DIR/VERSION" "$BASE/VERSION"
 install -m 0644 "$SCRIPT_DIR/../mobile.css" "$BASE/mobile.css"
 install -m 0644 "$SCRIPT_DIR/../node_firewall.py" "$BASE/node_firewall.py"
 install -m 0644 "$SCRIPT_DIR/../access_log.py" "$BASE/access_log.py"
+install -m 0644 "$SCRIPT_DIR/../billing.py" "$BASE/billing.py"
+install -m 0644 "$SCRIPT_DIR/../login_retention.py" "$BASE/login_retention.py"
 cp "$SCRIPT_DIR/app.py" "$BASE/app.py"
 cp "$SCRIPT_DIR/traffic_store.py" "$BASE/traffic_store.py"
 cp "$SCRIPT_DIR/base.css" "$BASE/base.css"
@@ -138,10 +149,12 @@ if [ "$FRESH" -eq 1 ]; then
     echo "1" > "$BASE/.paused"
     chmod 644 "$BASE/.paused" 2>/dev/null || true
 fi
+# The panel now checks persisted quota holds before starting eligible instances.
+# Remove any old boot links without interrupting active, in-quota connections.
+mapfile -t instances < <(systemctl list-unit-files 'huilang-limit-xray@*' 'huilang-limit-hysteria@*' --state=enabled,enabled-runtime --no-legend --plain | awk '{print $1}')
+if (( ${#instances[@]} )); then systemctl disable "${instances[@]}"; fi
 if [ -e "$BASE/.paused" ]; then
     systemctl disable --now huilang-limit
-    mapfile -t instances < <(systemctl list-unit-files 'huilang-limit-xray@*' 'huilang-limit-hysteria@*' --state=enabled --no-legend --plain | awk '{print $1}')
-    if (( ${#instances[@]} )); then systemctl disable --now "${instances[@]}"; fi
     systemctl stop 'huilang-limit-xray@*.service' 'huilang-limit-hysteria@*.service'
     python3 -I /usr/local/libexec/huilang/huilang-limit-helper.py clear
 else
@@ -166,5 +179,5 @@ echo "  huilang-limit-helper: $(systemctl is-active huilang-limit-helper)"
 echo "  租户节点服务按需启动，空租户不会启动节点进程。"
 echo "  huilang-limit: $(systemctl is-active huilang-limit)  (port ${PORT}, user limitpanel)"
 echo "  租户登录使用主面板中复制的独立入口地址，不要直接访问共享端口 ${PORT}。"
-echo "  首次启用请到「Limit 租户 → 设置放行策略」确认允许的来源。升级不扩大已有放行范围。"
+echo "  首次启用请到「租户 → 设置放行策略」确认允许的来源。升级不扩大已有放行范围。"
 echo "=================================================="

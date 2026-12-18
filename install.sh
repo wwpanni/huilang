@@ -33,11 +33,14 @@ if [ "$1" = "uninstall" ]; then
         # Stop the shared listener before restoring any previous UFW access policy.
         systemctl stop huilang-limit.service >/dev/null 2>&1 || true
         if systemctl is-active --quiet huilang-limit.service || ! python3 -I /opt/huilang/main/limit_firewall.py remove; then
-            echo '无法安全撤销 Limit 专用策略，已中止卸载。请核对租户服务和 UFW 托管规则。'
+            echo '无法安全撤销租户专用策略，已中止卸载。请核对租户服务和 UFW 托管规则。'
             systemctl enable --now huilang-tasks.timer
             exit 1
         fi
     fi
+    systemctl disable --now huilang-maintenance.timer >/dev/null 2>&1 || true
+    systemctl stop huilang-maintenance.service >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/huilang-maintenance.{service,timer}
     rm -f /etc/systemd/system/huilang-tasks.{service,timer}
     systemctl disable --now huilang-firewall-save.timer huilang-firewall.service || true
     systemctl disable --now huilang-cert-renew.timer >/dev/null 2>&1 || true
@@ -51,6 +54,7 @@ if [ "$1" = "uninstall" ]; then
     rm -f /etc/systemd/system/{xray,huilang-main,huilang-hysteria@,huilang-limit,huilang-limit-xray,huilang-limit-xray@,huilang-limit-hysteria@,huilang-limit-helper}.service
     systemctl daemon-reload >/dev/null 2>&1 || true
     rm -rf /opt/huilang/main /opt/huilang/limit
+    rm -f /opt/huilang/billing.json
     rm -f /usr/local/bin/huilang
     echo -e "${GREEN}[*] Removed panel files. (xray/hysteria binaries left in place.)${NC}"
     exit 0
@@ -84,8 +88,21 @@ fi
 if grep -q '^import node_firewall$' "$SRC/app.py" && [ ! -s "$SRC/node_firewall.py" ]; then
     echo 'Incomplete release: node_firewall.py'; exit 1
 fi
+if grep -q '^import billing$' "$SRC/app.py" && [ ! -s "$SRC/billing.py" ]; then
+    echo 'Incomplete release: billing.py'; exit 1
+fi
+if grep -q '^import disk_admin$' "$SRC/app.py"; then
+    for file in disk_admin.py login_retention.py huilang-maintenance.service huilang-maintenance.timer; do
+        [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
+    done
+fi
 if grep -q '^import access_log$' "$SRC/app.py"; then
     for file in access_log.py limit_firewall.py; do
+        [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
+    done
+fi
+if grep -q '^import subscriptions$' "$SRC/app.py"; then
+    for file in subscriptions.py subscriptions.js; do
         [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
     done
 fi

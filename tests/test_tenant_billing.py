@@ -528,6 +528,23 @@ class TenantBillingTests(unittest.TestCase):
         self.assertEqual((a['quota_bytes'], a['meter_epoch']), (1500, 2))
         self.assertEqual(policy.usage(a, str)['next_reset'], '2028-06-19 09:10:11')
 
+    def test_immediate_custom_renewal_changes_calendar_but_preserves_manual_stops_and_counters(self):
+        policy = self.p['billing']
+        policy.time = Mock()
+        policy.time.time.return_value = datetime(2028, 1, 4, tzinfo=policy.BEIJING).timestamp()
+        a = tenant(enabled=False, used_down=500, hy2=[hy2(used_down=350, last_down=1234)])
+        a['vless'][0].update(used_down=150, last_down=5678, clients=[dict(used_down=150)])
+        policy.set_validity(a, '1m')
+        policy.time.time.return_value = datetime(2028, 1, 27, 18, 59, 47, tzinfo=policy.BEIJING).timestamp()
+        end = policy.validity('custom', '2028-04-02T09:45')
+        policy.adjust_quota(a, 750, end, 'immediate', policy.admin_usage(a, str)['revision'])
+        self.assertFalse(a['enabled'])
+        for item in [a, *a['vless'], *a['hy2'], *a['vless'][0]['clients']]:
+            self.assertEqual(usage(item), (0, 0, 0))
+        self.assertEqual((a['hy2'][0]['last_down'], a['vless'][0]['last_down']), (1234, 5678))
+        view = policy.usage(a, str)
+        self.assertEqual((view['expiry'], view['next_reset']), ('2028-04-02 09:45:00', '2028-02-27 18:59:47'))
+
     def test_period_rollover_clears_every_ledger_but_keeps_live_counter_baselines(self):
         policy = self.p['billing']
         policy.time = Mock()

@@ -60,6 +60,179 @@ function element(tag, text, cls) {
   if (text !== undefined) el.textContent = text;
   return el;
 }
+
+// Release notes are untrusted text. Only create local headings, bullets and emphasis.
+function renderReleaseNotes(notes) {
+  const box = $('update-notes');
+  box.replaceChildren();
+  for (const line of (notes || '本次发布未填写更新说明。').split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const heading = /^#{1,6} /.test(line);
+    const bullet = /^[-*] /.test(line);
+    const row = element(heading ? 'h4' : 'div', undefined, bullet ? 'update-item' : '');
+    const text = line.replace(/^#{1,6} /,'').replace(/^[-*] /,'•  ').replace(/^> /,'');
+    text.split('**').forEach((part, i) => {
+      const node = i % 2 ? element('strong') : document.createDocumentFragment();
+      let pos = 0;
+      for (const m of part.matchAll(/\[([^\[\]]+)\]\((https:\/\/github\.com\/wwpanni\/huilang\/[^\s)]+)\)/g)) {
+        const a = element('a', m[1]);
+        a.href = m[2]; a.target = '_blank'; a.rel = 'noopener noreferrer';
+        node.append(part.slice(pos, m.index), a);
+        pos = m.index + m[0].length;
+      }
+      node.append(part.slice(pos));
+      row.append(node);
+    });
+    box.append(row);
+  }
+  box.scrollTop = 0;
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  const entry = $('panel-version'), dialog = $('update-dialog'), install = $('update-install');
+  const refresh = $('update-refresh'), reload = $('update-reload');
+  const pending = job => ['queued','running'].includes(job.status);
+  let info = null, checking = false, updating = false, timer, failures = 0;
+  let channel;
+  try { channel = new BroadcastChannel('huilang-updates'); } catch (_) { /* Optional cross-tab sync. */ }
+  function badge(unread) {
+    for (const btn of document.querySelectorAll('.version-entry')) {
+      btn.classList.toggle('unread', unread);
+      btn.title = unread ? '发现新版本 ' + info.latest + '，查看更新日志' : '查看版本与更新日志';
+      btn.setAttribute('aria-label', btn.textContent + '，' + btn.title);
+    }
+  }
+  if (channel) channel.onmessage = e => {
+    if (info?.latest && e.data === info.latest) { info.unread = false; badge(false); }
+  };
+  function message(text, error=false) {
+    $('update-status').textContent = text;
+    $('update-status').classList.toggle('error', error);
+  }
+  function actions() {
+    refresh.disabled = checking || updating;
+    install.disabled = refresh.disabled || !info?.installable || info.unread;
+    install.hidden = updating || !info?.installable;
+    $('update-hint').hidden = install.hidden;
+    $('update-close').textContent = install.hidden ? '关闭' : '暂不更新';
+  }
+  async function showDetails() {
+    const data = info;
+    if (!dialog.open || !data) return;
+    $('update-current').textContent = data.current;
+    $('update-latest').textContent = data.latest || '—';
+    $('update-log').hidden = !data.latest;
+    if (data.latest) renderReleaseNotes(data.notes);
+    const failed = data.job.status === 'failed' && [data.current, data.latest].includes(data.job.target);
+    const status = data.warning || (data.available ? '发现新版本 ' + data.latest : '当前已是最新版本。');
+    message(failed ? data.job.message : status, failed || !!data.warning);
+    actions();
+    if (!data.unread || checking) return;
+    // A background check or a dialog closed before loading must not count as a read.
+    badge(false);
+    checking = true;
+    actions();
+    try {
+      await adminRequest('update/seen', {version:data.latest});
+      data.unread = false;
+      channel?.postMessage(data.latest);
+    } catch(e) {
+      message('未能保存已读状态：' + e.message + '。请重新检查。', true);
+    } finally { checking = false; actions(); }
+  }
+  function track(data) {
+    info = null;
+    updating = pending(data.job);
+    badge(false);
+    $('update-current').textContent = data.current;
+    $('update-latest').textContent = data.job.target || '—';
+    $('update-log').hidden = true;
+    reload.hidden = data.job.status !== 'success';
+    message(data.job.message || '未确认更新任务，请重新检查。', !updating && reload.hidden);
+    actions();
+    if (updating) timer = setTimeout(poll, 3000);
+    else if (!dialog.open) {
+      if (reload.hidden) showToastErr($('update-status').textContent);
+      else showToast('更新完成，请刷新面板。');
+    }
+  }
+  async function poll() {
+    try {
+      track(await adminRequest('update/status'));
+      failures = 0;
+    } catch(e) {
+      if (++failures < 24) {
+        message('面板暂时断开，正在重新连接…');
+        timer = setTimeout(poll, 5000);
+      } else {
+        updating = false;
+        message('暂时无法确认更新结果。请刷新页面或通过 SSH 核对服务，勿重复提交。', true);
+        reload.hidden = false;
+        actions();
+      }
+    }
+  }
+  async function check(manual) {
+    if (checking || updating) return;
+    checking = true;
+    reload.hidden = true;
+    if (dialog.open) message('正在检查正式版…');
+    actions();
+    try {
+      const data = await adminRequest('update/check', {refresh:manual});
+      if (pending(data.job)) { track(data); return; }
+      info = data;
+      badge(!!data.unread);
+    } catch(e) {
+      info = null;
+      badge(false);
+      $('update-latest').textContent = '—';
+      $('update-log').hidden = true;
+      message('检查失败：' + e.message, true);
+    } finally { checking = false; actions(); }
+    if (dialog.open) showDetails();
+  }
+  entry.onclick = () => {
+    dialog.showModal();
+    if (updating || !reload.hidden) return;
+    $('update-current').textContent = entry.textContent;
+    if (info) showDetails();
+    else if (checking) message('正在检查正式版…');
+    else check(true);
+  };
+  $('update-close').onclick = () => dialog.close();
+  refresh.onclick = () => check(true);
+  reload.onclick = () => location.reload();
+  install.onclick = async () => {
+    if (install.disabled || !dialog.open) return;
+    const {current, latest, revision} = info;
+    if (!confirm(`确认从 ${current} 更新到 ${latest}？\n面板和部分节点服务会短暂中断，请确认已备份。`)) return;
+    updating = true;
+    failures = 0;
+    clearTimeout(timer);
+    actions();
+    message('正在提交更新…');
+    try {
+      track(await adminRequest('update/start', {version:latest, revision, confirm:true}));
+    } catch(e) {
+      // A disconnect is not evidence that the POST failed. Never replay it.
+      message(e.message, true);
+      info = null;
+      actions();
+      try {
+        const data = await adminRequest('update/status');
+        if (pending(data.job) || (data.job.status === 'success' && data.current === latest)) track(data);
+        else { updating = false; actions(); }
+      } catch (_) {
+        message('更新请求未收到回执，正在重新连接，请勿重复提交。', true);
+        timer = setTimeout(poll, 5000);
+      }
+    }
+  };
+  check(false);
+  setInterval(() => { if (!document.hidden && !dialog.open) check(false); }, 3600000);
+});
+
 function actionButton(text, callback, style='reset') {
   const btn = element('button', text, 'btn-sm-' + style);
   btn.type = 'button';

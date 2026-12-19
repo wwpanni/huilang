@@ -69,6 +69,7 @@ class AdminAPITests(unittest.TestCase):
 
     def test_requires_admin_and_same_origin(self):
         paths = ['tasks/list','tasks/change','fail2ban/status','fail2ban/manage','firewall/list',
+                 'update/check','update/seen','update/start','update/status',
                  'firewall/limit','firewall/limit/change','admin/limit_toggle','logs/access',
                  'admin/add','admin/protocols/demo','inbound/add','hy2node/add',
                  'admin/billing','admin/usage','admin/setquota/demo','admin/reset/demo','admin/delete/demo','user/reset_traffic/demo',
@@ -82,6 +83,31 @@ class AdminAPITests(unittest.TestCase):
                             {**HEADERS, 'Sec-Fetch-Site': 'cross-site'}):
                 self.assertEqual(self.post(path, headers).status_code, 403)
         self.run.assert_not_called()
+
+    def test_online_update_requires_review_and_explicit_confirmation(self):
+        self.login()
+        updates = self.main['panel_update']
+        target = 'v2.0.0'
+        release = dict(latest=target, digest='a'*64, revision='b'*64, notes='升级说明')
+        params = dict(version=target, revision=release['revision'], confirm=True)
+        with tempfile.TemporaryDirectory() as d, patch.object(updates, 'MAIN', Path(d)), \
+                patch.object(updates, 'CURRENT', 'v1.9.1'), patch.object(updates, '_latest', return_value=release):
+            (Path(d) / 'VERSION').write_text('v1.9.1')
+            self.assertTrue(self.post('update/check', json={}).json['unread'])
+            self.assertEqual(self.post('update/start', json=params).status_code, 400)
+            self.assertEqual(self.post('update/seen', json={'version': target}).status_code, 200)
+            data = self.post('update/check', json={'refresh': True}).json
+            self.assertFalse(data['unread'])
+            self.assertEqual(data['notes'], '升级说明')
+            for change in ({'confirm': 1}, {'confirm': False}, {'version': 'main'}, {'revision': 'stale'},
+                           {'url': 'https://example.org'}, {'command': 'test'}):
+                self.assertEqual(self.post('update/start', json=dict(params, **change)).status_code, 400)
+            self.run.assert_not_called()
+            self.assertEqual(self.post('update/start', json=params).json['job']['status'], 'queued')
+            self.assertEqual(self.post('update/start', json=params).status_code, 400)
+            self.assertEqual(self.post('update/status').json['job']['target'], target)
+            self.run.assert_called_once()
+            self.assertEqual(self.run.call_args.args[0], ['systemctl','start','--no-block','huilang-update.service'])
 
     def test_retired_routes_and_filters_are_not_accepted(self):
         self.login()

@@ -303,17 +303,31 @@ def adjust_quota(t, quota, term, renewal, expected=None, *, next_quota=None):
     apply_due(t, now=now)
     if expected is not None and expected != _revision(t):
         raise ValueError('配额或有效期已变化，请刷新后核对，勿重复续期')
-    if renewal not in ('reset', 'keep') or (renewal == 'reset' and term in (None, 0)):
+    if renewal not in ('reset', 'immediate', 'keep') or (renewal != 'keep' and term in (None, 0)):
         raise ValueError('请在续期时选择有效的流量处理方式')
+    if renewal == 'immediate' and not expected:
+        raise ValueError('请刷新后核对当前套餐，再选择流量立刻重置')
     if next_quota is not None and (not expected or term is not None):
         raise ValueError('请刷新后选择「保持原有效期」调整下次重置后的流量')
     end, old = _deadline(t), int(t.get('quota_bytes') or 0)
+    if renewal == 'immediate' or (renewal == 'reset' and end <= now):
+        # Use a fresh calendar, not the old expiry, anniversary or prepaid queue.
+        # Validate the new term before replacing any pending changes.
+        plan = {}
+        set_validity(plan, term, now=now)
+        t.pop('quota_resets', None)
+        t.update(plan, quota_bytes=quota)
+        reset_usage(t)
+        reconcile(t, renew=True)
+        return '已清零用量，每月 %s GB。有效期：%s 至 %s（北京时间）。' % (
+            _gb(quota), _stamp(now), _stamp(_deadline(t)))
+
     queue = _resets(t)
     ensure_monthly(t, now=now)
     day = _renewal_day(t)
     if term is not None:
         set_validity(t, term, now=now)
-    if renewal == 'reset' and end > now:
+    if renewal == 'reset':
         if _deadline(t) <= end:
             raise ValueError('提前续期的新到期时间必须晚于原到期时间')
         # Store only the paid change, not one record per month. Current monthly
@@ -337,11 +351,7 @@ def adjust_quota(t, quota, term, renewal, expected=None, *, next_quota=None):
         # Resolve the reset after applying the current quota: a one-month
         # top-up should not silently become the next month's allowance too.
         _set_next_quota(t, next_quota)
-    if renewal == 'reset':
-        reset_usage(t)
     reconcile(t, allow_restore=quota > old, renew=term is not None)
-    if renewal == 'reset':
-        return '已续期至 %s（北京时间），已重置为每月 %s GB。' % (_stamp(_deadline(t)), _gb(quota))
     if next_quota is not None:
         item = next_reset(t)
         return '已保存，本期已用流量不变。%s（北京时间）重置后流量：%s GB。' % (

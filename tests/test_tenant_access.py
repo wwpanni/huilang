@@ -250,6 +250,93 @@ class TenantAccessTests(unittest.TestCase):
         self.assertTrue(view()['blocked'])
         self.assertEqual(view()['used_gb'], 7)
 
+    def test_immediate_renewal_replaces_prepaid_terms_and_reanchors_both_panels(self):
+        policy, clock = self.limit['billing'], Mock()
+        self.limit['_priv_reply'] = Mock(return_value={'ok': True})
+        policy.time = self.main['billing'].time = clock
+
+        def at(month, day, second=23):
+            clock.time.return_value = datetime(2028, month, day, 15, 40, second, tzinfo=policy.BEIJING).timestamp()
+
+        at(1, 10, 11)
+        created = self.post('add', quota_gb=100, validity='1m')
+        self.assertIn('流量到期自动重置', created['html'])
+        self.assertIn('流量立刻重置', created['html'])
+        login = re.search(r'data-addr="([^"]+)"', created['html']).group(1)
+        t, = self.limit['load_tenants']()
+        self.tenant.post(login, data=dict(username=t['user'], password=t['pass']))
+        t.update(used_up=10*policy.GIB, used_down=90*policy.GIB, retired_up=10*policy.GIB)
+        policy.reconcile(t)
+        self.limit['save_tenants']([t])
+        key = 'setquota/' + t['id']
+
+        def row():
+            return self.admin('usage', json={'scope': 'tenants'}).json['rows'][t['id']]
+
+        def view():
+            return self.tenant.get(login[:-5] + 'traffic').json
+
+        for gb in (200, 300):
+            paid = dict(quota_gb=gb, validity='1m', renewal='reset', revision=row()['revision'])
+            self.assertTrue(self.admin(key, data=paid).json['ok'])
+        self.assertTrue(view()['blocked'])
+        self.assertEqual(row()['reset_count'], 2)
+        at(1, 31)
+        data = dict(quota_gb=75, validity='3m', renewal='immediate', revision=row()['revision'])
+        saved = self.admin(key, data=data).json
+        self.assertTrue(saved['ok'])
+        self.assertIn('2028-01-31 15:40:23 至 2028-04-30 15:40:23', saved['msg'])
+        self.assertFalse(self.admin(key, data=data).json['ok'])
+        self.assertEqual(row()['reset_count'], 0)
+        self.assertFalse(view()['blocked'])
+        for item in (row(), view()):
+            self.assertEqual((item['used_gb'], item['quota_gb'], item['remaining_h']), (0, 75, '75.0GB'))
+            self.assertEqual(item['expiry'], '2028-04-30 15:40:23')
+            self.assertEqual(item['next_reset'], '2028-02-29 15:40:23')
+        current, = self.limit['load_tenants']()
+        self.assertEqual((current['retired_up'], current['meter_epoch'], current['quota_day']), (0, 1, 31))
+        self.assertNotIn('quota_resets', current)
+
+        for month, day in [(2, 29), (3, 31)]:
+            current, = self.limit['load_tenants']()
+            current['used_down'] = 7*policy.GIB
+            self.limit['save_tenants']([current])
+            at(month, 10, 11)  # cancelled prepaid switch
+            self.limit['_collect_once']()
+            self.assertEqual((view()['used_gb'], row()['quota_gb']), (7, 75))
+            at(month, day, 22)
+            self.limit['_collect_once']()
+            self.assertEqual(view()['used_gb'], 7)
+            at(month, day)
+            self.limit['_collect_once']()
+            self.assertEqual((view()['used_gb'], row()['quota_gb']), (0, 75))
+        self.assertEqual(view()['next_reset'], '')
+        at(4, 30)
+        self.limit['_collect_once']()
+        self.assertTrue(view()['blocked'])
+
+    def test_immediate_renewal_checks_revision_and_validity_before_replacing_plan(self):
+        policy, clock = self.limit['billing'], Mock()
+        policy.time = self.main['billing'].time = clock
+        clock.time.return_value = datetime(2028, 1, 7, tzinfo=policy.BEIJING).timestamp()
+        self.post('add', quota_gb=100, validity='12m')
+        t, = self.limit['load_tenants']()
+        t.update(used_down=30*policy.GIB)
+        self.limit['save_tenants']([t])
+        key = 'setquota/' + t['id']
+        clock.time.return_value = datetime(2028, 2, 2, 17, 28, 59, tzinfo=policy.BEIJING).timestamp()
+        data = dict(quota_gb=150, validity='1m', renewal='immediate')
+        self.assertFalse(self.admin(key, data=data).json['ok'])
+        data['revision'] = policy.admin_usage(t, str)['revision']
+        for invalid in [dict(validity='keep'), dict(validity='unlimited'), dict(revision='old'),
+                        dict(next_quota_gb=200), dict(validity='custom', until='2028-01-31T18:15')]:
+            self.assertFalse(self.admin(key, data={**data, **invalid}).json['ok'])
+            self.assertEqual(self.limit['load_tenants'](), [t])
+        self.assertTrue(self.admin(key, data=data).json['ok'])
+        new, = self.limit['load_tenants']()
+        view = policy.usage(new, str)
+        self.assertEqual((view['expiry'], view['next_reset'], view['used_gb']), ('2028-03-02 17:28:59', '', 0))
+
     def test_edit_next_quota_after_renewal_updates_both_panels_without_buying_another_term(self):
         policy, clock = self.limit['billing'], Mock()
         self.limit['_priv_reply'] = Mock(return_value={'ok': True})

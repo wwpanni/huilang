@@ -21,6 +21,14 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 
+# Serialize CLI and panel installs, including uninstall. Never schedule an automatic upgrade.
+exec 8>/run/huilang-install.lock
+flock -n 8 || { echo '已有安装、更新或卸载在执行，请稍后重试。'; exit 1; }
+if [ "$1" != '--from-release' ] && [[ "$(systemctl show -p ActiveState --value huilang-update.service 2>/dev/null)" =~ ^(activating|active|deactivating)$ ]]; then
+    echo '面板正在执行在线更新，请等待完成。'
+    exit 1
+fi
+
 if [ "$1" = "uninstall" ]; then
     echo -e "${YELLOW}[*] Uninstalling HuiLang...${NC}"
     systemctl disable --now huilang-tasks.timer >/dev/null 2>&1 || true
@@ -42,6 +50,7 @@ if [ "$1" = "uninstall" ]; then
     systemctl stop huilang-maintenance.service >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/huilang-maintenance.{service,timer}
     rm -f /etc/systemd/system/huilang-tasks.{service,timer}
+    rm -f /etc/systemd/system/huilang-update.service
     systemctl disable --now huilang-firewall-save.timer huilang-firewall.service || true
     systemctl disable --now huilang-cert-renew.timer >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/huilang-firewall{,-save}.service /etc/systemd/system/huilang-firewall-save.timer
@@ -67,21 +76,33 @@ case "$1" in
 esac
 
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq >/dev/null 2>&1 || true
-apt-get install -y -qq curl tar ca-certificates >/dev/null 2>&1 || true
+if [ "$1" = '--from-release' ]; then
+    # The worker already checked the GitHub Release ZIP. Use it, not a second download.
+    SRC="$(cd "$(dirname "$0")" && pwd -P)"
+    [[ "$2" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$3" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+    [ "$(<"$SRC/limit/VERSION")" = "$2" ] && [ "$(</opt/huilang/main/VERSION)" = "$3" ] || exit 1
+else
+    apt-get update -qq >/dev/null 2>&1 || true
+    apt-get install -y -qq curl tar ca-certificates >/dev/null 2>&1 || true
 
-TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
+    TMP="$(mktemp -d)"
+    trap 'rm -rf "$TMP"' EXIT
 
-echo -e "${YELLOW}[*] Downloading HuiLang (${REPO}@${REF_NAME})...${NC}"
-curl -fsSL "https://github.com/${REPO}/archive/refs/${REF_KIND}/${REF_NAME}.tar.gz" -o "$TMP/huilang.tar.gz"
-tar -xzf "$TMP/huilang.tar.gz" -C "$TMP"
-SRC="$(find "$TMP" -maxdepth 1 -type d -name 'huilang-*' | head -n1)"
+    echo -e "${YELLOW}[*] Downloading HuiLang (${REPO}@${REF_NAME})...${NC}"
+    curl -fsSL "https://github.com/${REPO}/archive/refs/${REF_KIND}/${REF_NAME}.tar.gz" -o "$TMP/huilang.tar.gz"
+    tar -xzf "$TMP/huilang.tar.gz" -C "$TMP"
+    SRC="$(find "$TMP" -maxdepth 1 -type d -name 'huilang-*' | head -n1)"
+fi
 [ -n "$SRC" ] && [ -f "$SRC/deploy.sh" ] || { echo -e "${RED}Download/extract failed${NC}"; exit 1; }
 
 # Check new release assets before touching the running services; older tags predate the scheduler.
 if [ -f "$SRC/huilang-tasks.timer" ]; then
     for file in mobile.css sidebar.js admin.html admin.js panel_tasks.py fail2ban_admin.py huilang-tasks.service; do
+        [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
+    done
+fi
+if grep -q '^import panel_update$' "$SRC/app.py"; then
+    for file in panel_update.py huilang-update.service limit/VERSION; do
         [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
     done
 fi

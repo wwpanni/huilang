@@ -273,7 +273,52 @@ html.dark .console {
 #sidebar details a { padding-left: 44px; min-height: 40px; font-size: 13px; color: #adc0d9; }
 #sidebar nav a:hover, #sidebar summary:hover { background: #21344e; color: #fff; }
 #sidebar nav a[aria-current] { background: #306ce1; color: #fff; font-weight: 600; }
-.side-footer { display: flex; justify-content: space-between; margin: 18px 10px 0; padding-top: 16px; border-top: 1px solid #324055; color: #94a7c1; font-size: 12px; }
+.side-footer { display: flex; align-items: center; justify-content: space-between; margin: 18px 10px 0; padding-top: 16px; border-top: 1px solid #324055; color: #94a7c1; font-size: 12px; }
+.side-footer .version-entry { font: inherit; background: none; color: inherit; padding: 6px; }
+.version-entry { position: relative; cursor: pointer; border: none; white-space: nowrap; }
+.version-entry:hover { text-decoration: underline; }
+#panel-version { display: inline-block; padding: 7px 9px; font-size: 12px; }
+#panel-version.unread::after, .drawer-open .side-footer .unread::after {
+  content: ''; position: absolute; top: -2px; right: 0; width: 9px; height: 9px;
+  background: #ffbe17; box-shadow: 0 0 0 2px var(--surface); border-radius: 50%;
+}
+.drawer-open .side-footer .unread::after { box-shadow: 0 0 0 2px #172439; }
+#update-dialog {
+  padding: 22px; width: min(520px, 94vw); max-width: none; max-height: 92vh; max-height: 92dvh;
+  border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: inherit;
+  box-shadow: 0 16px 56px #07122538; font-size: 14px; overflow-wrap: anywhere; overscroll-behavior: contain;
+}
+#update-dialog::backdrop { background: #0b16296b; }
+#update-dialog :is(header,footer) { display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+#update-dialog footer { justify-content: flex-end; margin-top: 18px; }
+#update-dialog h2 { font-size: 18px; margin: 0; }
+#update-dialog h3 { font-size: 14px; margin: 16px 0 10px; }
+#update-dialog button { min-height: 36px; font-size: 13px; }
+#update-dialog button:disabled { opacity: .55; cursor: not-allowed; }
+#update-refresh { color: var(--accent); background: transparent; border: none; cursor: pointer; }
+.update-versions { display: grid; grid-template-columns: 1fr 1fr; margin-top: 14px; background: var(--wash); padding: 14px 0; border-radius: 9px; }
+.update-versions div { padding: 0 16px; color: var(--muted); font-size: 12px; }
+.update-versions div + div { border-left: 1px solid var(--line); }
+.update-versions strong { display: block; font: 600 16px/1.6 monospace; margin-top: 3px; }
+#update-latest, #update-status { color: var(--accent); }
+#update-dialog p { font-size: 13px; line-height: 1.65; margin: 12px 0; }
+#update-status.error { color: #ba402e; }
+html.dark #update-status.error { color: #ff9c91; }
+#update-notes { max-height: 35vh; overflow: auto; overscroll-behavior: contain; padding-right: 6px; font-size: 13px; line-height: 1.75; white-space: pre-wrap; }
+#update-notes h4 { margin: 12px 0 5px; font-size: 14px; }
+#update-notes h4:first-child { margin-top: 0; }
+#update-notes a { color: var(--accent); text-decoration: underline; }
+#update-notes .update-item { padding-left: 1.2em; text-indent: -1.2em; margin-bottom: 5px; }
+#update-hint { color: var(--muted); border-top: 1px solid var(--line); padding-top: 12px; }
+@media (max-width: 540px) {
+  .admin-console .top-actions .logout-link span { display: none; }
+  .admin-console #page-title { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .admin-console #panel-version { padding-inline: 5px; font-size: 11px; min-height: 34px; }
+  #update-dialog { padding: 14px; }
+  #update-dialog button { min-height: 44px; }
+  #update-dialog footer button { flex: 1; }
+  .update-versions div { padding-inline: 10px; }
+}
 .console .ops-panel { margin: 0 auto 24px; max-width: 1480px; width: calc(100% - 40px); }
 .ops-note, .ops-bar, .tab-strip { padding: 14px 20px; border-bottom: 1px solid var(--line); }
 .ops-note { color: var(--muted); font-size: 13px; line-height: 1.7; background: var(--wash); overflow-wrap: anywhere; }

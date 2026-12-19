@@ -1,3 +1,25 @@
+<dialog id="update-dialog" aria-labelledby="update-title">
+  <header>
+    <h2 id="update-title">面板更新</h2>
+    <button type="button" id="update-refresh">重新检查</button>
+  </header>
+  <div class="update-versions">
+    <div>当前版本<strong id="update-current"></strong></div>
+    <div>最新正式版<strong id="update-latest">—</strong></div>
+  </div>
+  <p id="update-status" role="status"></p>
+  <section id="update-log" hidden>
+    <h3>更新日志</h3>
+    <div id="update-notes" tabindex="0"></div>
+  </section>
+  <p id="update-hint" hidden>更新会重启面板和部分节点服务。请先备份，选择低峰期操作。</p>
+  <footer>
+    <button type="button" class="btn-cancel" id="update-close" autofocus>关闭</button>
+    <button type="button" class="btn-sm" id="update-install" hidden disabled>立即更新</button>
+    <button type="button" class="btn-sm" id="update-reload" hidden>刷新面板</button>
+  </footer>
+</dialog>
+
 <section class="panel ops-panel" id="tasks-panel" hidden>
   <div class="panel-head">
     <span>计划任务</span><span id="task-count" class="count"></span>

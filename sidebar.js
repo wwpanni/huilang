@@ -33,12 +33,18 @@ const renderSection = (() => {
     <aside id="sidebar" aria-label="侧边栏">
       <a class="side-brand" href="#home"><span>H</span>HuiLang</a>
       <nav aria-label="功能导航">${links}</nav>
-      <div class="side-footer">管理面板 <span></span></div>
+      <div class="side-footer">管理面板 <button type="button" class="version-entry" aria-haspopup="dialog" aria-controls="update-dialog" title="查看版本与更新日志"></button></div>
     </aside><button id="menu-shade" aria-label="关闭导航" tabindex="-1"></button>`);
   const side = document.getElementById('sidebar');
   const toggle = document.querySelector('.menu-toggle');
   const narrow = matchMedia('(max-width: 960px)');
-  side.querySelector('.side-footer span').textContent = document.querySelector('.top-actions .tag').textContent;
+  const version = side.querySelector('.version-entry');
+  version.textContent = document.getElementById('panel-version').textContent;
+  version.onclick = () => {
+    drawer(false);
+    if (narrow.matches) toggle.focus();
+    document.getElementById('panel-version').click();
+  };
   function drawer(open) {
     document.body.classList.toggle('drawer-open', open);
     toggle.setAttribute('aria-expanded', String(open));

@@ -1,0 +1,15 @@
+[Unit]
+Description=Install the HuiLang release confirmed by the administrator
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/huilang/main
+ExecStart=/usr/bin/python3 -I -B /opt/huilang/main/panel_update.py
+TimeoutStartSec=30min
+TimeoutStopSec=30s
+KillMode=control-group
+UMask=0022
+PrivateTmp=yes

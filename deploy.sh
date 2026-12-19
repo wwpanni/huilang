@@ -383,6 +383,7 @@ PYEOF
 
 install -m 0644 "$SCRIPT_DIR/mobile.css" "$SCRIPT_DIR/sidebar.js" "$SCRIPT_DIR/admin.js" "$SCRIPT_DIR/admin.html" \
     "$SCRIPT_DIR/subscriptions.js" "$SCRIPT_DIR/subscriptions.html" "$DEST/"
+install -m 0600 "$SCRIPT_DIR/limit/VERSION" "$SCRIPT_DIR/panel_update.py" "$DEST/"
 install -m 0600 "$SCRIPT_DIR/fail2ban_admin.py" "$SCRIPT_DIR/panel_tasks.py" \
     "$SCRIPT_DIR/disk_admin.py" "$SCRIPT_DIR/login_retention.py" \
     "$SCRIPT_DIR/access_log.py" "$SCRIPT_DIR/limit_firewall.py" "$SCRIPT_DIR/node_firewall.py" \
@@ -396,7 +397,8 @@ import billing
 billing.save(5)
 BILLING_INIT
 fi
-install -m 0644 "$SCRIPT_DIR/huilang-tasks.service" "$SCRIPT_DIR/huilang-tasks.timer" /etc/systemd/system/
+install -m 0644 "$SCRIPT_DIR/huilang-tasks.service" "$SCRIPT_DIR/huilang-tasks.timer" \
+    "$SCRIPT_DIR/huilang-update.service" /etc/systemd/system/
 # Keep certificate logs in a private directory even on hosts where syslog
 # owns /var/log. Never follow an existing symlink or take over someone else's files.
 python3 -I - <<'CERT_LOG_DIR'
@@ -714,7 +716,7 @@ else
 fi
 echo ""
 
-echo -e "${GREEN}--- HuiLang Web Panel (v1.1.9) ---${NC}"
+echo -e "${GREEN}--- HuiLang Web Panel ($(<"$DEST/VERSION")) ---${NC}"
 echo -e "  URL:        ${YELLOW}https://${SERVER_IP}:${PANEL_PORT}${PANEL_PATH}/login${NC}"
 if [ "$AUTH_MISSING" -eq 1 ]; then
     printf '  Username:   %s\n' "$PANEL_USER"

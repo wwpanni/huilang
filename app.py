@@ -24,6 +24,7 @@ import billing
 import traffic_store
 import fail2ban_admin
 import panel_tasks
+import panel_update
 import access_log
 import limit_firewall
 import node_firewall
@@ -957,9 +958,9 @@ PANEL_HTML = METER_HTML + r"""
   <div class="brand" id="page-title">概览</div>
   <div class="top-actions">
     <button type="button" class="theme-btn" id="themeBtn" onclick="toggleTheme()" title="切换日夜主题">☾</button>
-    <span class="tag mono" title="版本">v1.1.9</span>
-    <a class="logout-link" href="javascript:void(0)" onclick="openPwModal()">修改账号</a>
-    <a class="logout-link" href="{{ url_for('panel.logout') }}">退出登录</a>
+    <button type="button" class="tag mono version-entry" id="panel-version" title="查看版本与更新日志" aria-haspopup="dialog" aria-controls="update-dialog">""" + panel_update.CURRENT + r"""</button>
+    <a class="logout-link" href="javascript:void(0)" onclick="openPwModal()" aria-label="修改账号"><span>修改</span>账号</a>
+    <a class="logout-link" href="{{ url_for('panel.logout') }}" aria-label="退出登录">退出<span>登录</span></a>
   </div>
 </div>
 
@@ -1373,8 +1374,8 @@ PANEL_HTML = METER_HTML + r"""
         {{ validity_fields('quota', true) }}
         <fieldset id="quota-renewal" class="full" hidden disabled>
           <legend>续期流量处理</legend>
-          <label><input type="radio" name="renewal" value="reset" checked>重置已用流量（推荐）</label>
-          <label><input type="radio" name="renewal" value="keep">保留已用流量</label>
+          <label><input type="radio" name="renewal" value="reset" checked>流量到期自动重置</label>
+          <label><input type="radio" name="renewal" value="immediate">流量立刻重置</label>
         </fieldset>
         <div class="full">{{ quota_input('quota-gb', 'quota_gb', '总流量配额（GB）') }}</div>
         <fieldset id="quota-next" class="full" hidden disabled>
@@ -1686,25 +1687,28 @@ function quotaPreview(form){
   const custom = validity.value === 'custom';
   const end = until.value ? until.value.replace('T',' ') + ':00' : '';
   const months = parseInt(validity.value, 10) || 0;
-  const extend = months > 0 || (custom && end && (!active || end > expiry));
-  if(months && active){
-    const date = extendedExpiry(expiry, months, renewalDay);
-    form.querySelector('.validity-hint').textContent = date ? '续期后到期：' + date + '（北京时间）。有效期内每月重置。' : '到期时间超出范围，请指定日期。';
-  }
+  const extend = months > 0 || (custom && !!end && (!active || end > expiry));
   const choices = $('quota-renewal');
   choices.hidden = choices.disabled = !extend;
-  const reset = extend && renewal.value === 'reset';
-  const later = reset && active;
-  // A prepaid plan can differ from today's quota. Never leak the suggested
-  // next-period amount into a current-period edit when switching back.
-  const slot = later ? 'nextGb' : 'currentGb';
+  choices.querySelector('[value="reset"]').disabled = !active;
+  if(!active) renewal.value = 'immediate';
+  const immediate = extend && renewal.value === 'immediate';
+  const later = extend && !immediate;
+  const validityHint = form.querySelector('.validity-hint');
+  if(months && later){
+    const date = extendedExpiry(expiry, months, renewalDay);
+    validityHint.textContent = date ? '续期后到期：' + date + '（北京时间）。有效期内每月重置。' : '到期时间超出范围，请指定日期。';
+  } else if(immediate){
+    validityHint.textContent = (months ? '从保存时起算 ' + months + ' 个月。' : '从保存时起至指定到期时间。') + '每月按新的起算日重置。';
+  }
+  // Both renewal options use the same input; keep quota-only edits separate.
+  const slot = extend ? 'nextGb' : 'currentGb';
   if(form.dataset.slot !== slot){
     if(form.dataset.slot) form.dataset[form.dataset.slot] = quota_gb.value;
     form.dataset.slot = slot;
     quota_gb.value = form.dataset[slot];
   }
-  // Keeping the deadline edits the nearest refill. A renewal instead edits
-  // the plan starting at the old deadline, which may be many months later.
+  // Keeping the deadline edits the nearest refill, not the renewal plan.
   const editNext = active && validity.value === 'keep' && !!nextReset;
   $('quota-next').hidden = $('quota-next').disabled = !editNext;
   $('quota-gb-label').textContent = later ? (nextReset ? '续期后每月流量配额（GB）' : '重置后流量（GB）') :
@@ -1714,23 +1718,28 @@ function quotaPreview(form){
     button.disabled = !Number.isFinite(value) || value < 0.01 - 1e-12 || value >= 2**33;
   }
   const cancel = (lastReset || nextReset) && (validity.value === 'unlimited' || (custom && end && end <= (lastReset || nextReset)));
-  const warning = '此操作将取消新到期时间之后或与之重合的重置安排。';
-  form.dataset.confirm = cancel ? (custom ? warning : '改为不限时将取消全部待重置安排。') + '确定保存？' : '';
-  $('quota-existing').textContent = form.dataset.confirm || (editNext ? '' : resetNote);
+  let warning = '';
+  if(immediate && active){
+    warning = '原剩余时长不结转。' + (lastReset ? '已安排的预付套餐将取消。' : '');
+  } else if(cancel){
+    warning = custom ? '此操作将取消新到期时间之后或与之重合的重置安排。' : '改为不限时将取消全部待重置安排。';
+  }
+  form.dataset.confirm = immediate ? '将立刻清零已用流量，有效期从现在重新起算。' + warning + '确定重置？' :
+    warning ? warning + '确定保存？' : '';
+  $('quota-existing').textContent = warning || (editNext || immediate ? '' : resetNote);
   const gb = Number(quota_gb.value), used = Number(form.dataset.used || 0);
   const fmt = (n, digits=3) => n.toLocaleString('zh-CN',{useGrouping:false,maximumFractionDigits:digits});
   if(editNext){
     const future = form.elements.next_quota_gb.valueAsNumber;
     $('quota-effective').textContent = nextReset + '（北京时间）起' + (future >= 0.01 ? '每月 ' + fmt(future, 9) + ' GB。' : '生效。') + '不影响本期及更晚的预付套餐。';
   }
-  if(reset){
+  if(extend){
     const start = later ? '本期 ' + form.dataset.originalGb + ' GB，已用 ' + fmt(used) + ' GB，保持不变。' + expiry + '（北京时间）' : '保存后立即';
     hint.textContent = start + '清零已用流量' + (gb > 0 ? '，每月可用 ' + fmt(gb, 9) + ' GB。' : '。') + '余量不结转。';
   } else {
-    hint.textContent = '已用 ' + fmt(used) + ' GB。' + (gb > 0 ? (gb <= used ? '配额已用尽，节点将停用。' : '剩余约 ' + fmt(gb - used) + ' GB。') : '') +
-      (extend ? '配额立即生效，保留当前用量，之后仍按月重置。' : '');
+    hint.textContent = '已用 ' + fmt(used) + ' GB。' + (gb > 0 ? (gb <= used ? '配额已用尽，节点将停用。' : '剩余约 ' + fmt(gb - used) + ' GB。') : '');
   }
-  hint.classList.toggle('depleted', !reset && gb > 0 && gb <= used);
+  hint.classList.toggle('depleted', !extend && gb > 0 && gb <= used);
 }
 function validityPreview(form){
   const {validity,until} = form.elements;
@@ -1741,7 +1750,7 @@ function validityPreview(form){
   let note = '流量用完或到期即停用，不自动续期。';
   if (validity.value === 'unlimited') note = '不设到期时间，流量用完即停用，不按月重置。';
   else if (validity.value === 'keep') note = '修改流量不会续期。已到期的租户需续期或改为不限时。';
-  else if (!custom) note = edit ? '已到期或不限时，从保存时起算，每月重置流量。' : '从创建时算起，按自然月计算。' + note;
+  else if (!custom && !edit) note = '从创建时算起，按自然月计算。' + note;
   else if (edit) note = '有效期内每月重置。延后到期时间可选择续期流量处理。';
   form.querySelector('.validity-hint').textContent = note;
   quotaPreview(form);
@@ -2389,6 +2398,40 @@ def _admin_data(*, flags=(), allow_items=False):
     if items is not None:
         data['items'] = items
     return data
+
+
+@panel.route('/update/check', methods=['POST'])
+@admin_api
+def update_check():
+    data = _admin_data(flags=('refresh',))
+    if data.keys() - {'refresh'}:
+        raise ValueError('无效的检查参数')
+    return jsonify(ok=True, **panel_update.check(data.get('refresh', False)))
+
+
+@panel.route('/update/seen', methods=['POST'])
+@admin_api
+def update_seen():
+    data = _admin_data()
+    if data.keys() != {'version'}:
+        raise ValueError('请指定查看的版本')
+    panel_update.seen(data['version'])
+    return jsonify(ok=True)
+
+
+@panel.route('/update/start', methods=['POST'])
+@admin_api
+def update_start():
+    data = _admin_data(flags=('confirm',))
+    if data.keys() != {'version', 'revision', 'confirm'}:
+        raise ValueError('请核对版本并确认更新')
+    return jsonify(ok=True, **panel_update.start(**data))
+
+
+@panel.route('/update/status', methods=['POST'])
+@admin_api
+def update_status():
+    return jsonify(ok=True, **panel_update.status())
 
 
 @panel.route('/disk/scan', methods=['POST'])

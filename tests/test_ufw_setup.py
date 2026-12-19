@@ -12,6 +12,13 @@ import cert_admin
 import ufw_setup as setup
 
 
+# UFW 0.36.2 writes these on the first rule change, even while inactive.
+LOW_LOG = ('-I ufw-logging-deny -m conntrack --ctstate INVALID -j RETURN '
+           '-m limit --limit 3/min --limit-burst 10')
+AUDIT_LOG = '-I ufw-before-logging-input -j LOG --log-prefix "[UFW AUDIT] "'
+RATE = ' -m limit --limit 3/min --limit-burst 10'
+
+
 class FirewallSetup(unittest.TestCase):
     def setUp(self):
         stack = contextlib.ExitStack()
@@ -60,6 +67,9 @@ class FirewallSetup(unittest.TestCase):
                     any_ip = setup.ANY[family]
                     text += (f'### tuple ### allow tcp {port} {any_ip} any {any_ip} in\n'
                              f'-A {chain} -p tcp --dport {port} -j ACCEPT\n')
+            if self.rules:
+                text += ('\n### END RULES ###\n\n### LOGGING ###\n' + LOW_LOG.replace('ufw-', f'ufw{suffix}-') +
+                         '\n### END LOGGING ###\n')
             (setup.UFW / f'user{suffix}.rules').write_text(text + 'COMMIT\n')
 
     def command(self, argv, **kwargs):
@@ -173,6 +183,60 @@ class FirewallSetup(unittest.TestCase):
         setup.configure(15432, False, expected=plan)
         self.assertEqual(self.checked, sorted(self.rules))
         self.assertEqual(self.actions, [('--force', 'enable')])
+
+    def test_ufw_standard_logging_levels_in_both_families_are_read_only(self):
+        self.rules = {(2222, 4), (2222, 6)}
+        levels = {'off': '-I ufw-user-logging-input -j RETURN', 'low': LOW_LOG,
+                  'medium': AUDIT_LOG + ' -m conntrack --ctstate NEW' + RATE,
+                  'high': AUDIT_LOG + RATE, 'full': AUDIT_LOG}
+        for level, insert in levels.items():
+            with self.subTest(level=level):
+                self.persist()
+                saved = {}
+                for suffix in ('', '6'):
+                    path = setup.UFW / f'user{suffix}.rules'
+                    log = insert if level == 'low' else '\n'.join(
+                        insert.replace('-input', '-' + d) for d in ('input', 'output', 'forward'))
+                    saved[path] = path.read_text().replace(LOW_LOG.replace('ufw-', f'ufw{suffix}-'),
+                                                           log.replace('ufw-', f'ufw{suffix}-'))
+                    path.write_text(saved[path])
+                plan = setup.configure(15432, False, preview=True)
+                self.assertTrue(plan.endswith('：15432/tcp (IPv4)'))
+                self.assertEqual(self.actions, [])
+                for path, text in saved.items():
+                    self.assertEqual(path.read_text(), text)
+
+    def test_only_exact_family_specific_inserts_inside_logging_are_accepted(self):
+        self.rules = {(2222, 4), (2222, 6)}
+        path = setup.UFW / 'user6.rules'
+        low6 = LOW_LOG.replace('ufw-', 'ufw6-')
+        for custom in (LOW_LOG, low6 + ' -s 2001:db8::1', low6.replace('RETURN', 'ACCEPT'),
+                       '-I ufw6-user-input -j RETURN', '-I ufw6-before-logging-input -j DROP',
+                       '-R ufw6-user-logging-input 1 -j RETURN', '-D ufw6-user-logging-output -j RETURN',
+                       '--insert ufw6-user-input -j ACCEPT'):
+            with self.subTest(custom=custom):
+                self.persist()
+                text = path.read_text().replace(low6, custom)
+                path.write_text(text)
+                line = text.splitlines().index(custom) + 1
+                with self.assertRaisesRegex(RuntimeError, rf'user6\.rules 第 {line} 行有自定义指令'):
+                    setup.configure(15432, False, preview=True)
+                self.assertEqual(path.read_text(), text)
+        self.assertEqual(self.actions, [])
+
+    def test_misplaced_or_ambiguous_logging_stops_installer_before_writing(self):
+        self.rules = {(2222, 4)}
+        path = setup.UFW / 'user.rules'
+        for marker, replacement in [('### END LOGGING ###', ''), ('### LOGGING ###', '### LOGGING ###\n### LOGGING ###'),
+                                    ('### END RULES ###', LOW_LOG + '\n### END RULES ###')]:
+            with self.subTest(marker=marker):
+                self.persist()
+                text = path.read_text().replace(marker, replacement)
+                path.write_text(text)
+                self.assertEqual(setup.main('15432', True, False), 0)
+                self.assertIn('user.rules 第', setup.NOTICE.read_text())
+                self.assertEqual(path.read_text(), text)
+        self.assertEqual(self.actions, [])
 
     def test_explicit_activation_preserves_existing_acl_and_aborts_on_kernel_error(self):
         self.rules = {(2222, 4)}

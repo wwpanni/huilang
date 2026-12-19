@@ -258,6 +258,30 @@ class AdminAPITests(unittest.TestCase):
             self.assertEqual(self.post('firewall/enable', json=data).status_code, 400)
         self.run.assert_not_called()
 
+    def test_ufw_preview_accepts_stock_logging_but_reports_custom_line_without_content(self):
+        self.login()
+        setup = self.main['ufw_setup']
+        text = ('*filter\n:ufw-user-input - [0:0]\n### RULES ###\n### END RULES ###\n\n### LOGGING ###\n'
+                '-I ufw-logging-deny -m conntrack --ctstate INVALID -j RETURN -m limit --limit 3/min --limit-burst 10\n'
+                '### END LOGGING ###\nCOMMIT\n')
+        with tempfile.TemporaryDirectory() as root, patch.object(setup, 'UFW', Path(root)), \
+                patch.object(setup, 'live_panel_port', return_value=15432), \
+                patch.object(setup.fw, 'state', return_value=('inactive', [])), \
+                patch.object(setup, '_preflight', return_value=None), \
+                patch.object(setup, '_ssh_listeners', return_value={(2222, 4)}), \
+                patch.object(setup, '_renewal_port', return_value=False):
+            path = Path(root) / 'user.rules'
+            path.write_text(text)
+            plan = self.post('firewall/enable/preview', json={}).json['plan']
+            self.assertIn('2222/tcp', plan)
+            path.write_text(text.replace('### END LOGGING ###', '-I ufw-user-input -s 192.0.2.51 -j DROP\n### END LOGGING ###'))
+            for url, body in [('firewall/enable/preview', {}), ('firewall/enable', dict(confirm=True, plan=plan))]:
+                error = self.post(url, json=body)
+                self.assertEqual(error.status_code, 400)
+                self.assertIn('user.rules 第 8 行', error.json['msg'])
+                self.assertNotIn('192.0.2.51', error.json['msg'])
+            self.run.assert_not_called()
+
     def test_ufw_enable_rechecks_live_panel_and_only_saves_after_success(self):
         self.login()
         setup = self.main['ufw_setup']

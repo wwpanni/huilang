@@ -134,6 +134,27 @@ def _preflight():
     return policy
 
 
+def _logging_inserts(prefix):
+    """Exact -I rows written by UFW's log levels, never packet-filter actions."""
+    rate = ' -m limit --limit 3/min --limit-burst 10'
+    inserts = {f'-I {prefix}-logging-deny -m conntrack --ctstate INVALID -j RETURN' + rate}
+    for direction in ('input', 'output', 'forward'):
+        inserts.add(f'-I {prefix}-user-logging-{direction} -j RETURN')
+        audit = f'-I {prefix}-before-logging-{direction} -j LOG --log-prefix "[UFW AUDIT] "'
+        inserts.update((audit, audit + rate, audit + ' -m conntrack --ctstate NEW' + rate))
+    return inserts
+
+
+def _logging_lines(rows):
+    # Bare package templates have no logging section. UFW adds one when it
+    # rewrites the file, including when the installer adds its first ALLOW.
+    markers = ('### RULES ###', '### END RULES ###', '### LOGGING ###', '### END LOGGING ###', 'COMMIT')
+    if any(rows.count(marker) != 1 for marker in markers):
+        return range(0)
+    rules, rules_end, start, end, commit = (rows.index(marker) for marker in markers)
+    return range(start + 1, end) if rules < rules_end < start < end < commit else range(0)
+
+
 def _pending(required, policy):
     """Check each IP family separately; `ufw show added` merges v4 and v6."""
     missing = set(required)
@@ -143,14 +164,20 @@ def _pending(required, policy):
             check.add(policy[0])
         if not check:
             continue
-        text = (UFW / f'user{suffix}.rules').read_text()
-        chain = f'ufw{suffix}-user-input'
-        if f':{chain} ' not in text or '### RULES ###' not in text or 'COMMIT' not in text:
-            raise RuntimeError('无法确认 UFW 已保存的规则')
-        for line in text.splitlines():
-            row = ' '.join(line.split())
+        path = UFW / f'user{suffix}.rules'
+        rows = [' '.join(line.split()) for line in path.read_text().splitlines()]
+        prefix = f'ufw{suffix}'
+        chain = f'{prefix}-user-input'
+        if ('### RULES ###' not in rows or 'COMMIT' not in rows or
+                not any(row.startswith(f':{chain} ') for row in rows)):
+            raise RuntimeError(f'无法确认 {path.name} 中已保存的 UFW 规则')
+        logging_lines = _logging_lines(rows)
+        inserts = _logging_inserts(prefix)
+        for index, row in enumerate(rows):
             if row.startswith(('-I ', '-R ', '-D ', '--')):
-                raise RuntimeError('UFW 规则文件中有自定义指令，请人工核对')
+                if index in logging_lines and row in inserts:
+                    continue
+                raise RuntimeError(f'{path.name} 第 {index + 1} 行有自定义指令，请人工核对')
             if not row.startswith(f'-A {chain} '):
                 continue
             if ' -p udp ' in row:
@@ -163,7 +190,7 @@ def _pending(required, policy):
                 # Still require the actual port and an unrestricted, exact ACCEPT.
                 plain = f'-A {chain} -p tcp --dport {port} -j ACCEPT'
                 if row not in (plain, plain + " -m comment --comment 'dapp_OpenSSH'"):
-                    raise RuntimeError(f'{port}/tcp 存在来源限制或其他规则，未扩大放行范围')
+                    raise RuntimeError(f'{path.name} 第 {index + 1} 行：{port}/tcp 存在来源限制或其他规则，未扩大放行范围')
                 missing.discard((port, family))
     return missing
 

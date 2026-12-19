@@ -29,7 +29,7 @@ class FirewallSetup(unittest.TestCase):
         stack.enter_context(patch.multiple(setup, UFW=root, STOCK=stock, DEFAULTS=root / 'defaults',
                                            PAUSED=root / '.paused', NOTICE=root / 'warning'))
         stack.enter_context(patch.multiple(setup.limit, ROOT_UID=os.getuid(), AFTER=root / 'after.rules',
-                                           UNIT=root / 'limit.service'))
+                                           GRANT=root / 'limit-access', UNIT=root / 'limit.service'))
         stack.enter_context(patch.object(setup.fw, '_LOCK', root / 'lock'))
         stack.enter_context(patch.dict(os.environ, SSH_CONNECTION='198.51.100.11 59999 192.0.2.1 2222'))
         stack.enter_context(patch('shutil.which', return_value='/usr/sbin/ufw'))
@@ -249,23 +249,33 @@ class FirewallSetup(unittest.TestCase):
         self.assertEqual(self.rules, {(2222, 4)})
         self.assertNotIn(('--force', 'reset'), self.actions)
 
-    def test_unattended_upgrade_ipv4_only_and_no_implicit_22(self):
+    def test_upgrade_preserves_switch_even_if_ssh_or_saved_rules_cannot_be_read(self):
+        for active in (False, True):
+            self.active = active
+            with patch.object(setup.fw, 'state', side_effect=AssertionError('unneeded UFW command')):
+                self.assertIn('保留', setup.configure(15432, False))
+                self.assertEqual(setup.main('15432', False, False), 0)
+            self.assertEqual(self.active, active)
+            self.assertEqual(self.actions, [])
+            self.assertFalse(self.rules)
+
+    def test_fresh_ipv4_only_and_no_implicit_22(self):
         del os.environ['SSH_CONNECTION']
         self.listeners = self.listeners.splitlines()[0]
-        setup.configure(15432, False)
+        setup.configure(15432, True)
         self.assertEqual(self.rules, {(2222, 4), (15432, 4)})
 
     def test_unverified_ssh_or_wrong_session_keeps_firewall_unchanged(self):
         for session in ('192.0.2.2 5000 192.0.2.3 22', 'malformed'):
             os.environ['SSH_CONNECTION'] = session
-            self.assertEqual(setup.main('15432', False, False), 0)
+            self.assertEqual(setup.main('15432', True, False), 0)
             self.assertIn('SSH', setup.NOTICE.read_text())
         del os.environ['SSH_CONNECTION']
         self.units.clear()
         self.assertRaises(RuntimeError, setup.configure, 15432, True)
         self.assertEqual(self.actions, [])
         self.units['ssh.service'] = 'MainPID=123'
-        setup.main('15432', False, False)
+        setup.main('15432', True, False)
         self.assertFalse(setup.NOTICE.exists())
 
     def test_existing_firewall_upgrade_untouched_fresh_only_adds_panel(self):
@@ -284,7 +294,7 @@ class FirewallSetup(unittest.TestCase):
             file = setup.UFW / f'user{suffix}.rules'
             file.write_text(file.read_text().replace('COMMIT', f'-A ufw{suffix}-user-input {rule}\nCOMMIT'))
             with self.assertRaisesRegex(RuntimeError, '来源限制'):
-                setup.configure(15432, False)
+                setup.configure(15432, False, preview=True)
         self.active = True
         self.assertRaises(RuntimeError, setup.configure, 15432, True)
         self.assertEqual(self.actions, [])
@@ -292,41 +302,78 @@ class FirewallSetup(unittest.TestCase):
     def test_custom_filters_or_other_firewall_owners_prevent_activation(self):
         for other in ('firewalld.service', 'nftables.service'):
             self.units[other] = ''
-            self.assertRaisesRegex(RuntimeError, other.split('.')[0], setup.configure, 15432, False)
+            self.assertRaisesRegex(RuntimeError, other.split('.')[0], setup.configure, 15432, False, preview=True)
             del self.units[other]
         (setup.UFW / 'before.rules').write_text('custom')
-        self.assertRaisesRegex(RuntimeError, 'before.rules', setup.configure, 15432, False)
+        self.assertRaisesRegex(RuntimeError, 'before.rules', setup.configure, 15432, False, preview=True)
         self.assertEqual(self.actions, [])
 
     def test_preserves_tenant_source_policy_and_never_opens_shared_port(self):
         setup.limit.UNIT.write_text('ExecStart=/usr/local/bin/gunicorn --chdir /opt/huilang/limit '
                                     '-w 1 -b 0.0.0.0:55555 app:app\n')
         setup.limit.UNIT.chmod(0o644)
-        self.assertRaisesRegex(RuntimeError, '租户', setup.configure, 15432, False)
+        self.assertRaisesRegex(RuntimeError, '租户', setup.configure, 15432, False, preview=True)
         self.assertEqual(self.actions, [])
         file = setup.limit.AFTER
         managed = setup.limit._insert(file.read_bytes(), (55555, '192.0.2.0/24'))
         file.write_bytes(managed)
         with patch.object(setup.limit, 'status', return_value={'active': True}) as status:
-            setup.configure(15432, False)
+            plan = setup.configure(15432, False, preview=True)
+            setup.configure(15432, False, expected=plan)
             status.assert_called_once()
         self.assertEqual(file.read_bytes(), managed)
         self.assertNotIn((55555, 4), self.rules)
 
-    def test_paused_tenant_allows_upgrade_without_shared_access(self):
+    def test_saved_grant_is_staged_before_activation_and_rolled_back_on_failure(self):
+        setup.limit.UNIT.write_text('ExecStart=/usr/local/bin/gunicorn --chdir /opt/huilang/limit '
+                                    '-w 1 -b 0.0.0.0:57414 app:app\n')
+        setup.limit.UNIT.chmod(0o644)
+        original = setup.limit.AFTER.read_bytes()
+        grant = (57414, '192.0.2.0/24')
+        setup.limit._save(grant)
+        plan = setup.configure(15432, False, preview=True)
+        self.assertIn('仅租户入口转发：57414/tcp，允许 192.0.2.0/24', plan)
+        self.assertEqual(setup.limit.AFTER.read_bytes(), original)
+        setup.limit._save((57414, 'any'))
+        self.assertRaisesRegex(RuntimeError, '变化', setup.configure, 15432, False, expected=plan)
+        self.assertEqual(self.actions, [])
+        setup.limit._save(grant)
+        execute = setup.fw._ufw
+
+        def check_stage(*args):
+            if args == ('--force', 'enable'):
+                self.assertEqual(setup.limit._parse(setup.limit.AFTER.read_bytes()), (original, grant))
+            return execute(*args)
+
+        with patch.object(setup.fw, '_ufw', side_effect=check_stage), \
+                patch.object(setup.limit, 'status', return_value={'active': False}) as status:
+            self.assertRaisesRegex(RuntimeError, '未确认租户', setup.configure, 15432, False, expected=plan)
+            self.assertFalse(self.active)
+            self.assertFalse(self.rules)
+            self.assertEqual(setup.limit.AFTER.read_bytes(), original)
+            self.assertEqual(setup.limit._saved(), grant)
+            status.return_value = {'active': True}
+            setup.configure(15432, False, expected=plan)
+        self.assertTrue(self.active)
+        self.assertEqual(setup.limit._parse(setup.limit.AFTER.read_bytes()), (original, grant))
+        self.assertNotIn((57414, 4), self.rules)
+
+    def test_paused_tenant_allows_explicit_activation_without_shared_access(self):
         setup.limit.UNIT.touch()
         setup.PAUSED.touch()
-        setup.configure(15432, False)
+        plan = setup.configure(15432, False, preview=True)
+        setup.configure(15432, False, expected=plan)
         self.assertTrue(self.active)
         self.assertEqual(self.rules, {(2222, 4), (2222, 6), (15432, 4)})
 
-    def test_upgrade_preserves_active_ip_renewal_only_if_validation_is_safe(self):
+    def test_manual_activation_preserves_active_ip_renewal_only_if_validation_is_safe(self):
         self.units['huilang-cert-renew.timer'] = 'UnitFileState=enabled'
         with patch.object(cert_admin, '_certificate', return_value={'type': 'letsencrypt', 'installed': True}), \
-                patch.object(cert_admin, '_port80', side_effect=['busy', 'free']):
-            self.assertRaisesRegex(RuntimeError, '续期', setup.configure, 15432, False)
+                patch.object(cert_admin, '_port80', side_effect=['busy', 'free', 'free']):
+            self.assertRaisesRegex(RuntimeError, '续期', setup.configure, 15432, False, preview=True)
             self.assertEqual(self.actions, [])
-            setup.configure(15432, False)
+            plan = setup.configure(15432, False, preview=True)
+            setup.configure(15432, False, expected=plan)
         self.assertIn((80, 4), self.rules)
         self.assertNotIn((80, 6), self.rules)
 
@@ -336,7 +383,7 @@ class FirewallSetup(unittest.TestCase):
         for self.failure in ('write', 'enable', 'kernel'):
             self.actions.clear()
             with self.assertRaises((RuntimeError, subprocess.SubprocessError)):
-                setup.configure(15432, False)
+                setup.configure(15432, True)
             self.assertFalse(self.active)
             self.assertEqual(self.rules, {(2222, 4), (8080, 4)})
             self.assertEqual(('--force', 'disable') in self.actions, self.failure != 'write')

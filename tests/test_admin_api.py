@@ -225,16 +225,62 @@ class AdminAPITests(unittest.TestCase):
 
     def test_switch_verifies_policy_and_explicit_edit_saves_snapshot(self):
         self.login()
-        with patch.dict(self.main, _ufw_state=lambda: ('active', []), _switch_limit=lambda on: self.assertTrue(on)), \
+        starts = []
+        with patch.dict(self.main, _ufw_state=lambda: ('active', []), _limit_ctl=lambda *a: 'active',
+                        _start_limit=lambda: starts.append(True), _limit_on=lambda: False), \
                 patch.object(self.policy,'change',return_value='done') as change:
             self.assertEqual(self.post('admin/limit_toggle',data={'on':'1'}).json['limit']['allowed'], [])
+            change.assert_called_once_with('sync', running=True, ufw_active=True, require_grant=True)
+            change.reset_mock()
             request = dict(action='enable',base=59310,source='198.51.100.1',previous='',confirm=True)
-            for update in [dict(base=55000),dict(previous='any'),dict(confirm=False),dict(source=[]),dict(confirm='true')]:
+            for update in [dict(base=55000),dict(previous='any'),dict(confirm=False),dict(source=[]),dict(confirm='true'),
+                           dict(ufw='inactive'),dict(start='true'),dict(action='disable',start=True)]:
                 self.assertEqual(self.post('firewall/limit/change',json={**request,**update}).status_code,400)
             change.assert_not_called()
             self.assertTrue(self.post('firewall/limit/change',json=request).json['ok'])
-            change.assert_called_once_with('enable',source='198.51.100.1',confirm_all=False)
+            change.assert_called_once_with('enable', source='198.51.100.1', confirm_all=False,
+                                           expected_base=59310, running=True, ufw_active=True)
+            self.assertEqual(starts, [True])
             self.assertIn('huilang-firewall-save.service',self.run.call_args.args[0])
+
+    def test_start_authorization_precedes_service_and_failure_withdraws_only_after_stop(self):
+        self.login()
+        events = []
+        request = dict(action='enable', base=59310, source='any', previous='', confirm=True,
+                       confirm_all=True, start=True, ufw='inactive')
+
+        def change(action, **kwargs):
+            events.append((action, kwargs['running'], kwargs['ufw_active']))
+            if kwargs.get('require_grant'):
+                raise ValueError('未授权')
+            if action == 'enable' and not kwargs['confirm_all']:
+                raise ValueError('未确认全部来源')
+            return 'done'
+
+        def start():
+            events.append('start')
+            raise RuntimeError('injected start failure')
+
+        with patch.dict(self.main, _ufw_state=lambda: ('inactive', []), _limit_on=lambda: False,
+                        _start_limit=start, _pause_limit=lambda: events.append('stop'),
+                        _limit_ctl=lambda *a: 'inactive'), patch.object(self.policy, 'change', side_effect=change):
+            for params in ({}, {'on':'yes'}, {'on':['1','0']}, {'on':'1', 'ufw':'missing'},
+                           {'on':'1', 'ufw':['inactive','active']}, {'on':'1', 'ufw':'active'}):
+                self.assertEqual(self.post('admin/limit_toggle',data=params).status_code, 400)
+            self.assertFalse(events)
+            self.assertEqual(self.post('admin/limit_toggle', data={'on':'1','ufw':'inactive'}).status_code, 400)
+            self.assertEqual(events, [('sync', True, False)])
+            events.clear()
+            for key in ('confirm', 'confirm_all'):
+                self.assertEqual(self.post('firewall/limit/change',json={**request,key:False}).status_code, 400)
+            self.assertNotIn('start', events)
+            events.clear()
+            self.assertTrue(self.post('firewall/limit/change', json=dict(request, start=False)).json['ok'])
+            self.assertEqual(events, [('enable', False, False)])
+            events.clear()
+            response = self.post('firewall/limit/change', json=request)
+            self.assertIn('injected', response.json['msg'])
+            self.assertEqual(events, [('enable', True, False), 'start', 'stop', ('sync', False, False)])
 
     @patch('shutil.which',return_value='/usr/sbin/ufw')
     def test_firewall_shows_skipped_install_reason(self, which):

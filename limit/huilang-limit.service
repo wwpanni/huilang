@@ -1,7 +1,8 @@
 [Unit]
 ConditionPathExists=!/opt/huilang/limit/.paused
 Wants=huilang-limit-helper.service
-After=huilang-limit-helper.service huilang-firewall.service
+Requires=huilang-limit-firewall.service
+After=huilang-limit-helper.service huilang-firewall.service huilang-limit-firewall.service
 Description=HuiLang Limit Multi-Tenant Panel
 After=network.target
 StartLimitIntervalSec=0

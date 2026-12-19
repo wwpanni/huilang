@@ -125,7 +125,7 @@ def test(tmp):
         '/run/huilang-limit-switch.lock', str(tmp/'switch.lock'))
     methods = ast.parse(code)
     methods.body = [m for m in methods.body if isinstance(m,ast.FunctionDef)
-                    and m.name in ('_switch_limit','_pause_limit')]
+                    and m.name in ('_switch_limit','_pause_limit','_start_limit')]
     enabled={'huilang-limit-xray@alpha.service','huilang-limit-hysteria@beta.service'}
     live={'huilang-limit.service','huilang-limit-hysteria@beta.service'}
     fail=False
@@ -155,7 +155,14 @@ def test(tmp):
         def run(self,argv,**kwargs):
             assert argv[-1]=='clear'
             helper['_iptables_redir'](0, [])
+    policies=[]
+    def policy(on, edit=None, expected_ufw='active'):
+        assert 'huilang-limit.service' not in live
+        policies.append(on)
+        return 'ok'
     env=dict(os=os, re=re, time=time, subprocess=Clear(), _limit_ctl=ctl,
+             LIMIT_SWITCH_LOCK=str(tmp/'switch.lock'), _limit_state_cache={},
+             _limit_policy=policy, _request_firewall_save=lambda: None,
              _limit_on=lambda: 'huilang-limit.service' in live,
              LIMIT_PAUSED_FILE=str(base/'.paused'))
     exec(compile(methods,'app.py','exec'),env)
@@ -187,6 +194,7 @@ def test(tmp):
         raise AssertionError('failed start accepted')
     except RuntimeError as err:
         assert 'injected' in str(err)
+    assert policies == [False, True, False, True, False]
     assert not enabled and not live and (base/'.paused').exists()
     assert saved == fw.capture()
     print('PASS mocked service manager: pause/resume, failed start fallback, real HTTP 200/404 x2')

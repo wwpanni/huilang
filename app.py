@@ -460,37 +460,80 @@ def _pause_limit():
             raise RuntimeError("租户服务自启未关闭")
 
 
-def _switch_limit(on):
-    import fcntl
-    with open("/run/huilang-limit-switch.lock", "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if not on:
-            _pause_limit()
-            return
-        if _limit_on() and not os.path.exists(LIMIT_PAUSED_FILE):
-            _limit_ctl("enable", "huilang-limit")
-            _limit_ctl("is-active", "--quiet", "huilang-limit")
-            return
+def _start_limit():
+    if _limit_on() and not os.path.exists(LIMIT_PAUSED_FILE):
+        _limit_ctl("enable", "huilang-limit")
+        _limit_ctl("is-active", "--quiet", "huilang-limit")
+        return
+    _limit_ctl("start", "huilang-limit-helper")
+    for path in ("/opt/huilang/limit/data/.runtime-ready", LIMIT_PAUSED_FILE):
         try:
-            _limit_ctl("start", "huilang-limit-helper")
-            for path in ("/opt/huilang/limit/data/.runtime-ready", LIMIT_PAUSED_FILE):
-                try:
-                    os.unlink(path)
-                except FileNotFoundError:
-                    pass
-            _limit_ctl("enable", "huilang-limit")
-            _limit_ctl("restart", "huilang-limit")
-            for _ in range(80):
-                if os.path.isfile("/opt/huilang/limit/data/.runtime-ready"):
-                    break
-                time.sleep(0.25)
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+    _limit_ctl("enable", "huilang-limit")
+    _limit_ctl("restart", "huilang-limit")
+    for _ in range(80):
+        if os.path.isfile("/opt/huilang/limit/data/.runtime-ready"):
+            break
+        time.sleep(0.25)
+    else:
+        raise RuntimeError("租户服务尚未就绪")
+    _limit_ctl("is-active", "--quiet", "huilang-limit")
+    _limit_ctl("is-enabled", "--quiet", "huilang-limit")
+
+
+def _limit_policy(on, edit=None, expected_ufw='active'):
+    with node_firewall.lock():
+        if not edit:
+            if on and _ufw_state()[0] != expected_ufw:
+                raise ValueError('UFW 状态已变化，请刷新后再试')
+            return limit_firewall.change('sync', running=on, ufw_active=on and expected_ufw == 'active', require_grant=on)
+        current = limit_firewall.status()
+        if (not current['base'] or edit.get('base') != current['base']
+                or edit.get('previous') != current['source']):
+            raise ValueError('共享端口或放行策略已变化，请刷新后再试')
+        state, _ = _ufw_state()
+        if edit['action'] == 'enable' and (state == 'missing' or state != edit.get('ufw', 'active')):
+            raise ValueError('UFW 状态已变化，请刷新后再试')
+        return limit_firewall.change(edit['action'], source=edit.get('source', ''),
+            confirm_all=edit.get('confirm_all', False), expected_base=current['base'],
+            running=on, ufw_active=state == 'active')
+
+
+def _switch_limit(on, edit=None, *, expected_ufw='active'):
+    import fcntl
+    with open(LIMIT_SWITCH_LOCK, 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _limit_state_cache.update(t=0.0)
+        try:
+            if on is None:  # Edit only; never implicitly start a stopped listener.
+                state = _limit_ctl('show', '-p', 'ActiveState', '--value', 'huilang-limit.service').strip()
+                if state not in ('active', 'inactive', 'failed'):
+                    raise RuntimeError('租户服务状态变化中，请稍后重试')
+                msg = _limit_policy(state == 'active', edit)
+            elif not on:
+                _pause_limit()  # Keep the guards until the listener is definitely stopped.
+                _limit_policy(False)
+                msg = '租户服务已暂停，已撤销专用规则。'
             else:
-                raise RuntimeError("租户服务尚未就绪")
-            _limit_ctl("is-active", "--quiet", "huilang-limit")
-            _limit_ctl("is-enabled", "--quiet", "huilang-limit")
-        except Exception:
-            _pause_limit()
-            raise
+                if edit and _limit_on():
+                    raise ValueError('租户服务已开启，请刷新后再试')
+                msg = _limit_policy(True, edit, expected_ufw)
+                try:
+                    _start_limit()  # No UFW lock held: the worker reconciles its nodes here.
+                except Exception:
+                    _pause_limit()
+                    _limit_policy(False)
+                    raise
+                msg = '租户服务已开启。' + msg
+        finally:
+            _limit_state_cache.update(t=0.0)
+        try:
+            _request_firewall_save()
+        except (OSError, subprocess.SubprocessError):
+            msg += '。即时快照未能启动，请检查防火墙快照服务。'
+        return msg
 
 
 def _limit_on():
@@ -2132,21 +2175,6 @@ document.addEventListener('submit', function(e){
   if (form.dataset.confirm && !confirm(form.dataset.confirm)) { e.preventDefault(); return; }
   e.preventDefault();
   asyncPost(form);
-});
-// limit 总开关：事件委托（DOM 被 updatePanel 替换后仍有效）
-document.addEventListener('change', function(e){
-  var cb = e.target;
-  if (!cb || cb.id !== 'limitToggle') return;
-  var on = cb.checked;
-  cb.disabled = true;
-  var fd = new FormData(); fd.append('on', on ? '1' : '0');
-  fetch(APIBASE + 'admin/limit_toggle', { method:'POST', headers:adminHeaders, credentials:'same-origin', body: fd })
-    .then(function(r){ return r.json(); })
-    .then(function(d){
-      if (d && d.ok) { location.reload(); }
-      else { cb.disabled = false; cb.checked = !on; showToastErr((d && d.msg) || '操作失败'); }
-    })
-    .catch(function(){ cb.disabled = false; cb.checked = !on; showToastErr('网络错误'); });
 });
 function ackAllowlist(){
   var b = document.getElementById('allowlist-hint');
@@ -4349,6 +4377,7 @@ def _limit_port_rule(rule, base):
 
 def _limit_access(state, rules, *, routes=False):
     info = limit_firewall.status()
+    info['running'] = _limit_on()
     base = info['base']
     info['allowed'] = []
     for rule in rules:
@@ -4382,22 +4411,13 @@ def limit_access():
 
 @panel.route('/firewall/limit/change', methods=['POST'])
 @admin_api
-@_serialized_ufw
 def limit_access_change():
-    data = _admin_data(flags=('confirm', 'confirm_all'))
+    data = _admin_data(flags=('confirm', 'confirm_all', 'start'))
     action, source = data.get('action'), data.get('source', '')
-    if action not in ('enable', 'disable') or not isinstance(source, str) or data.get('confirm') is not True:
+    if (action not in ('enable', 'disable') or not isinstance(source, str) or data.get('confirm') is not True
+            or (data.get('start') and action != 'enable')):
         raise ValueError('请确认所有租户的访问范围变更')
-    current = limit_firewall.status()
-    if not current['base'] or data.get('base') != current['base'] or data.get('previous') != current['source']:
-        raise ValueError('共享端口或放行策略已变化，请刷新后再试')
-    if action == 'enable':
-        _ufw_rules_list()
-    msg = limit_firewall.change(action, source=source, confirm_all=data.get('confirm_all', False))
-    try:
-        _request_firewall_save()
-    except (OSError, subprocess.SubprocessError):
-        msg += '。即时快照未能启动，请检查防火墙快照服务。'
+    msg = _switch_limit(True if data.get('start') else None, data)
     return jsonify(ok=True, msg=msg)
 
 
@@ -5032,23 +5052,19 @@ def admin_delete(tid):
 @panel.route("/admin/limit_toggle", methods=["POST"])
 @admin_api
 def admin_limit_toggle():
+    if request.form.getlist('on') not in (['1'], ['0']):
+        raise ValueError('请明确选择开启或暂停租户服务')
     on = request.form.get("on") == "1"
-    try:
-        _limit_state_cache.update(t=0.0)
-        _switch_limit(on)
-        if not on:
-            # The stopped tenant worker cannot withdraw its own rules. Keep
-            # the periodic retry active even if this first pass fails.
-            warning = _reserve_node(_ufw_reconcile)()
-            return jsonify(ok=True, msg='租户服务已暂停。' + (warning or ''))
-    except Exception as e:
-        return jsonify(ok=False, msg="操作失败：%s" % e)
-    finally:
-        _limit_state_cache.update(t=0.0)
+    if on and request.form.getlist('ufw') not in ([], ['active'], ['inactive']):
+        raise ValueError('请刷新后重新确认 UFW 状态')
+    msg = _switch_limit(on, expected_ufw=request.form.get('ufw', 'active'))
+    if not on:
+        warning = _reserve_node(_ufw_reconcile)()
+        return jsonify(ok=True, msg=msg + (warning or ''))
     # A failed check must not report a successful service start as a failed switch.
     try:
         access = _limit_access(*_ufw_state())
-        return jsonify(ok=True, msg='租户服务已开启', limit=access)
+        return jsonify(ok=True, msg=msg, limit=access)
     except (RuntimeError, OSError, subprocess.SubprocessError):
         return jsonify(ok=True, msg='租户服务已开启，暂时无法核对防火墙，请重试检查')
 

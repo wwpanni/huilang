@@ -1,0 +1,13 @@
+[Unit]
+Description=Reconcile authorized HuiLang tenant ingress after firewall recovery
+After=ufw.service huilang-firewall.service
+Before=huilang-limit.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /opt/huilang/main/limit_firewall.py restore
+UMask=0077
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

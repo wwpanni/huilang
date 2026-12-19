@@ -134,6 +134,7 @@ sed "s/__PORT__/${PORT}/" "$SCRIPT_DIR/huilang-limit.service" > "$UNIT_DIR/huila
 cp "$SCRIPT_DIR/huilang-limit-xray@.service" "$UNIT_DIR/huilang-limit-xray@.service"
 cp "$SCRIPT_DIR/huilang-limit-hysteria@.service" "$UNIT_DIR/huilang-limit-hysteria@.service"
 cp "$SCRIPT_DIR/huilang-limit-helper.service" "$UNIT_DIR/huilang-limit-helper.service"
+install -m 0644 "$SCRIPT_DIR/huilang-limit-firewall.service" "$UNIT_DIR/huilang-limit-firewall.service"
 if [ -f "$UNIT_DIR/huilang-limit-xray.service" ]; then
     systemctl disable --now huilang-limit-xray >/dev/null 2>&1 || true
     rm -f "$UNIT_DIR/huilang-limit-xray.service"
@@ -141,6 +142,7 @@ fi
 systemctl daemon-reload
 
 echo "[*] start services"
+systemctl enable huilang-limit-firewall.service
 systemctl enable --now huilang-limit-helper >/dev/null 2>&1 || true
 systemctl restart huilang-limit-helper
 # Master switch: a fresh install starts PAUSED (OFF); an update keeps whatever
@@ -158,12 +160,11 @@ if [ -e "$BASE/.paused" ]; then
     systemctl disable --now huilang-limit
     systemctl stop 'huilang-limit-xray@*.service' 'huilang-limit-hysteria@*.service'
     python3 -I /usr/local/libexec/huilang/huilang-limit-helper.py clear
+    systemctl start huilang-limit-firewall.service
 else
     systemctl enable huilang-limit
     systemctl restart huilang-limit
 fi
-# Do not expose the shared listener or override existing source restrictions.
-# The administrator explicitly selects the permitted source in the main panel.
 
 echo "[*] tighten main panel perms (defense in depth)"
 chmod 700 /opt/huilang/main 2>/dev/null || true
@@ -180,5 +181,5 @@ echo "  huilang-limit-helper: $(systemctl is-active huilang-limit-helper)"
 echo "  租户节点服务按需启动，空租户不会启动节点进程。"
 echo "  huilang-limit: $(systemctl is-active huilang-limit)  (port ${PORT}, user limitpanel)"
 echo "  租户登录使用主面板中复制的独立入口地址，不要直接访问共享端口 ${PORT}。"
-echo "  首次启用请到「租户 → 设置放行策略」确认允许的来源。升级不扩大已有放行范围。"
+echo "  首次开启租户时请按提示确认允许的来源；可在「租户 → 设置放行策略」修改。"
 echo "=================================================="

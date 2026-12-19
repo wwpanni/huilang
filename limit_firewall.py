@@ -1,4 +1,5 @@
-"""Opt-in IPv4 ingress policy for Limit's shared Gunicorn port (Debian/Ubuntu UFW)."""
+"""Administrator-approved IPv4 ingress for Limit's shared listener (Debian/Ubuntu UFW)."""
+import contextlib
 import fcntl
 import ipaddress
 import os
@@ -12,6 +13,8 @@ import tempfile
 
 UNIT = Path('/etc/systemd/system/huilang-limit.service')
 AFTER = Path('/etc/ufw/after.rules')
+GRANT = Path('/opt/huilang/main/limit-access')
+PAUSED = Path('/opt/huilang/limit/.paused')
 LOCK = Path('/run/huilang-limit-firewall.lock')
 ROOT_UID = 0
 BEGIN = '# BEGIN HuiLang Limit v1 '
@@ -122,6 +125,69 @@ def _write(old, new, info):
             path.unlink(missing_ok=True)
 
 
+def _saved():
+    try:
+        data, _ = _root_file(GRANT)
+    except FileNotFoundError:
+        return None
+    match = re.fullmatch(rb'(\d{5}) ([a-z0-9./]+)\n', data)
+    if not match or not 50000 <= int(match[1]) <= 60000:
+        raise RuntimeError('租户来源授权记录异常，请核对 limit-access')
+    return int(match[1]), _source(match[2].decode('ascii'))
+
+
+def _save(grant):
+    if not grant:
+        GRANT.unlink(missing_ok=True)
+        return
+    with tempfile.NamedTemporaryFile(dir=GRANT.parent, delete=False) as tmp:
+        try:
+            tmp.write(f'{grant[0]} {grant[1]}\n'.encode('ascii'))
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            os.replace(tmp.name, GRANT)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+
+
+def _configuration():
+    try:
+        data, info = _root_file(AFTER)
+    except FileNotFoundError:
+        data, info = b'', None
+    clean, policy = _parse(data)
+    if policy and data != _insert(clean, policy):
+        raise RuntimeError('租户托管段位置已变更，请人工核对')
+    return data, info, clean, policy
+
+
+def authorization(policy):
+    # A canonical pre-v1.1.14 block is itself an explicit approval. Never
+    # adopt a numbered UFW rule, an old live snapshot or tenant-owned data.
+    saved = _saved()
+    grant = saved or policy
+    if grant and (grant[0] != _base() or (policy and grant != policy)):
+        raise RuntimeError('共享端口或托管策略与授权不一致，请重新确认来源')
+    return grant
+
+
+@contextlib.contextmanager
+def stage_for_activation(policy):
+    """Caller holds the UFW lock. Install guards before enable, not afterwards."""
+    data, info, clean, current = _configuration()
+    if policy and authorization(current) != policy:
+        raise RuntimeError('租户入口授权已变化，请重试')
+    if current and not policy and not _saved():
+        _save(authorization(current))  # Preserve an approved legacy block while paused.
+    updated = _insert(clean, policy)
+    _write(data, updated, info)
+    try:
+        yield
+    except Exception:
+        _write(updated, data, info)
+        raise
+
+
 def _run(args, data=None):
     try:
         proc = subprocess.run(args, input=data, capture_output=True, timeout=8, text=True,
@@ -182,17 +248,30 @@ def _require_active():
         raise RuntimeError('UFW 未启用，租户托管策略未生效')
 
 
+def check_listener(base):
+    """The shared port may have been repurposed while tenants were stopped."""
+    owner = None
+    for row in _run(['ss', '-H', '-lntp']).splitlines():
+        fields = row.split(None, 5)
+        if len(fields) < 4 or fields[3].rpartition(':')[2] != str(base):
+            continue
+        if owner is None:
+            owner = _run(['systemctl', 'show', '-p', 'MainPID', '--value', 'huilang-limit.service']).strip()
+        if (not owner.isdecimal() or int(owner) <= 1 or fields[3] != f'0.0.0.0:{base}'
+                or len(fields) < 6 or owner not in re.findall(r'\bpid=(\d+)', fields[5])):
+            raise RuntimeError(f'共享端口 {base}/TCP 已占用，无法确认由租户服务监听，请核对端口')
+
+
 def status():
     result = dict(base=0, enabled=False, active=False, source='', warning='')
     try:
         if UNIT.exists():
             result['base'] = _base()
-        data = _root_file(AFTER)[0] if AFTER.exists() else b''
-        clean, policy = _parse(data)
+        _, _, _, policy = _configuration()
+        result['enabled'] = bool(policy)
+        grant = authorization(policy)
+        result['source'] = grant[1] if grant else ''
         if policy:
-            result.update(enabled=True, source=policy[1])
-            if policy[0] != result['base'] or data != _insert(clean, policy):
-                raise RuntimeError('租户共享端口或托管段位置已变更，请重新应用策略')
             _require_active()
             if sorted(_live(True)) != sorted(_rules(*policy)):
                 raise RuntimeError('租户运行规则与持久配置不一致，请重新应用策略')
@@ -207,32 +286,57 @@ def status():
     return result
 
 
-def change(action, source='', confirm_all=False):
-    if action not in ('enable', 'disable'):
+def change(action, source='', confirm_all=False, *, running=True, ufw_active=True,
+           expected_base=None, require_grant=False):
+    """Enable/disable edit authorization; sync only consumes existing approval.
+
+    Callers serialize against other UFW writers. Never hold the UFW lock
+    while starting/stopping a systemd unit (its worker may need that lock).
+    """
+    if action not in ('enable', 'disable', 'sync'):
         raise ValueError('不支持的租户防火墙操作')
-    enable = action == 'enable'
-    if enable:
+    if action == 'enable':
         source = _source(source)
         if source == 'any' and confirm_all is not True:
             raise ValueError('允许所有 IPv4 来源需要明确确认')
     with LOCK.open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if enable:
+        data, info, clean, previous = _configuration()
+        saved = _saved()
+        if expected_base is not None and expected_base != _base():
+            raise ValueError('共享端口已变化，请刷新后再试')
+        if action == 'enable':
+            if running and ufw_active:
+                _require_active()
+            grant = (_base(), source)
+        elif action == 'sync':
+            grant = authorization(previous)
+            if require_grant and not grant:
+                raise ValueError('请先确认租户入口的允许来源')
+        else:
+            grant = None
+        # Staging the block while UFW is off also covers a later CLI enable.
+        # A paused tenant keeps only the root-owned approval, never the block.
+        target = grant if running else None
+        enable = bool(target and ufw_active)
+        if enable and action != 'enable':
             _require_active()
-        target = (_base(), source) if enable else None
-        data, info = _root_file(AFTER) if enable or AFTER.exists() else (b'', None)
-        clean, previous = _parse(data)
+        if target and info is None:
+            raise RuntimeError('找不到 UFW after.rules，请先安装并检查 UFW')
+        if target:
+            check_listener(target[0])
         updated = _insert(clean, target)
-        desired = _rules(*target) if target else []
+        desired = _rules(*target) if enable else []
         current = _live(enable, check_position=False)
-        if not enable and not previous and not current:
-            return '未配置租户托管规则'
-        _sync(current, desired, test=True, reapply=enable)
+        reapply = enable and action == 'enable'
+        _sync(current, desired, test=True, reapply=reapply)
         _write(data, updated, info)
         try:
-            _sync(current, desired, reapply=enable)
+            _sync(current, desired, reapply=reapply)
             if sorted(_live(enable)) != sorted(desired):
                 raise RuntimeError('租户热更新校验失败')
+            if grant != saved:
+                _save(grant)
         except Exception as exc:
             errors = []
             try:
@@ -246,13 +350,31 @@ def change(action, source='', confirm_all=False):
             if errors:
                 raise RuntimeError('租户规则回滚未确认，请立即检查：' + '；'.join(errors)) from exc
             raise
-    return '已启用租户入口保护' if enable else '已移除托管规则，恢复原有 UFW 策略'
+    if not grant:
+        return '已撤销租户授权和专用规则，保留普通 UFW 规则'
+    if not running:
+        return '已保存来源授权，租户暂停期间不启用专用规则'
+    return '已启用租户入口保护' if enable else '已保存来源授权，UFW 未启用，来源限制尚未生效'
+
+
+def restore():
+    """After static recovery, before Limit starts. Never switch UFW on here."""
+    import node_firewall
+    with node_firewall.lock():
+        running = not PAUSED.exists()
+        if not running:
+            state = _run(['systemctl', 'show', '-p', 'ActiveState', '--value', 'huilang-limit.service']).strip()
+            if state not in ('inactive', 'failed'):
+                raise RuntimeError('未确认租户已停止，未撤销入口保护')
+        active = running and node_firewall.state()[0] == 'active'
+        return change('sync', running=running, ufw_active=active)
 
 
 if __name__ == '__main__':
-    if sys.argv[1:] != ['remove']:
-        sys.exit('usage: limit_firewall.py remove')
+    if sys.argv[1:] not in (['remove'], ['restore']):
+        sys.exit('usage: limit_firewall.py remove|restore')
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
-        print(change('disable'))
+        print(restore() if sys.argv[1] == 'restore' else change('disable'))
     except (RuntimeError, ValueError, OSError) as exc:
         sys.exit(str(exc))

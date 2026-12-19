@@ -573,7 +573,9 @@ HSVCEOF
 
 # Prepare management access before enabling UFW. Node ports are reconciled
 # separately after their services start. Ordinary upgrades never reset UFW.
-echo -e "${YELLOW}[*] 正在核对 SSH、主面板和租户入口，准备启用 UFW…${NC}"
+if [ "$FRESH" = 1 ] || [ "$RESET_FW" = 1 ]; then
+    echo -e "${YELLOW}[*] 正在核对 SSH、主面板和租户入口，准备启用 UFW…${NC}"
+fi
 python3 -I -B "$SCRIPT_DIR/ufw_setup.py" "$PANEL_PORT" "$FRESH" "$RESET_FW"
 
 echo -e "${YELLOW}[*] Starting services...${NC}"

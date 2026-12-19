@@ -40,6 +40,7 @@ if [ "$1" = "uninstall" ]; then
     if [ -f /opt/huilang/main/limit_firewall.py ]; then
         # Stop the shared listener before restoring any previous UFW access policy.
         systemctl stop huilang-limit.service >/dev/null 2>&1 || true
+        systemctl disable --now huilang-limit-firewall.service >/dev/null 2>&1 || true
         if systemctl is-active --quiet huilang-limit.service || ! python3 -I /opt/huilang/main/limit_firewall.py remove; then
             echo '无法安全撤销租户专用策略，已中止卸载。请核对租户服务和 UFW 托管规则。'
             systemctl enable --now huilang-tasks.timer
@@ -61,7 +62,7 @@ if [ "$1" = "uninstall" ]; then
     if (( ${#instances[@]} )); then systemctl disable --now "${instances[@]}"; fi
     systemctl stop 'huilang-hysteria@*.service' 'huilang-limit-xray@*.service' 'huilang-limit-hysteria@*.service' || true
     rm -f /usr/local/libexec/huilang/{firewall,huilang-limit-helper,node_firewall}.py /usr/local/libexec/huilang/apply-cert.sh /run/huilang-firewall.ready
-    rm -f /etc/systemd/system/{xray,huilang-main,huilang-hysteria@,huilang-limit,huilang-limit-xray,huilang-limit-xray@,huilang-limit-hysteria@,huilang-limit-helper}.service
+    rm -f /etc/systemd/system/{xray,huilang-main,huilang-hysteria@,huilang-limit,huilang-limit-xray,huilang-limit-xray@,huilang-limit-hysteria@,huilang-limit-helper,huilang-limit-firewall}.service
     systemctl daemon-reload >/dev/null 2>&1 || true
     rm -rf /opt/huilang/main /opt/huilang/limit
     rm -f /opt/huilang/billing.json
@@ -112,6 +113,9 @@ if grep -q '^import node_firewall$' "$SRC/app.py" && [ ! -s "$SRC/node_firewall.
 fi
 if grep -q 'ufw_setup\.py' "$SRC/deploy.sh" && [ ! -s "$SRC/ufw_setup.py" ]; then
     echo 'Incomplete release: ufw_setup.py'; exit 1
+fi
+if grep -q '^Requires=huilang-limit-firewall.service' "$SRC/limit/huilang-limit.service" && [ ! -s "$SRC/limit/huilang-limit-firewall.service" ]; then
+    echo 'Incomplete release: limit/huilang-limit-firewall.service'; exit 1
 fi
 if grep -q '^import billing$' "$SRC/app.py" && [ ! -s "$SRC/billing.py" ]; then
     echo 'Incomplete release: billing.py'; exit 1

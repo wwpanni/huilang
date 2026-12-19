@@ -254,12 +254,12 @@
       <div class="form-grid">
         <div id="limit-explain" class="full hint"></div>
         <div class="full"><label for="limit-mode">共享端口访问策略</label>
-          <select id="limit-mode"><option value="restricted">仅租户入口转发 · 指定来源</option><option value="any">仅租户入口转发 · 所有 IPv4 来源</option><option value="disable">移除专用策略 · 恢复普通 UFW 规则</option></select>
+          <select id="limit-mode"><option value="restricted">仅租户入口转发 · 指定来源</option><option value="any">仅租户入口转发 · 所有 IPv4 来源</option><option value="disable">清除授权 · 恢复普通 UFW 规则</option></select>
         </div>
         <div class="full"><label for="limit-source">允许的来源 IPv4 或 CIDR 网段</label><input type="text" id="limit-source" maxlength="18" required autocomplete="off"></div>
         <div id="limit-effect" class="full hint"></div>
       </div>
-      <div class="modal-actions"><button class="btn-cancel" type="button" onclick="closeOpenModal()">取消</button><button class="btn-sm" type="submit">确认策略</button></div>
+      <div class="modal-actions"><button class="btn-cancel" type="button" onclick="closeOpenModal()">取消</button><button class="btn-sm" id="limit-submit" type="submit">确认策略</button></div>
     </form>
   </div>
 </div>

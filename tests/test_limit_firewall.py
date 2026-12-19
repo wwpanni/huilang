@@ -37,6 +37,7 @@ class LimitFirewallTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         paths = patch.multiple(fw, ROOT_UID=os.getuid(), UNIT=root/'limit.service',
+                               GRANT=root/'limit-access', PAUSED=root/'.paused',
                                AFTER=root/'after.rules', LOCK=root/'lock')
         paths.start()
         self.addCleanup(paths.stop)
@@ -47,6 +48,7 @@ class LimitFirewallTests(unittest.TestCase):
         fw.UNIT.chmod(0o644)
         self.table = TABLE.copy()
         self.active = True
+        self.sockets = ''
         self.fail = ''
         command = patch.object(subprocess, 'run', side_effect=self.simulate)
         self.run = command.start()
@@ -58,6 +60,10 @@ class LimitFirewallTests(unittest.TestCase):
         out = ''
         if args == ['ufw', 'status']:
             out = 'Status: ' + ('active' if self.active else 'inactive')
+        elif args == ['ss', '-H', '-lntp']:
+            out = self.sockets
+        elif args == ['systemctl', 'show', '-p', 'MainPID', '--value', 'huilang-limit.service']:
+            out = '307\n'
         elif args == ['iptables-save', '-t', 'filter']:
             out = '\n'.join(self.table)
         elif args[:4] == ['iptables', '-w', '5', '-C']:
@@ -115,6 +121,18 @@ class LimitFirewallTests(unittest.TestCase):
         fw.change('disable')
         self.assertEqual(self.table, TABLE)
         self.assertEqual(fw.AFTER.read_bytes(), SAMPLE)
+
+    def test_resume_does_not_filter_a_port_taken_over_by_another_service(self):
+        fw.change('enable', '192.0.2.5', running=False)
+        for socket in ('0.0.0.0:59310 0.0.0.0:* users:(("sshd",pid=201,fd=3))',
+                       '*:59310 *:*', '127.0.0.1:59310 0.0.0.0:* users:(("other",pid=1307,fd=4))'):
+            self.sockets = 'LISTEN 0 128 ' + socket
+            self.assertRaisesRegex(RuntimeError, '已占用', fw.change, 'sync')
+            self.assertEqual(fw.AFTER.read_bytes(), SAMPLE)
+            self.assertEqual(self.table, TABLE)
+        self.sockets = 'LISTEN 0 2048 0.0.0.0:59310 0.0.0.0:* users:(("gunicorn",pid=307,fd=4))'
+        fw.change('sync')
+        self.assertTrue(fw.status()['active'])
 
     def test_reapply_and_restore_missing_live_rules(self):
         fw.change('enable', '192.0.2.5/32')
@@ -207,6 +225,93 @@ class LimitFirewallTests(unittest.TestCase):
             self.assertEqual(fw.AFTER.read_bytes(), previous)
             self.assertTrue(fw.status()['active'])
             self.assertEqual(fw.status()['source'], '192.0.2.5')
+            self.assertEqual(fw._saved(), (59310, '192.0.2.5'))
+
+    def test_pause_resume_revoke_and_confirmed_any_never_adopt_plain_rules(self):
+        with self.assertRaisesRegex(ValueError, '确认'):
+            fw.change('sync', require_grant=True)
+        self.assertFalse(fw.GRANT.exists())
+        fw.change('enable', 'any', True, running=False)
+        self.assertEqual(fw.GRANT.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(fw._saved(), (59310, 'any'))
+        for _ in range(2):
+            self.assertEqual(fw.AFTER.read_bytes(), SAMPLE)
+            self.assertEqual(self.table, TABLE)
+            self.assertFalse(fw.status()['enabled'])
+            self.assertEqual(fw.status()['source'], 'any')
+            fw.change('sync', require_grant=True)
+            self.assertTrue(fw.status()['active'])
+            self.assertEqual(len(self.table), len(TABLE) + 3)
+            self.assertIn('--ctstate DNAT', self.table[-1])
+            fw.change('sync', running=False)
+        fw.change('disable')
+        self.assertFalse(fw.GRANT.exists())
+        fw.change('sync')
+        self.assertEqual(self.table, TABLE)
+
+    def test_legacy_migration_and_refusal_of_stale_or_untrusted_grants(self):
+        fw.AFTER.write_bytes(fw._insert(SAMPLE, (59310, '192.0.2.1')))
+        fw.change('sync', running=False)
+        self.assertEqual(fw._saved(), (59310, '192.0.2.1'))
+        self.assertEqual(fw.AFTER.read_bytes(), SAMPLE)
+        fw.GRANT.chmod(0o666)
+        self.assertRaisesRegex(RuntimeError, 'root', fw.change, 'sync')
+        fw.GRANT.chmod(0o600)
+        fw.UNIT.write_text(fw.UNIT.read_text().replace('59310', '57414'))
+        self.assertRaisesRegex(RuntimeError, '授权不一致', fw.change, 'sync')
+        self.assertRaisesRegex(ValueError, '变化', fw.change, 'enable', 'any', True, expected_base=59310)
+        self.assertEqual(self.table, TABLE)
+        fw.change('enable', '192.0.2.5', expected_base=57414)
+        self.assertEqual(fw._saved(), (57414, '192.0.2.5'))
+        self.assertIn('--dport 57414', self.table[-1])
+
+    def test_boot_replaces_stale_snapshot_only_with_current_approval(self):
+        import node_firewall
+        fw.change('enable', 'any', True)
+        stale = self.table.copy()
+        fw.change('enable', '192.0.2.9')
+        self.table = stale.copy()
+        fw.AFTER.write_bytes(SAMPLE)
+        with patch.object(node_firewall, '_LOCK', fw.GRANT.with_name('node.lock')), \
+                patch.object(node_firewall, 'state', return_value=('active', [])):
+            fw.restore()
+            self.assertTrue(fw.status()['active'])
+            self.assertIn('-s 192.0.2.9 ', self.table[-1])
+            fw.change('disable')
+            self.table = stale
+            fw.restore()
+            self.assertEqual(self.table, TABLE)
+            self.assertIsNone(fw._saved())
+
+    def test_boot_paused_and_ufw_inactive_do_not_enable_or_open(self):
+        import node_firewall
+        self.active = False
+        fw.change('enable', '192.0.2.7', ufw_active=False)
+        self.assertFalse(fw.status()['active'])
+        self.assertTrue(fw.status()['enabled'])
+        self.assertEqual(self.table, TABLE)
+        with patch.object(node_firewall, '_LOCK', fw.GRANT.with_name('node.lock')), \
+                patch.object(node_firewall, 'state', return_value=('inactive', [])):
+            fw.restore()
+            self.assertFalse(self.active)
+            fw.PAUSED.touch()
+            run = fw._run
+            for state in ('active', 'inactive'):
+                with patch.object(fw, '_run', side_effect=lambda cmd,*args: state if cmd[0]=='systemctl' else run(cmd,*args)):
+                    if state == 'active':
+                        self.assertRaisesRegex(RuntimeError, '未确认租户', fw.restore)
+                    else:
+                        fw.restore()
+        self.assertEqual(fw.AFTER.read_bytes(), SAMPLE)
+        self.assertEqual(fw._saved(), (59310, '192.0.2.7'))
+        self.assertEqual(self.table, TABLE)
+
+    def test_authorization_write_failure_restores_previous_policy(self):
+        fw.change('enable', '192.0.2.8')
+        with patch.object(fw, '_save', side_effect=OSError('disk full')):
+            self.assertRaisesRegex(OSError, 'disk full', fw.change, 'enable', 'any', True)
+        self.assertTrue(fw.status()['active'])
+        self.assertEqual(fw.status()['source'], '192.0.2.8')
 
 
 if __name__ == '__main__':

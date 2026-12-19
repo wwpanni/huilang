@@ -697,6 +697,32 @@ $('access-filter').onchange = e => { if (e.target.tagName === 'SELECT') loadAcce
 
 // A browser connects to the tenant's entry; the host firewall sees the translated destination.
 let tenantRequest = 0, editingPolicy;
+document.addEventListener('change', async e => {
+  const cb = e.target;
+  if (cb.id !== 'limitToggle') return;
+  const on = cb.checked;
+  cb.checked = !on; // Cancel, navigation and failed checks must leave the switch unchanged.
+  cb.disabled = true;
+  try {
+    const data = new FormData(); data.set('on', on ? '1' : '0');
+    if (on) {
+      const {limit, current_ip} = await adminRequest('firewall/limit');
+      if (!cb.isConnected || $('admin-panel').hidden) return;
+      if (!limit.base) throw Error(limit.warning || '未检测到租户共享端口');
+      if (limit.running) return location.reload();
+      if (limit.ufw === 'missing') throw Error('未安装 UFW，无法配置租户入口保护。请先安装 UFW。');
+      if (!limit.source) return openPolicy(limit, current_ip, true);
+      if (limit.ufw !== 'active' && !confirm('UFW 未启用，已保存的来源限制和直连保护尚未生效。请先在云安全组限制访问。仍要开启租户服务吗？')) return;
+      data.set('ufw', limit.ufw);
+    } else if (!confirm('暂停所有租户服务并撤销专用规则？来源授权和手动规则将保留，下次开启时自动恢复专用策略。')) return;
+    const result = await adminRequest('admin/limit_toggle', data);
+    if (result.msg?.includes('请检查') || result.msg?.includes('未完全同步')) alert(result.msg);
+    location.reload();
+  } catch (error) {
+    showToastErr(error.message + ' 请刷新核对实际状态。');
+    await loadTenantAccess();
+  } finally { cb.disabled = false; }
+});
 function showSharedPort(box, info, currentIp) {
   box.replaceChildren(); box.hidden = false;
   if (!info?.base) {
@@ -705,22 +731,29 @@ function showSharedPort(box, info, currentIp) {
   }
   const copy = element('div',undefined,'ops-copy');
   copy.append(element('strong',`租户共享端口 · ${info.base}/TCP`));
+  const saved = info.source ? '已授权：' + (info.source === 'any' ? '所有 IPv4 来源' : info.source) + '。' : '';
   let label, detail;
   if (info.ufw !== 'active') {
     label = info.ufw === 'missing' ? 'UFW 未安装' : 'UFW 未启用';
-    detail = '当前无法通过 UFW 确认租户访问范围。';
+    detail = '来源限制和直连保护未生效。' + (info.source ? '启用 UFW 且租户运行时将按授权同步。' : '可先设置允许的来源。');
   } else if (info.active) {
-    label = '仅租户入口转发';
-    detail = `允许来源：${info.source === 'any' ? '全部 IPv4' : info.source}。阻止直接访问共享端口，已有拒绝规则仍生效。`;
+    label = '仅租户入口转发 · 已生效';
+    detail = '阻止外部直连共享端口，已有拒绝规则仍生效。';
   } else if (info.enabled) {
     label = '专用规则异常'; detail = '保存的策略与当前规则不一致，请核对后重新应用。';
+  } else if (!info.running) {
+    label = info.source ? '已保存授权' : '待授权';
+    detail = info.source ? '开启租户时自动恢复专用策略。' : '首次开启租户时请确认允许的来源。';
+  } else if (info.source) {
+    label = '专用策略未生效'; detail = '请核对来源并重新应用放行策略。';
   } else if (info.allowed.length) {
-    label = '普通 UFW 放行'; detail = `匹配来源：${info.allowed.join('、')}。普通规则也可能允许直接访问共享端口。`;
+    label = '普通 UFW 放行'; detail = '尚未配置专用策略。';
   } else {
     label = '未找到放行规则'; detail = 'UFW 检查转发后的共享端口，仅放行入口可能导致所有租户无法登录。';
   }
-  copy.append(element('span',label,'tag ' + (info.ufw === 'active' && (info.active || (!info.enabled && info.allowed.length)) ? 'status-run':'status-pause')));
-  copy.append(element('p', [detail,info.warning].filter(Boolean).join(' ')));
+  const plain = !info.active && info.allowed.length ? `普通放行：${info.allowed.join('、')}，可能允许直连。` : '';
+  copy.append(element('span',label,'tag ' + (info.active && info.running ? 'status-run':'status-pause')));
+  copy.append(element('p', [info.running ? '租户运行中。' : '租户未运行。',saved,detail,plain,info.warning].filter(Boolean).join(' ')));
   box.append(copy);
   if (box.id === 'tenant-access') {
     box.append(actionButton('重新检查',loadTenantAccess));
@@ -729,7 +762,7 @@ function showSharedPort(box, info, currentIp) {
       link.href = '#firewall'; box.append(link);
     }
   }
-  if (info.ufw === 'active' || info.enabled) {
+  if (info.ufw !== 'missing' || info.enabled || info.source) {
     box.append(actionButton('设置放行策略', () => openPolicy(info,currentIp)));
   }
 }
@@ -760,17 +793,21 @@ function policyFields() {
   const mode = $('limit-mode').value;
   const field = $('limit-source');
   field.parentElement.hidden = field.disabled = mode !== 'restricted';
-  setT('limit-effect', mode === 'disable' ? '仅移除专用策略。原有 UFW 规则继续生效，可能重新开放共享端口，或使租户无法登录。' :
-    (mode === 'any' ? '所有 IPv4 来源均可通过租户入口访问。' : '只有指定来源可以通过租户入口访问，其他来源将被拦截。') +
-    '阻止从外部直接连接共享端口，不会删除原有 UFW 规则。');
+  const scope = mode === 'any' ? '允许所有 IPv4 来源经独立入口访问。' : '只允许指定来源经独立入口访问。仅填自己的 IP 会挡住其他租户。';
+  const effect = editingPolicy.ufw !== 'active' ? 'UFW 未启用，保存后不能限制来源或阻止直连，请先核对云安全组。' :
+    editingPolicy.running || editingPolicy.start ? '同时阻止外部直连共享端口，保留普通规则。' : '只保存授权，开启租户时自动应用。';
+  setT('limit-effect', mode === 'disable' ? '清除授权并撤销专用保护，可能重新开放共享端口或使租户无法登录。' : scope + effect);
 }
-function openPolicy(info,currentIp) {
-  editingPolicy = info;
+function openPolicy(info,currentIp,start=false) {
+  editingPolicy = {...info, start};
   const mode = $('limit-mode');
+  setT('limit-title',start ? '开启租户 · 确认访问来源' : '租户共享端口');
+  setT('limit-submit',start ? '授权并开启租户' : '确认策略');
   setT('limit-explain',`适用于所有租户。浏览器仍访问各自的入口，服务器将流量转发到 ${info.base}/TCP。云安全组仍需允许入口端口。`);
-  $('limit-source').value = info.source && info.source !== 'any' ? info.source : (currentIp?.includes('.') && !currentIp.includes(':') ? currentIp : '');
-  for (const option of mode.options) option.disabled = option.value === 'disable' ? !info.enabled : info.ufw !== 'active';
-  mode.value = info.ufw !== 'active' ? 'disable' : info.source === 'any' ? 'any' : 'restricted';
+  $('limit-source').value = info.source && info.source !== 'any' ? info.source : '';
+  $('limit-source').placeholder = currentIp?.includes('.') && !currentIp.includes(':') ? `当前管理 IP：${currentIp}` : '例如 192.0.2.0/24';
+  for (const option of mode.options) option.disabled = option.value === 'disable' ? start || !(info.source || info.enabled) : info.ufw === 'missing';
+  mode.value = info.ufw === 'missing' ? 'disable' : info.source === 'any' ? 'any' : 'restricted';
   policyFields(); $('limit-modal').classList.add('open'); mode.focus();
 }
 $('limit-mode').onchange = policyFields;
@@ -779,11 +816,12 @@ $('limit-form').onsubmit = e => {
   const mode = $('limit-mode').value, info = editingPolicy;
   const source = mode === 'restricted' ? $('limit-source').value.trim() : mode === 'any' ? 'any' : '';
   const payload = {action:mode === 'disable' ? 'disable':'enable',base:info.base,previous:info.source,
-    source,confirm:true,confirm_all:mode === 'any'};
-  const question = mode === 'disable' ? '确定移除专用策略？恢复普通 UFW 规则后，可能重新开放共享端口或导致所有租户无法登录。' :
-    `确认将所有租户的访问范围设为${mode === 'any' ? '全部 IPv4 来源（不限来源）' : '仅 ' + source}？\n此设置会替换现有专用策略，并限制共享端口直连。请确认所有需要登录的租户均在允许范围内。`;
+    source,confirm:true,confirm_all:mode === 'any',start:info.start,ufw:info.ufw};
+  const question = mode === 'disable' ? '确定清除授权并移除专用策略？恢复普通规则后，可能重新开放共享端口或导致所有租户无法登录。' :
+    `确认将所有租户的访问范围设为${mode === 'any' ? '所有 IPv4 来源（不限来源）' : '仅 ' + source}${info.start ? '，并开启租户服务' : ''}？\n${$('limit-effect').textContent}`;
   changeHost(e.target.querySelector('[type=submit]'),'firewall/limit/change',payload,() => {
     $('limit-modal').classList.remove('open');
+    if (info.start) return location.reload();
     return !$('fw-panel').hidden ? loadFirewall() : loadTenantAccess();
   },question);
 };

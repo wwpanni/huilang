@@ -97,16 +97,15 @@ def live_panel_port(server_port):
 
 def _tenant_policy():
     # Never infer the permitted source from a connection or a tenant-owned file.
-    after = limit._root_file(limit.AFTER)[0]
-    clean, policy = limit._parse(after)
-    if policy and (not limit.UNIT.exists() or policy[0] != limit._base()
-                   or limit._insert(clean, policy) != after):
-        raise RuntimeError('租户共享端口与原放行策略不一致')
-    if limit.UNIT.exists() and not policy and (not PAUSED.exists() or
-            _active_property('huilang-limit.service', 'ActiveState')):
-        raise RuntimeError('未确认租户入口放行策略。请先在「租户」暂停租户服务（将中断租户使用），'
-                           '启用 UFW 后设置租户入口放行策略，再恢复服务')
-    return clean, policy
+    _, _, clean, policy = limit._configuration()
+    grant = limit.authorization(policy)
+    running = limit.UNIT.exists() and (not PAUSED.exists() or
+               bool(_active_property('huilang-limit.service', 'ActiveState')))
+    if running and not grant:
+        raise RuntimeError('未确认租户入口来源。请先在「租户 → 设置放行策略」保存授权，再启用 UFW')
+    if running:
+        limit.check_listener(grant[0])
+    return clean, grant if running else None
 
 
 def _preflight():
@@ -253,7 +252,8 @@ def _plan(panel, ssh, renewal):
     if renewal:
         lines.append('证书续期：80/tcp (IPv4)')
     if policy:
-        lines.append(f'保留租户入口策略：{policy[0]}/tcp，来源 {policy[1]}')
+        source = '所有 IPv4 来源' if policy[1] == 'any' else policy[1]
+        lines.append(f'仅租户入口转发：{policy[0]}/tcp，允许 {source}，禁止外部直连')
     lines.append('新增放行（对应地址族的所有来源）：' + ports(missing))
     return policy, required, missing, '\n'.join(lines)
 
@@ -263,6 +263,8 @@ def configure(panel, fresh, reset=False, *, preview=False, expected=None):
         raise ValueError('主面板端口无效')
     if reset and (preview or expected is not None):
         raise ValueError('不允许在面板重置 UFW')
+    if not fresh and not reset and not preview and expected is None:
+        return '普通升级保留 UFW 开关状态，不自动启用或关闭。'
     state, _ = fw.state()
     if state == 'missing':
         raise RuntimeError('UFW 未安装，请先在服务器安装 ufw')
@@ -299,9 +301,10 @@ def configure(panel, fresh, reset=False, *, preview=False, expected=None):
         if (_pending(required, policy) or fw.state()[0] != 'inactive'
                 or _ssh_listeners() != ssh or _preflight() != policy):
             raise RuntimeError('放行规则未写入或 SSH、UFW、租户状态已变化')
-        activating = True
-        fw._ufw('--force', 'enable')
-        _verify(required, policy)
+        with limit.stage_for_activation(policy):
+            activating = True
+            fw._ufw('--force', 'enable')
+            _verify(required, policy)
     except ERRORS as error:
         # Never disable a firewall that was active when normal setup started.
         try:
@@ -343,7 +346,8 @@ def main(panel, fresh, reset):
         print('[!] ' + warning, file=sys.stderr)
         NOTICE.write_text(warning, encoding='utf-8')
         return 1 if reset else 0
-    NOTICE.unlink(missing_ok=True)
+    if fresh or reset:
+        NOTICE.unlink(missing_ok=True)
     print('[*] ' + message)
     return 0
 

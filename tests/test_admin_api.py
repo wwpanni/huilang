@@ -223,6 +223,22 @@ class AdminAPITests(unittest.TestCase):
             self.run.return_value.stdout = self.run.return_value.stdout.split('\n',1)[1]
             self.assertEqual(self.post('firewall/limit').json['limit']['entries'], [])
 
+    @patch('shutil.which', return_value='/usr/sbin/ufw')
+    def test_plain_tenant_status_checks_live_unrestricted_ipv4_tcp_only(self, which):
+        self.login()
+        self.info['public'] = True
+        for target, action, source, allowed in [
+            ('59310/tcp (v6)', 'ALLOW', 'Anywhere (v6)', False),
+            ('59310/tcp', 'ALLOW', '192.0.2.1', False),
+            ('59310/tcp', 'LIMIT', 'Anywhere', False),
+            ('59310/udp', 'ALLOW', 'Anywhere', False),
+            ('59310/tcp on eth0', 'ALLOW', 'Anywhere', False),
+            ('59310/tcp', 'ALLOW', 'Anywhere', True)]:
+            self.run.return_value.stdout = RULES + f'[ 7] {target}  {action} IN    {source}  # HuiLang Limit TCP\n'
+            data = self.post('firewall/list').json['limit']
+            self.assertTrue(data['public'])
+            self.assertEqual(data['allow_all'], allowed)
+
     def test_switch_verifies_policy_and_explicit_edit_saves_snapshot(self):
         self.login()
         starts = []

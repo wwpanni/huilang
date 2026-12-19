@@ -14,6 +14,12 @@ DATA=$BASE/data
 UNIT_DIR=/etc/systemd/system
 FRESH=1
 [ -f "$BASE/app.py" ] && FRESH=0
+# Never treat a partial repair or an upgrade as permission to broaden access.
+NEW_PORT=0
+if [ "$FRESH" = 1 ] && [ ! -e "$UNIT_DIR/huilang-limit.service" ] && \
+   [ ! -e "$BASE/panel_port" ] && [ ! -e "$DATA/tenants.json" ]; then
+    NEW_PORT=1
+fi
 SITES=(www.amazon.com www.microsoft.com www.bing.com www.apple.com www.cloudflare.com www.wikipedia.org www.samsung.com www.icloud.com)
 MASQ="${HUILANG_MASQ:-${SITES[$(( 0x$(openssl rand -hex 2) % ${#SITES[@]} ))]}}"
 
@@ -160,6 +166,9 @@ if [ -e "$BASE/.paused" ]; then
     systemctl disable --now huilang-limit
     systemctl stop 'huilang-limit-xray@*.service' 'huilang-limit-hysteria@*.service'
     python3 -I /usr/local/libexec/huilang/huilang-limit-helper.py clear
+    if [ "$NEW_PORT" = 1 ]; then
+        python3 -I -B /opt/huilang/main/ufw_setup.py --install-tenant
+    fi
     systemctl start huilang-limit-firewall.service
 else
     systemctl enable huilang-limit
@@ -181,5 +190,5 @@ echo "  huilang-limit-helper: $(systemctl is-active huilang-limit-helper)"
 echo "  租户节点服务按需启动，空租户不会启动节点进程。"
 echo "  huilang-limit: $(systemctl is-active huilang-limit)  (port ${PORT}, user limitpanel)"
 echo "  租户登录使用主面板中复制的独立入口地址，不要直接访问共享端口 ${PORT}。"
-echo "  首次开启租户时请按提示确认允许的来源；可在「租户 → 设置放行策略」修改。"
+echo "  云安全组请放行链接中的独立 TCP 入口；本机规则见「安全 → 防火墙」。"
 echo "=================================================="

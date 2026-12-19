@@ -1,4 +1,4 @@
-"""Administrator-approved IPv4 ingress for Limit's shared listener (Debian/Ubuntu UFW)."""
+"""Plain UFW access on new installations, plus legacy tenant ingress policies."""
 import contextlib
 import fcntl
 import ipaddress
@@ -14,6 +14,9 @@ import tempfile
 UNIT = Path('/etc/systemd/system/huilang-limit.service')
 AFTER = Path('/etc/ufw/after.rules')
 GRANT = Path('/opt/huilang/main/limit-access')
+# Installer-only mode, never a source accepted by the administrator API.
+PUBLIC = 'public'
+PUBLIC_COMMENT = 'HuiLang Limit TCP'
 PAUSED = Path('/opt/huilang/limit/.paused')
 LOCK = Path('/run/huilang-limit-firewall.lock')
 ROOT_UID = 0
@@ -133,7 +136,8 @@ def _saved():
     match = re.fullmatch(rb'(\d{5}) ([a-z0-9./]+)\n', data)
     if not match or not 50000 <= int(match[1]) <= 60000:
         raise RuntimeError('租户来源授权记录异常，请核对 limit-access')
-    return int(match[1]), _source(match[2].decode('ascii'))
+    value = match[2].decode('ascii')
+    return int(match[1]), PUBLIC if value == PUBLIC else _source(value)
 
 
 def _save(grant):
@@ -171,6 +175,10 @@ def authorization(policy):
     return grant
 
 
+def is_public(grant):
+    return bool(grant and grant[1] == PUBLIC)
+
+
 @contextlib.contextmanager
 def stage_for_activation(policy):
     """Caller holds the UFW lock. Install guards before enable, not afterwards."""
@@ -179,7 +187,8 @@ def stage_for_activation(policy):
         raise RuntimeError('租户入口授权已变化，请重试')
     if current and not policy and not _saved():
         _save(authorization(current))  # Preserve an approved legacy block while paused.
-    updated = _insert(clean, policy)
+    # Public access uses an ordinary numbered ALLOW, not an after.rules block.
+    updated = _insert(clean, None if is_public(policy) else policy)
     _write(data, updated, info)
     try:
         yield
@@ -270,6 +279,9 @@ def status():
         _, _, _, policy = _configuration()
         result['enabled'] = bool(policy)
         grant = authorization(policy)
+        if is_public(grant):
+            result['public'] = True
+            return result
         result['source'] = grant[1] if grant else ''
         if policy:
             _require_active()
@@ -303,6 +315,14 @@ def change(action, source='', confirm_all=False, *, running=True, ufw_active=Tru
         fcntl.flock(lock, fcntl.LOCK_EX)
         data, info, clean, previous = _configuration()
         saved = _saved()
+        if is_public(saved):
+            base, _ = authorization(previous)
+            if action != 'sync':
+                raise ValueError('租户端口使用普通 UFW 规则，请在「安全 → 防火墙」管理')
+            if running:
+                check_listener(base)
+            # Respect subsequent administrator edits, including deleted rules.
+            return f'租户端口 {base}/TCP 使用普通 UFW 规则。'
         if expected_base is not None and expected_base != _base():
             raise ValueError('共享端口已变化，请刷新后再试')
         if action == 'enable':
@@ -370,11 +390,30 @@ def restore():
         return change('sync', running=running, ufw_active=active)
 
 
+def remove():
+    """Uninstall only: never delete an administrator's pre-existing or edited rule."""
+    import node_firewall as fw
+    with fw.lock():
+        grant = _saved()
+        if not is_public(grant):
+            return change('disable')
+        base, _ = authorization(_configuration()[3])
+        state, rules = fw.state()
+        if state != 'active':
+            return f'UFW 未启用，请手动核对已保存的租户规则 {base}/tcp。'
+        for rule in reversed(rules):
+            if (rule['direction'] == 'IN' and rule['action'] == 'ALLOW' and
+                    rule['to'] == f'{base}/tcp' and rule['from'] == 'Anywhere' and
+                    rule['comment'] == PUBLIC_COMMENT):
+                fw._ufw('--force', 'delete', str(rule['num']))
+        return '已清理安装器添加的租户端口规则。'
+
+
 if __name__ == '__main__':
     if sys.argv[1:] not in (['remove'], ['restore']):
         sys.exit('usage: limit_firewall.py remove|restore')
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
-        print(restore() if sys.argv[1] == 'restore' else change('disable'))
+        print(restore() if sys.argv[1] == 'restore' else remove())
     except (RuntimeError, ValueError, OSError) as exc:
         sys.exit(str(exc))

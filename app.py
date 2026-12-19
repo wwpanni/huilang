@@ -515,7 +515,7 @@ def _switch_limit(on, edit=None, *, expected_ufw='active'):
             elif not on:
                 _pause_limit()  # Keep the guards until the listener is definitely stopped.
                 _limit_policy(False)
-                msg = '租户服务已暂停，已撤销专用规则。'
+                msg = '租户服务已暂停，普通 UFW 规则保留。'
             else:
                 if edit and _limit_on():
                     raise ValueError('租户服务已开启，请刷新后再试')
@@ -1235,7 +1235,7 @@ PANEL_HTML = METER_HTML + r"""
     <div id="tenant-access" class="ops-bar limit-access" aria-live="polite"></div>
     <div id="admin-body"{% if not limit_on %} style="display:none;"{% endif %}>
       <div class="ops-bar tenant-create"><button type="button" class="btn-sm" onclick="openTenantModal()">+ 创建租户</button>
-        <span>共 {{ tenants|length }} 个租户 · 云安全组需允许授权来源访问对应入口。</span><a class="rate-link" href="#billing">流量统计设置</a>
+        <span>共 {{ tenants|length }} 个租户 · 云安全组需放行各自的 TCP 入口。</span><a class="rate-link" href="#billing">流量统计设置</a>
       </div>
       {% if tenants %}
       <div class="admin-scroll">
@@ -4380,11 +4380,15 @@ def _limit_access(state, rules, *, routes=False):
     info['running'] = _limit_on()
     base = info['base']
     info['allowed'] = []
+    info['allow_all'] = False
     for rule in rules:
         if _limit_port_rule(rule, base):
             rule['limit_shared'] = base
             if rule['action'] in ('ALLOW', 'LIMIT'):
                 info['allowed'].append(rule['from'])
+                if (rule['action'] == 'ALLOW' and rule['from'] == 'Anywhere'
+                        and rule['to'] in (str(base), f'{base}/tcp')):
+                    info['allow_all'] = True
     info['ufw'] = state
     if routes and base:
         # Reading the local NAT rules verifies the mapping, not external reachability.

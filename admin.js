@@ -710,11 +710,13 @@ document.addEventListener('change', async e => {
       if (!cb.isConnected || $('admin-panel').hidden) return;
       if (!limit.base) throw Error(limit.warning || '未检测到租户共享端口');
       if (limit.running) return location.reload();
-      if (limit.ufw === 'missing') throw Error('未安装 UFW，无法配置租户入口保护。请先安装 UFW。');
-      if (!limit.source) return openPolicy(limit, current_ip, true);
-      if (limit.ufw !== 'active' && !confirm('UFW 未启用，已保存的来源限制和直连保护尚未生效。请先在云安全组限制访问。仍要开启租户服务吗？')) return;
+      if (limit.ufw === 'missing') throw Error('未安装 UFW，请先在服务器安装 UFW。');
+      if (!limit.public) {
+        if (!limit.source) return openPolicy(limit, current_ip, true);
+        if (limit.ufw !== 'active' && !confirm('UFW 未启用，已保存的来源限制和直连保护尚未生效。请先在云安全组限制访问。仍要开启租户服务吗？')) return;
+      }
       data.set('ufw', limit.ufw);
-    } else if (!confirm('暂停所有租户服务并撤销专用规则？来源授权和手动规则将保留，下次开启时自动恢复专用策略。')) return;
+    } else if (!confirm('暂停所有租户服务？租户将无法登录或使用节点，登录端口的普通 UFW 规则会保留。')) return;
     const result = await adminRequest('admin/limit_toggle', data);
     if (result.msg?.includes('请检查') || result.msg?.includes('未完全同步')) alert(result.msg);
     location.reload();
@@ -730,7 +732,23 @@ function showSharedPort(box, info, currentIp) {
     return;
   }
   const copy = element('div',undefined,'ops-copy');
-  copy.append(element('strong',`租户共享端口 · ${info.base}/TCP`));
+  copy.append(element('strong',`租户端口 · ${info.base}/TCP`));
+  if (info.public) {
+    const ready = info.ufw === 'active' && info.allow_all;
+    const label = info.ufw === 'missing' ? 'UFW 未安装' : info.ufw !== 'active' ? 'UFW 未启用' :
+      ready ? '已放行所有 IPv4 来源' : info.allowed.length ? '有其他放行规则' : '未找到放行规则';
+    const detail = info.ufw !== 'active' ? '本机未启用 UFW 过滤。' : ready ? '已有拒绝规则仍可能阻止访问。' :
+      `请在防火墙核对 ${info.base}/TCP 的放行范围。`;
+    copy.append(element('span',label,'tag ' + (ready ? 'status-run' : 'status-pause')));
+    copy.append(element('p',[info.running ? '租户运行中。' : '租户未运行。',detail,info.warning].filter(Boolean).join(' ')));
+    box.append(copy);
+    if (box.id === 'tenant-access') {
+      box.append(actionButton('重新检查',loadTenantAccess));
+      const link = element('a','查看防火墙 →');
+      link.href = '#firewall'; box.append(link);
+    }
+    return;
+  }
   const saved = info.source ? '已授权：' + (info.source === 'any' ? '所有 IPv4 来源' : info.source) + '。' : '';
   let label, detail;
   if (info.ufw !== 'active') {

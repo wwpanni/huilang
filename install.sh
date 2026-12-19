@@ -156,7 +156,7 @@ else
     echo '已启用 UFW 时会尝试放行 80/tcp；跳过后可在「计划任务」中申请。'
     if [ -z "${HUILANG_AUTO_CERT:-}" ] && [ -t 0 ]; then
         while true; do
-            read -r -p "是否申请 Let's Encrypt IP 证书？[Y/n] " answer || answer=''
+            read -r -p "是否申请 Let's Encrypt IP 证书？[Y/N]（默认 Y，直接回车即可）：" answer || answer=''
             case "${answer,,}" in
                 y|yes|'') HUILANG_AUTO_CERT=1; break ;;
                 n|no) HUILANG_AUTO_CERT=0; break ;;

@@ -29,7 +29,8 @@ class FirewallSetup(unittest.TestCase):
         stack.enter_context(patch.multiple(setup, UFW=root, STOCK=stock, DEFAULTS=root / 'defaults',
                                            PAUSED=root / '.paused', NOTICE=root / 'warning'))
         stack.enter_context(patch.multiple(setup.limit, ROOT_UID=os.getuid(), AFTER=root / 'after.rules',
-                                           GRANT=root / 'limit-access', UNIT=root / 'limit.service'))
+                                           GRANT=root / 'limit-access', UNIT=root / 'limit.service',
+                                           LOCK=root / 'limit.lock', PAUSED=setup.PAUSED))
         stack.enter_context(patch.object(setup.fw, '_LOCK', root / 'lock'))
         stack.enter_context(patch.dict(os.environ, SSH_CONNECTION='198.51.100.11 59999 192.0.2.1 2222'))
         stack.enter_context(patch('shutil.which', return_value='/usr/sbin/ufw'))
@@ -46,6 +47,7 @@ class FirewallSetup(unittest.TestCase):
         self.active = False
         self.actions = []
         self.rules = set()
+        self.comments = {}
         self.targets = {}
         self.checked = []
         self.failure = ''
@@ -83,6 +85,9 @@ class FirewallSetup(unittest.TestCase):
         elif exe == 'ss':
             self.assertEqual(args, ['-H', '-lntp'])
             out = self.listeners
+        elif exe == 'iptables-save':
+            self.assertEqual(args, ['-t', 'filter'])
+            out = '*filter\nCOMMIT\n'
         elif exe in ('iptables', 'ip6tables'):
             self.assertEqual(args[2], '-C')
             key = int(args[args.index('--dport') + 1]), 4 if exe == 'iptables' else 6
@@ -98,7 +103,8 @@ class FirewallSetup(unittest.TestCase):
                 for n, (port, family) in enumerate(sorted(self.rules), 1):
                     suffix = ' (v6)' if family == 6 else ''
                     target = self.targets.get((port, family), f'{port}/tcp')
-                    out += f'[{n:2}] {target}{suffix}   ALLOW IN    Anywhere{suffix}\n'
+                    label = self.comments.get((port, family))
+                    out += f'[{n:2}] {target}{suffix}   ALLOW IN    Anywhere{suffix}' + (f'   # {label}' if label else '') + '\n'
         elif exe == 'ufw':
             self.actions.append(tuple(args))
             if args == ['--force', 'enable']:
@@ -107,19 +113,30 @@ class FirewallSetup(unittest.TestCase):
                     raise subprocess.TimeoutExpired(argv, 12)
             elif args == ['--force', 'disable']:
                 self.active = False
+            elif args[:2] == ['--force', 'delete'] and len(args) == 3:
+                key = sorted(self.rules)[int(args[2]) - 1]
+                self.rules.remove(key)
+                self.comments.pop(key, None)
+                self.persist()
             else:
                 remove = args[:2] == ['--force', 'delete']
                 if remove:
                     args = args[2:]
-                port = int(args[-1])
+                port = int(args[8])
                 family = {'0.0.0.0/0': 4, '::/0': 6}[args[4]]
-                self.assertEqual(tuple(args), setup._allow(port, family))
+                self.assertEqual(tuple(args[:9]), setup._allow(port, family))
+                if args[9:]:
+                    self.assertEqual(args[9:], ['comment', 'HuiLang Limit TCP'])
+                    self.assertEqual(family, 4)
                 if remove:
                     self.rules.remove((port, family))
+                    self.comments.pop((port, family), None)
                 elif self.failure == 'write' and port == 15432:
                     return subprocess.CompletedProcess(argv, 1, '', 'failed to write')
                 else:
                     self.rules.add((port, family))
+                    if args[9:]:
+                        self.comments[port, family] = args[10]
                 self.persist()
         else:
             self.fail(f'Unexpected command: {argv}')
@@ -285,6 +302,84 @@ class FirewallSetup(unittest.TestCase):
         self.assertEqual(self.actions, [])
         setup.configure(15432, True)
         self.assertEqual(self.actions, [setup._allow(15432, 4)])
+
+    def fresh_tenant(self):
+        unit = Path(__file__).resolve().parents[1] / 'limit' / 'huilang-limit.service'
+        setup.limit.UNIT.write_text(unit.read_text().replace('__PORT__', '59310'))
+        setup.limit.UNIT.chmod(0o644)
+        setup.PAUSED.touch()
+
+    def test_fresh_install_adds_one_ipv4_rule_and_switch_does_not_recreate_it(self):
+        setup.configure(15432, True)
+        self.fresh_tenant()
+        original = setup.limit.AFTER.read_bytes()
+        self.actions.clear()
+        self.assertIn('所有 IPv4 来源', setup.install_tenant())
+        self.assertEqual(self.actions, [('allow', 'proto', 'tcp', 'from', '0.0.0.0/0', 'to', 'any',
+                                         'port', '59310', 'comment', 'HuiLang Limit TCP')])
+        self.assertEqual(self.checked[-1], (59310, 4))
+        self.assertTrue(setup.limit.status()['public'])
+        self.assertEqual(setup.limit._saved(), (59310, 'public'))
+        self.actions.clear()
+        self.rules.remove((59310, 4))  # Deleted by the administrator.
+        self.persist()
+        setup.install_tenant()
+        setup.limit.change('sync', require_grant=True)
+        setup.limit.change('sync', running=False)
+        setup.PAUSED.unlink()
+        setup.limit.restore()
+        self.assertRaises(ValueError, setup.limit.change, 'enable', 'public')
+        self.assertRaises(ValueError, setup.limit.change, 'enable', 'any', True)
+        self.assertRaises(ValueError, setup.limit.change, 'disable')
+        self.assertEqual(setup.limit.AFTER.read_bytes(), original)
+        self.assertEqual(self.actions, [])
+
+    def test_public_install_when_inactive_defers_until_explicit_activation(self):
+        self.fresh_tenant()
+        self.assertIn('未启用', setup.install_tenant())
+        original = setup.limit.AFTER.read_bytes()
+        plan = setup.configure(15432, False, preview=True)
+        self.assertIn('租户端口：59310/tcp，所有 IPv4 来源', plan)
+        self.assertFalse(self.active)
+        self.assertEqual(self.actions, [])
+        setup.configure(15432, False, expected=plan)
+        self.assertEqual(self.rules, {(2222, 4), (2222, 6), (15432, 4), (59310, 4)})
+        self.assertEqual(setup.limit.AFTER.read_bytes(), original)
+        self.assertEqual(self.comments, {(59310, 4): 'HuiLang Limit TCP'})
+        setup.limit.remove()
+        self.assertEqual(self.rules, {(2222, 4), (2222, 6), (15432, 4)})
+
+    def test_public_install_respects_manual_rules_and_restricted_grants(self):
+        self.fresh_tenant()
+        self.active = True
+        setup.limit._save((59310, '192.0.2.0/24'))
+        setup.install_tenant()
+        self.assertEqual(setup.limit._saved(), (59310, '192.0.2.0/24'))
+        setup.limit._save(None)
+        self.rules = {(59310, 4)}
+        self.comments[59310, 4] = 'user rule'
+        self.persist()
+        setup.install_tenant()
+        setup.limit.remove()
+        self.assertEqual(self.rules, {(59310, 4)})
+        self.assertEqual(self.actions, [])
+
+    def test_public_install_rejects_acl_conflict_and_rolls_back_failed_verification(self):
+        self.fresh_tenant()
+        self.active = True
+        path = setup.UFW / 'user.rules'
+        restriction = '-A ufw-user-input -s 192.0.2.7 -p tcp --dport 59310 -j ACCEPT'
+        path.write_text(path.read_text().replace('COMMIT', restriction + '\nCOMMIT'))
+        self.assertRaisesRegex(RuntimeError, '来源限制', setup.install_tenant)
+        self.assertEqual(self.actions, [])
+        self.assertIn(restriction, path.read_text())
+        self.persist()
+        setup.limit._save(None)
+        self.failure = 'kernel'
+        self.assertRaises(subprocess.CalledProcessError, setup.install_tenant)
+        self.assertTrue(self.active)
+        self.assertFalse(self.rules)
+        self.assertEqual(self.actions[1], ('--force', 'delete', *self.actions[0]))
 
     def test_restrictions_and_ranges_are_never_replaced_by_a_broad_allow(self):
         for suffix, rule in [('', '-p tcp --dport 2222 -s 192.0.2.1 -j ACCEPT'),

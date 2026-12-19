@@ -103,9 +103,10 @@ def _tenant_policy():
                bool(_active_property('huilang-limit.service', 'ActiveState')))
     if running and not grant:
         raise RuntimeError('未确认租户入口来源。请先在「租户 → 设置放行策略」保存授权，再启用 UFW')
-    if running:
+    if running or limit.is_public(grant):
         limit.check_listener(grant[0])
-    return clean, grant if running else None
+        return clean, grant
+    return clean, None
 
 
 def _preflight():
@@ -194,9 +195,12 @@ def _pending(required, policy):
     return missing
 
 
-def _allow(port, family):
+def _allow(port, family, policy=None):
     # Explicit source family avoids creating an IPv6 twin for the IPv4 panel.
-    return ('allow', 'proto', 'tcp', 'from', ANY[family], 'to', 'any', 'port', str(port))
+    args = ('allow', 'proto', 'tcp', 'from', ANY[family], 'to', 'any', 'port', str(port))
+    if limit.is_public(policy) and (port, family) == (policy[0], 4):
+        return (*args, 'comment', limit.PUBLIC_COMMENT)
+    return args
 
 
 def _renewal_port():
@@ -231,8 +235,35 @@ def _verify(required, policy):
             _output(*check, '-m', 'comment', '--comment', 'dapp_OpenSSH', '-j', 'ACCEPT')
         else:
             raise RuntimeError(f'未确认 IPv{family} 的 {port}/tcp 放行结果')
-    if policy and not limit.status()['active']:
+    if policy and not limit.is_public(policy) and not limit.status()['active']:
         raise RuntimeError('未确认租户入口策略生效')
+
+
+def install_tenant():
+    """Fresh Limit deployment only, after systemd has its own final port."""
+    with fw.lock():
+        base = limit._base()
+        if limit.authorization(limit._configuration()[3]) or limit._live(False):
+            return '检测到原有租户配置，保留原规则。'
+        limit.check_listener(base)
+        policy = (base, limit.PUBLIC)
+        # Record the install mode even if UFW activation was deferred. Neither
+        # tenant starts nor ordinary upgrades should recreate deleted rules.
+        limit._save(policy)
+        if fw.state()[0] != 'active':
+            return f'UFW 未启用，请在面板启用时核对租户端口 {base}/tcp。'
+        required = {(base, 4)}
+        if _pending(required, policy):
+            args = _allow(base, 4, policy)
+            fw._ufw(*args)
+            try:
+                _verify(required, policy)
+            except ERRORS:
+                fw._ufw('--force', 'delete', *args)
+                raise
+        else:
+            _verify(required, policy)
+        return f'租户端口 {base}/tcp 已放行所有 IPv4 来源。'
 
 
 def _plan(panel, ssh, renewal):
@@ -243,6 +274,8 @@ def _plan(panel, ssh, renewal):
         required.add((80, 4))
     if policy and (policy[0], 4) in required:
         raise RuntimeError('租户共享端口与 SSH 或主面板冲突')
+    if limit.is_public(policy):
+        required.add((policy[0], 4))
     missing = _pending(required, policy)
 
     def ports(items):
@@ -251,7 +284,9 @@ def _plan(panel, ssh, renewal):
     lines = [f'SSH：{ports(ssh)}', f'主面板：{panel}/tcp (IPv4)']
     if renewal:
         lines.append('证书续期：80/tcp (IPv4)')
-    if policy:
+    if limit.is_public(policy):
+        lines.append(f'租户端口：{policy[0]}/tcp，所有 IPv4 来源（普通 UFW 规则）')
+    elif policy:
         source = '所有 IPv4 来源' if policy[1] == 'any' else policy[1]
         lines.append(f'仅租户入口转发：{policy[0]}/tcp，允许 {source}，禁止外部直连')
     lines.append('新增放行（对应地址族的所有来源）：' + ports(missing))
@@ -295,7 +330,7 @@ def configure(panel, fresh, reset=False, *, preview=False, expected=None):
     activating = False
     try:
         for port, family in sorted(missing):
-            args = _allow(port, family)
+            args = _allow(port, family, policy)
             fw._ufw(*args)
             added.append(args)
         if (_pending(required, policy) or fw.state()[0] != 'inactive'
@@ -353,4 +388,10 @@ def main(panel, fresh, reset):
 
 
 if __name__ == '__main__':
+    if sys.argv[1:] == ['--install-tenant']:
+        try:
+            print('[*] ' + install_tenant())
+        except ERRORS as exc:
+            print('[!] 未确认租户端口放行：' + failure_reason(exc) + '。请在「安全 → 防火墙」核对。', file=sys.stderr)
+        sys.exit(0)
     sys.exit(main(sys.argv[1], sys.argv[2] == '1', sys.argv[3] == '1'))

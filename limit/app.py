@@ -14,7 +14,6 @@ See README.md.
 
 import base64
 import json, os, sys, re, secrets, hashlib, subprocess, threading, time, datetime, fcntl, contextlib, socket, uuid, urllib.parse
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from flask import Flask, abort, g, has_request_context, request, session, redirect, render_template_string, jsonify, Response
@@ -310,16 +309,16 @@ def sha256(s):
     return hashlib.sha256(s.encode()).hexdigest()
 
 
-def human(n, separator=''):
+def human(n):
     try:
         n = float(n)
     except Exception:
         return "0B"
     for u in ("B", "KB", "MB", "GB", "TB"):
         if n < 1024:
-            return "%.1f%s%s" % (n, separator, u)
+            return "%.1f%s" % (n, u)
         n /= 1024
-    return "%.1f%sPB" % (n, separator)
+    return "%.1fPB" % n
 
 
 def _used_tcp(ts):
@@ -702,19 +701,19 @@ def _node_counters(t, counters):
     for node in t.get('vless', []):
         key = _vless_email(t['id'], node['port'])
         if _on(node) and users.get(key):
-            yield node, key, users[key]
+            yield node, users[key]
     for node in t.get('hy2', []):
         key = _hy2_nid(t['id'], node['id'])
         rows = hy2.get(key)
         if _on(node) and rows:
-            yield node, key, {d: sum(row[d] for row in rows.values()) for d in ('up', 'down')}
+            yield node, {d: sum(row[d] for row in rows.values()) for d in ('up', 'down')}
 
 
 def _apply_counters(t, counters):
     changed = _usage_floor(t)
     changed |= billing.ensure_monthly(t)
     if _on(t) and not billing.exhausted(t):
-        for node, _, sample in _node_counters(t, counters):
+        for node, sample in _node_counters(t, counters):
             up, down, advanced = traffic_store.advance(node, sample)
             changed |= advanced
             if up or down:
@@ -739,102 +738,6 @@ def sample_tenant(t):
 
 def _sample_epoch(t):
     return t.get('meter_epoch', 0), t.get('runtime_epoch', 0)
-
-
-# An authenticated dashboard renews a short lease. All its tabs share one
-# read-only sampler, independent of the administrator's billing interval.
-_RATE_PERIOD = 1.0
-_RATE_TTL = 3 * _RATE_PERIOD
-_rate_lock = threading.Lock()
-_rate_wake = threading.Event()
-_rate_watch = {}
-_rate_samples = {}
-
-
-def _rate_epoch(t):
-    return (_sample_epoch(t), tuple(n['port'] for n in t.get('vless', []) if _on(n)),
-            tuple(h['id'] for h in t.get('hy2', []) if _on(h)))
-
-
-def _rate_sample(t, observed, now, prior):
-    epoch = _rate_epoch(t)
-    rate = None
-    if prior and prior['epoch'] == epoch and 0 < now - prior['at'] <= _RATE_TTL:
-        # Compare each direction separately: a reset or a missing counter in
-        # one direction must not manufacture a spike or mask the other one.
-        last = prior['observed']
-        deltas = [v - last[k] for k, v in observed.items() if k in last and v >= last[k]]
-        if deltas:
-            rate = sum(deltas) / (now - prior['at'])
-    return dict(epoch=epoch, at=now, observed=observed, rate_down=rate)
-
-
-def _download_rate(t):
-    tid, now = t['id'], time.monotonic()
-    with _rate_lock:
-        if not _serving(t) or not any(map(_on, _nodes(t))):
-            _rate_watch.pop(tid, None)
-            _rate_samples.pop(tid, None)
-            return '0 B/s'
-        if not _rate_watch:
-            _rate_wake.set()
-        _rate_watch[tid] = now + _RATE_TTL
-        sample = _rate_samples.get(tid)
-    if (not sample or sample['rate_down'] is None or sample['epoch'] != _rate_epoch(t) or
-            now - sample['at'] > _RATE_TTL):
-        return '—'
-    rate = sample['rate_down']
-    return human(rate, ' ') + '/s' if rate else '0 B/s'
-
-
-def _sample_live_rate(t):
-    tid = t['id']
-    try:
-        # Do not advance last_up/last_down or write to the quota ledger.
-        observed = {(key, direction): value
-                    for _, key, row in _node_counters(t, _read_counters(t))
-                    for direction, value in row.items()}
-    except Exception:
-        app.logger.exception('Tenant rate sampling failed')
-        observed = {}
-    now = time.monotonic()
-    with _rate_lock:
-        if _rate_watch.get(tid, 0) > now:
-            _rate_samples[tid] = _rate_sample(t, observed, now, _rate_samples.get(tid))
-
-
-def _refresh_rates(pool, pending):
-    now = time.monotonic()
-    with _rate_lock:
-        for tid, expires in list(_rate_watch.items()):
-            if expires <= now:
-                del _rate_watch[tid]
-                _rate_samples.pop(tid, None)
-        active = set(_rate_watch)
-        if not active:
-            _rate_wake.clear()
-    for tid in list(pending):
-        if pending[tid].done() or (tid not in active and pending[tid].cancel()):
-            del pending[tid]
-    # A slow local API must not queue overlapping reads for the same tenant.
-    wanted = active.difference(pending)
-    if wanted:
-        for t in load_tenants():
-            if t['id'] in wanted and _serving(t) and any(map(_on, _nodes(t))):
-                pending[t['id']] = pool.submit(_sample_live_rate, t)
-
-
-def _rate_collector():
-    pending = {}
-    with ThreadPoolExecutor(max_workers=4, thread_name_prefix='tenant-rate') as pool:
-        while True:
-            _rate_wake.wait()
-            start = time.monotonic()
-            try:
-                _refresh_rates(pool, pending)
-            except Exception:
-                app.logger.exception('Tenant rate refresh failed, retrying')
-            time.sleep(max(0, start + _RATE_PERIOD - time.monotonic()))
 
 
 def _collect_once():
@@ -913,7 +816,6 @@ def _collector():
 
 
 threading.Thread(target=_collector, daemon=True).start()
-threading.Thread(target=_rate_collector, daemon=True).start()
 
 
 def _req_port():
@@ -1154,10 +1056,7 @@ DASH_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
         <div>剩余流量<strong id="q-left">{{ remaining_h }}</strong></div>
       </div>
       <div class="tenant-gauge"><span id="q-fill" style="width:{{ pct }}%"></span></div>
-      <div class="quota-info">
-        <div class="traffic-down" title="本租户启用节点的上行与下行速率之和，约每秒刷新">↓ 下载速率 <strong id="q-down">{{ rate_down }}</strong></div>
-        <div id="q-expiry">{{ expiry_note }}</div>
-      </div>
+      <div id="q-expiry">{{ expiry_note }}</div>
       <div id="q-renewal" class="tenant-renewal" {% if not next_reset %}hidden{% endif %}>
         <span id="q-reset-time">{% if next_reset %}下次重置：{{ next_reset }}（北京时间）{% endif %}</span>
         <strong id="q-refill">{% if next_reset %}重置后流量：{{ next_quota_gb }} GB{% endif %}</strong>
@@ -1447,18 +1346,18 @@ async function postToggle(button,url){
   } catch(e){showToast(e.message || '请刷新核对状态',false)}
   finally {button.disabled=false}
 }
-let trafficTimer, trafficRequest;
-function scheduleTraffic(delay=1000){
+let trafficTimer, trafficRequest, trafficInterval={{ interval | tojson }};
+function scheduleTraffic(){
   clearTimeout(trafficTimer);
-  if(!document.hidden) trafficTimer=setTimeout(pollTraffic,delay);
+  // Keep quota and expiry changes visible even on slower meters.
+  if(!document.hidden) trafficTimer=setTimeout(pollTraffic,Math.min(5,trafficInterval)*1000);
 }
 async function pollTraffic(){
   clearTimeout(trafficTimer);
   if(trafficRequest) trafficRequest.abort();
   if(document.hidden) return;
-  const started=performance.now();
   const controller=trafficRequest=new AbortController();
-  const timeout=setTimeout(()=>controller.abort(),3000);
+  const timeout=setTimeout(()=>controller.abort(),8000);
   try {
     const r=await fetch(P + '/traffic',{cache:'no-store',signal:controller.signal});
     if(!r.ok) throw Error();
@@ -1466,6 +1365,7 @@ async function pollTraffic(){
     const panel=document.getElementById('quota-panel');
     if(trafficRequest!==controller || !panel) return;
     if(!d.rows) throw Error();
+    if(Number.isInteger(d.interval) && d.interval>0) trafficInterval=d.interval;
     // A hold changes which actions and forms are available. Render them from
     // the current grants rather than enabling buttons that may no longer apply.
     if (typeof d.blocked==='boolean' && d.blocked !== (panel.dataset.blocked==='1')) {
@@ -1480,19 +1380,16 @@ async function pollTraffic(){
     panel.dataset.level=d.level;
     const showReset=!!d.next_reset && d.next_quota_gb != null;
     document.getElementById('q-renewal').hidden=!showReset;
-    const fields={used:d.used_h,left:d.remaining_h,down:d.rate_down || '—',expiry:d.expiry_note,warning:d.warning,
+    const fields={used:d.used_h,left:d.remaining_h,expiry:d.expiry_note,warning:d.warning,
       'reset-time':showReset ? '下次重置：'+d.next_reset+'（北京时间）' : '',
       refill:showReset ? '重置后流量：'+d.next_quota_gb+' GB' : ''};
     for(const [key,value] of Object.entries(fields))document.getElementById('q-'+key).textContent=value;
     document.getElementById('q-fill').style.width=d.pct+'%';
   } catch(e) {
-    if(trafficRequest===controller) document.getElementById('q-down').textContent='—';
+    // Keep the last known quota until the next successful poll.
   } finally {
     clearTimeout(timeout);
-    if(trafficRequest===controller){
-      trafficRequest=null;
-      scheduleTraffic(Math.max(250,1000-(performance.now()-started)));
-    }
+    if(trafficRequest===controller){trafficRequest=null; scheduleTraffic()}
   }
 }
 document.addEventListener('visibilitychange',pollTraffic);
@@ -1536,7 +1433,6 @@ def _quota_view(t):
     view.pop('up_h')
     view.pop('down_h')
     view['interval'] = billing.interval()
-    view['rate_down'] = _download_rate(t)
     expiry_note = '有效期：不限时' if view['expiry'] == '不限时' else '到期时间：%s（北京时间）' % view['expiry']
     block = _tenant_block(t)
     warning = block

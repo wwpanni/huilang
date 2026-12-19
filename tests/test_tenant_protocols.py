@@ -243,39 +243,23 @@ class TenantProtocolTests(unittest.TestCase):
             self.assertIn('id="quota-panel"', deleted)
             self.assertNotIn('id="%s-panel"' % kind, deleted)
 
-    def test_authenticated_poll_shows_one_combined_rate_independent_of_billing(self):
+    def test_dashboard_and_poll_only_read_saved_usage_without_rates(self):
         self.add('vless')
-        t = self.read()[0]
         self.panel['billing'].save(30)
         before = self.read()
-        counters = self.panel['_read_counters'] = Mock(side_effect=[
-            ({'tone-v21001': dict(up=20, down=10)}, {}),
-            ({'tone-v21001': dict(up=20 + 256*1024, down=10 + 768*1024)}, {})])
-        with patch.object(self.panel['time'], 'monotonic', return_value=100) as clock:
-            self.page()
-            sample = self.panel['_sample_live_rate']
-            sample(t)
-            self.assertEqual(self.client.get(URL + 'traffic').json['rate_down'], '—')
-            clock.return_value += 1
-            sample(t)
-            html = self.page()
-            data = self.client.get(URL + 'traffic').json
-            self.assertEqual(counters.call_count, 2)  # GETs only read the cache
-        self.assertNotIn('上传速率', html)
-        self.assertIn('↓ 下载速率', html)
-        self.assertIn('上行与下行速率之和', html)
-        self.assertNotIn('id="q-up"', html)
-        self.assertNotIn('rate_up', html)
-        self.assertIn('id="q-down">1.0 MB/s', html)
-        self.assertNotIn('rate_up', data)
-        self.assertEqual((data['rate_down'], data['interval']), ('1.0 MB/s', 30))
+        counters = self.panel['_read_counters'] = Mock(side_effect=AssertionError('unexpected live read'))
+        html = self.page()
+        for marker in ('上传速率', '下载速率', 'q-up', 'q-down', 'rate_up', 'rate_down'):
+            self.assertNotIn(marker, html)
+        self.assertIn('id="q-expiry">有效期：不限时', html)
+        data = self.client.get(URL + 'traffic').json
+        self.assertFalse({'rate_up', 'rate_down'} & data.keys())
+        self.assertEqual((data['used_h'], data['expiry_note'], data['interval']), ('3.0B', '有效期：不限时', 30))
+        counters.assert_not_called()
         self.assertEqual(self.read(), before)
         other = self.client.get('https://panel.example:41002/other/traffic')
         self.assertEqual(other.status_code, 403)
-        self.assertNotIn('rate_down', other.json)
-        self.assertNotIn('two', self.panel['_rate_watch'])
-        self.update(meter_epoch=t.get('meter_epoch', 0) + 1)
-        self.assertEqual(self.client.get(URL + 'traffic').json['rate_down'], '—')
+        self.assertNotIn('rows', other.json)
 
     def test_tenant_usage_only_shows_used_and_remaining(self):
         for kind in PORTS:

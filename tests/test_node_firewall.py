@@ -199,11 +199,24 @@ class AdminInstallTests(unittest.TestCase):
         self.assertEqual(reply.status_code, 200)
         return reply.json
 
+    def test_admin_add_node_labels_and_empty_states(self):
+        response = self.client.get(self.main['PANEL_PREFIX'] + '/', base_url=ORIGIN)
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertNotIn('安装节点', html)
+        self.assertEqual(html.count('>+ 添加节点</button>'), 2)
+        self.assertEqual(html.count('>添加节点</button>'), 2)
+        for protocol in ('VLESS-REALITY', 'Hysteria2'):
+            self.assertIn(f'添加 {protocol} 节点</h3>', html)
+            self.assertIn(f'暂无 {protocol} 节点。添加后', html)
+
     def test_first_install_and_pause_delete_only_own_rules(self):
         v = self.post('inbound/add', remark='主节点', port=443, ui_creator='伪造')
         self.assertTrue(v['ok'], v['msg'])
+        self.assertIn('已添加 VLESS-REALITY 节点', v['msg'])
         h = self.post('hy2node/add', name='二号', port=443)
         self.assertTrue(h['ok'], h['msg'])
+        self.assertIn('已添加 Hysteria2 节点', h['msg'])
         self.assertIn('待绑定用户', h['html'])
         self.assertFalse(h['warning'])
         self.assertNotIn('fwd', h)

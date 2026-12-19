@@ -193,11 +193,8 @@
 .tenant-gauge { height: 5px; margin: 5px 0; background: var(--line); border-radius: 8px; overflow: hidden; }
 .tenant-gauge span { display: block; height: 100%; background: var(--meter, var(--accent)); transition: width .3s; }
 .quota-body .tenant-gauge { margin: 14px 0 0; height: 9px; }
-.quota-info { display: flex; align-items: baseline; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px; margin-top: 12px; }
-.quota-info .traffic-down { color: var(--accent); font-size: 13px; white-space: nowrap; }
-#q-down { margin-left: 5px; font-size: 15px; }
 .validity-hint, #q-expiry { line-height: 1.6; font-size: 13px; color: var(--muted); }
-#q-expiry { text-wrap: balance; }
+#q-expiry { margin-top: 12px; text-wrap: balance; }
 .tenant-expiry { white-space: normal; font-variant-numeric: tabular-nums; }
 .tenant-renewal { white-space: normal; line-height: 1.6; color: var(--accent); font-variant-numeric: tabular-nums; }
 .tenant-renewal:empty { display: none; }

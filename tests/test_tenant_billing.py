@@ -112,114 +112,19 @@ class TenantBillingTests(unittest.TestCase):
         self.p['_next_check'] = float('inf')
         self.active.update(self.p['_services'](self.read())[0])
 
-    def test_live_rate_sums_both_directions_of_active_nodes_without_charging(self):
+    def test_billing_counts_each_tenants_enabled_nodes_once(self):
         first = tenant(hy2=[hy2()])
         first['vless'].append(dict(port=21002, uuid='paused', enabled=False))
         self.running(first, tenant('b', panel_port=41002, api_port=10186))
-        self.p['billing'].save(30)
-        before = self.read()
+        self.stats = (stat('ta-v21001', 50, 100) + stat('ta-v21002', 990, 900)
+                      + stat('ta-vless-21001', 50, 100, 'inbound') + stat('tb-v21001', 60, 25))
+        self.hy = {'u': {'tx': 15, 'rx': 23}}
+        self.collect()
+        self.collect()  # repeated readings must not charge the same traffic twice
         a, b = self.read()
-        download = self.p['_download_rate']
-        sample = self.p['_sample_live_rate']
-        with patch.object(self.p['time'], 'monotonic', return_value=100) as clock:
-            self.stats = (stat('ta-v21001', 40, 80) + stat('ta-v21002', 5, 6)
-                          + stat('ta-vless-21001', 40, 80, 'inbound') + stat('tb-v21001', 10, 20))
-            self.hy = {'u': {'tx': 12, 'rx': 18}}
-            for t in (a, b):
-                self.assertEqual(download(t), '—')
-                sample(t)
-                self.assertEqual(download(t), '—')
-            clock.return_value += 2.5
-            self.stats = (stat('ta-v21001', 50, 100) + stat('ta-v21002', 990, 900)
-                          + stat('ta-vless-21001', 50, 100, 'inbound') + stat('tb-v21001', 60, 25))
-            self.hy = {'u': {'tx': 15, 'rx': 23}}
-            sample(a)
-            sample(b)
-            self.assertEqual(download(a), '15.2 B/s')  # (10 + 20 + 3 + 5) / 2.5
-            self.assertEqual(download(b), '22.0 B/s')
-            self.assertEqual([a, b], before)
-            self.assertEqual(self.read(), before)
-            self.collect()
-            self.assertEqual(usage(self.read()[0]), (65, 123, 188))
-            self.assertEqual(download(a), '15.2 B/s')  # billing did not replace the sample
-            clock.return_value += 1
-            sample(a)
-            self.assertEqual(download(a), '0 B/s')
-            self.collect()
-            self.assertEqual(usage(self.read()[0]), (65, 123, 188))
-
-    def test_rate_sampler_only_watches_open_dashboards_and_skips_slow_reads(self):
-        self.running(tenant(), tenant('b', panel_port=41002, api_port=10186))
-        a, b = self.read()
-        pool, pending = Mock(), {}
-        refresh, watch = self.p['_refresh_rates'], self.p['_download_rate']
-        with patch.object(self.p['time'], 'monotonic', return_value=100) as clock:
-            refresh(pool, pending)
-            pool.submit.assert_not_called()
-            watch(a)
-            watch(a)  # a second tab does not start a second sampler
-            self.assertTrue(self.p['_rate_wake'].is_set())
-            refresh(pool, pending)
-            pool.submit.assert_called_once_with(self.p['_sample_live_rate'], a)
-            pending['a'].done.return_value = False
-            clock.return_value += 1
-            watch(b)
-            refresh(pool, pending)
-            self.assertEqual(pool.submit.call_count, 2)
-            pool.submit.assert_called_with(self.p['_sample_live_rate'], b)
-            self.p['_sample_live_rate'](a)
-            self.assertIn('a', self.p['_rate_samples'])
-            clock.return_value += 4
-            refresh(pool, pending)
-            self.assertFalse(self.p['_rate_wake'].is_set())
-            self.assertFalse(self.p['_rate_watch'])
-            self.p['_sample_live_rate'](b)  # a late result cannot resurrect the cache
-            self.assertFalse(self.p['_rate_samples'])
-            self.assertEqual(pool.submit.call_count, 2)
-
-    def test_live_rate_expires_and_avoids_spikes_after_resets_or_missing_samples(self):
-        self.running(tenant(quota_bytes=0))
-        def rate():
-            return self.p['_download_rate'](self.read()[0])
-
-        with patch.object(self.p['time'], 'monotonic', return_value=100) as clock:
-            self.assertEqual(rate(), '—')
-            for up, down, expected in [
-                (1000, 2000, '—'),
-                (1010, 2020, '30.0 B/s'),
-                (500, 2020, '0 B/s'),
-                (None, 2030, '10.0 B/s'),
-                (10000, 200, '—'),
-                (11000, 224, '1.0 KB/s'),
-                (12000, None, '1000.0 B/s'),
-                (None, None, '—'),
-                (40000, 30000, '—'),
-                (40000, 30000 + 1024**2, '1.0 MB/s'),
-            ]:
-                self.stats = stat('ta-v21001', up, down)
-                clock.return_value += 1
-                self.p['_sample_live_rate'](self.read()[0])
-                self.assertEqual(rate(), expected)
-            clock.return_value += 4
-            self.assertEqual(rate(), '—')
-            self.p['_sample_live_rate'](self.read()[0])
-            self.assertEqual(rate(), '—')
-            for field in ('meter_epoch', 'runtime_epoch'):
-                t, = self.read()
-                t[field] = 1
-                self.save([t])
-                self.assertEqual(rate(), '—')
-                clock.return_value += 1
-                self.p['_sample_live_rate'](t)
-                self.assertEqual(rate(), '—')
-                clock.return_value += 1
-                self.p['_sample_live_rate'](t)
-                self.assertEqual(rate(), '0 B/s')
-            t, = self.read()
-            for change in (dict(enabled=False), dict(expires_at=1), dict(quota_bytes=1, used_up=1),
-                           dict(vless=[]), dict(vless=[dict(port=21001, enabled=False)])):
-                self.assertEqual(self.p['_download_rate'](dict(t, **change)), '0 B/s')
-                self.assertNotIn('a', self.p['_rate_watch'])
+        self.assertEqual(usage(a), (65, 123, 188))
+        self.assertEqual(usage(a['vless'][1]), (0, 0, 0))
+        self.assertEqual(usage(b), (60, 25, 85))
 
     def test_upgrade_counts_each_direction_once_even_with_obsolete_estimates(self):
         t = tenant(retired_up=8, retired_down=2, used_up=50, used_down=60,

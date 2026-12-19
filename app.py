@@ -1111,7 +1111,7 @@ PANEL_HTML = METER_HTML + r"""
     <div class="panel-head">
       <span>VLESS-REALITY 节点</span>
       <span class="count">{{ nodes|length }}</span>
-      <button type="button" class="btn-sm" onclick="openVlessModal()">+ 安装节点</button>
+      <button type="button" class="btn-sm" onclick="openVlessModal()">+ 添加节点</button>
     </div>
     {% if nodes %}
     <table>
@@ -1153,7 +1153,7 @@ PANEL_HTML = METER_HTML + r"""
       </tbody>
     </table>
     {% else %}
-      <div class="empty-state">尚未安装 VLESS-REALITY 节点。安装后请到「用户管理」绑定用户。</div>
+      <div class="empty-state">暂无 VLESS-REALITY 节点。添加后请到「用户管理」绑定用户。</div>
     {% endif %}
   </div>
 
@@ -1161,7 +1161,7 @@ PANEL_HTML = METER_HTML + r"""
     <div class="panel-head">
       <span>Hysteria2 节点</span>
       <span class="count">{{ hy2_nodes|length }}</span>
-      <button type="button" class="btn-sm" onclick="openHy2Modal()">+ 安装节点</button>
+      <button type="button" class="btn-sm" onclick="openHy2Modal()">+ 添加节点</button>
     </div>
     {% if hy2_nodes %}
     <table>
@@ -1205,7 +1205,7 @@ PANEL_HTML = METER_HTML + r"""
       </tbody>
     </table>
     {% else %}
-      <div class="empty-state">尚未安装 Hysteria2 节点。安装后请到「用户管理」绑定首位用户，服务将自动启动。</div>
+      <div class="empty-state">暂无 Hysteria2 节点。添加后请到「用户管理」绑定首位用户，服务将自动启动。</div>
     {% endif %}
   </div>
 
@@ -1341,7 +1341,7 @@ PANEL_HTML = METER_HTML + r"""
 
 <div class="modal-backdrop" id="vlessModal">
   <div class="modal-box" style="width:520px;">
-    <h3 id="vlessModalTitle">安装 VLESS-REALITY 节点</h3>
+    <h3 id="vlessModalTitle">添加 VLESS-REALITY 节点</h3>
     <form method="post" id="vlessForm" class="async-form">
       <div class="form-grid">
         <div class="full" id="vl-remark-row">
@@ -1385,7 +1385,7 @@ PANEL_HTML = METER_HTML + r"""
       </div>
       <div class="modal-actions" style="margin-top:18px;">
         <button type="button" class="btn-cancel" onclick="closeModals()">取消</button>
-        <button type="submit" class="btn-sm">安装节点</button>
+        <button type="submit" class="btn-sm">添加节点</button>
       </div>
     </form>
   </div>
@@ -1477,7 +1477,7 @@ PANEL_HTML = METER_HTML + r"""
 
 <div class="modal-backdrop" id="hy2Modal">
   <div class="modal-box" style="width:520px;">
-    <h3 id="hy2ModalTitle">安装 Hysteria2 节点</h3>
+    <h3 id="hy2ModalTitle">添加 Hysteria2 节点</h3>
     <form method="post" id="hy2Form" class="async-form">
       <div class="form-grid">
         <div class="full">
@@ -1511,7 +1511,7 @@ PANEL_HTML = METER_HTML + r"""
       </div>
       <div class="modal-actions" style="margin-top:18px;">
         <button type="button" class="btn-cancel" onclick="closeModals()">取消</button>
-        <button type="submit" class="btn-sm">安装节点</button>
+        <button type="submit" class="btn-sm">添加节点</button>
       </div>
     </form>
   </div>
@@ -1719,7 +1719,7 @@ function openAddUserModal(){
     lab.appendChild(document.createTextNode(h.seq_name + (h.protected ? '（保留）' : '')));
     list.appendChild(lab);
   });
-  if (!any) list.innerHTML = '<div class="badge-flow">请先安装 <a href="#vless">VLESS-REALITY</a> 或 <a href="#hy2">Hysteria2</a> 节点</div>';
+  if (!any) list.innerHTML = '<div class="badge-flow">请先添加 <a href="#vless">VLESS-REALITY</a> 或 <a href="#hy2">Hysteria2</a> 节点</div>';
   $('au-hint').hidden = !any;
   $('addUserForm').querySelector('[type=submit]').disabled = !any;
   $('addUserModal').classList.add('open');
@@ -4148,9 +4148,9 @@ def inbound_add():
         if not ok:
             raise RuntimeError("配置已写入但 xray 未启动：%s" % err)
         warning = _ufw_reconcile()
-        msg = '已安装 VLESS-REALITY 节点（TCP/%d），请到「用户管理」绑定用户' % port
+        msg = '已添加 VLESS-REALITY 节点（TCP/%d），请到「用户管理」绑定用户' % port
     except Exception as e:
-        msg = "添加入站失败：%s" % e
+        msg = "添加节点失败：%s" % e
         return _panel_state(msg, False)
     return _panel_state(msg, True, warning=warning)
 
@@ -4316,7 +4316,7 @@ def hy2node_add():
         nodes.append(node)
         save_hy2_nodes(nodes)
         warning = _ufw_reconcile()
-        msg = "已安装 Hysteria2 节点 %s（UDP/%d），请到「用户管理」绑定首位用户以启动服务" % (name, port)
+        msg = "已添加 Hysteria2 节点 %s（UDP/%d），请到「用户管理」绑定首位用户以启动服务" % (name, port)
     except Exception as e:
         msg = "添加节点失败：%s" % e
         return _panel_state(msg, False)

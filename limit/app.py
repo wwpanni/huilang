@@ -16,7 +16,7 @@ import base64
 import json, os, sys, re, secrets, hashlib, subprocess, threading, time, datetime, fcntl, contextlib, socket, uuid, urllib.parse
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from flask import Flask, request, session, redirect, render_template_string, jsonify, Response
+from flask import Flask, abort, g, has_request_context, request, session, redirect, render_template_string, jsonify, Response
 from flask.sessions import SecureCookieSessionInterface
 import traffic_store
 import access_log
@@ -81,6 +81,15 @@ SUBSCRIPTION_JS = MOBILE_CSS.with_name('subscriptions.js').read_text(encoding='u
 app = Flask(__name__)
 
 
+def _managed():
+    # Cookie selection happens before Flask matches the URL to a view.
+    return request.path.split('/', 3)[2:3] == ['manage']
+
+
+def _panel_path(pt):
+    return '/' + pt + ('/manage' if _managed() else '')
+
+
 class _TenantSession(SecureCookieSessionInterface):
     """每个租户用独立 cookie 名（按请求端口），避免同主机下不同租户/主面板
     共用 "session" cookie 互相覆盖导致掉登录。"""
@@ -88,10 +97,18 @@ class _TenantSession(SecureCookieSessionInterface):
         try:
             p = (request.host or "").rsplit(":", 1)[-1]
             if p and p.isdigit():
-                return "limit_sess_" + p
+                return ('limit_delegate_' if _managed() else 'limit_sess_') + p
         except Exception:
             pass
         return app.config.get("SESSION_COOKIE_NAME", "limit_sess")
+
+    def get_cookie_path(self, app):
+        if _managed():
+            return _panel_path(request.path.split('/')[1]) + '/'
+        return super().get_cookie_path(app)
+
+    def get_cookie_secure(self, app):
+        return _managed() or super().get_cookie_secure(app)
 
 
 app.session_interface = _TenantSession()
@@ -197,13 +214,21 @@ app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
 def _security_headers(resp):
     if os.path.exists(_TLS_CRT):
         resp.headers["Strict-Transport-Security"] = "max-age=31536000"
-    if request.endpoint in ('tenant_subscription', 'subscription_feed', 'export_yaml', 'index', 'traffic'):
+    if _managed() or request.endpoint in ('tenant_subscription', 'subscription_feed', 'export_yaml', 'index', 'traffic'):
         resp.headers['Cache-Control'] = 'private, no-store'
         resp.headers['Referrer-Policy'] = 'no-referrer'
         resp.headers['X-Robots-Tag'] = 'noindex, nofollow'
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["X-Frame-Options"] = "DENY"
-    access_log.record_request('tenant', request, resp, _req_port)
+    if _managed():
+        if g.get('delegate') and request.endpoint not in ('index', 'traffic'):
+            # Journal only the actor, target and operation; never request data or URLs.
+            app.logger.warning('HUILANG-DELEGATION %s', json.dumps(dict(
+                actor=g.delegate['actor'], tenant=g.delegate['tenant'], ip=request.remote_addr,
+                action=request.endpoint, operation=g.get('operation'),
+                protocol=request.view_args.get('kind'), status=resp.status_code)))
+    else:
+        access_log.record_request('tenant', request, resp, _req_port)
     return resp
 
 
@@ -297,6 +322,8 @@ def human(n, separator=''):
 
 
 def _used_tcp(ts):
+    # Reservations belong to all saved nodes, even while a node or tenant is
+    # paused or out of quota. Only deletion makes its transport/port reusable.
     return {int(n['port']) for t in ts for n in t.get('vless', [])}
 
 
@@ -305,6 +332,13 @@ def _used_udp(ts):
 
 
 def _port_free(p, tcp=True, udp=True):
+    # The unprivileged service cannot read the main panel's config. While
+    # holding _lock(), query only the candidate port, including paused nodes.
+    for proto, check in (('tcp', tcp), ('udp', udp)):
+        if check and node_firewall.tenant_port(p):
+            reply = _priv(op='node_reserved', port=p, proto=proto)
+            if reply.get('out') is not False:
+                return False
     types = []
     if tcp:
         types.append(socket.SOCK_STREAM)
@@ -321,15 +355,15 @@ def _port_free(p, tcp=True, udp=True):
     return True
 
 
-def check_port(ts, port, tcp=True, udp=True, rng=None):
+def check_port(ts, port, tcp=True, udp=True):
     try:
         port = int(port)
     except Exception:
         raise RuntimeError("端口无效")
     if not 1 <= port <= 65535:
         raise RuntimeError("端口必须在 1-65535")
-    if rng and not rng[0] <= port <= rng[1]:
-        raise RuntimeError("端口必须在 %d-%d 范围内" % rng)
+    if not node_firewall.tenant_port(port):
+        raise RuntimeError('端口必须在 21000–21999 或 30000–30999 范围内')
     if port == int(_base_port() or 0) or any(port == int(t.get("panel_port") or 0) for t in ts):
         raise RuntimeError("端口 %d 为面板端口" % port)
     if (tcp and port in _used_tcp(ts)) or (udp and port in _used_udp(ts)):
@@ -339,21 +373,55 @@ def check_port(ts, port, tcp=True, udp=True, rng=None):
     return port
 
 
-def _sync_node_rules(ts):
-    desired = {}
+def _sync_node_rules(ts, failed=()):
+    desired, units = {}, {}
     for tenant in ts:
+        if not _serving(tenant):
+            continue
         for kind in PROTOCOL_PORTS:
             for node in tenant.get(kind, []):
-                if node.get('ui_creator'):
+                if not _on(node) or not node.get('ui_creator'):
+                    continue
+                unit = (XRAY_UNIT % tenant['id'] if kind == 'vless' else
+                        HY2_UNIT % _hy2_nid(tenant['id'], node['id']))
+                if unit not in failed:
                     node_firewall.add_node(desired, kind, node, tenant=True)
+                    units[int(node['port']), 'tcp' if kind == 'vless' else 'udp'] = unit + '.service'
+
+    if not desired and not Path(UFW_TRACK).exists():
+        return
 
     def apply(action, port, proto, comment):
         try:
             _priv(op='ufw', action=action, port=port, proto=proto, comment=comment)
         except ApplyError as exc:
-            raise ApplyError('节点防火墙规则未能同步，请联系管理员核对 UFW 与端口占用') from exc
+            raise RuntimeError('节点防火墙规则未能同步') from exc
 
-    node_firewall.reconcile(UFW_TRACK, desired, apply)
+    # A firewall outage must not undo a pause, resurrect an expired tenant or
+    # lose a newly installed node. Keep the tracker and retry on the next check.
+    warning = ''
+    try:
+        rows = [[*key, units[key], label] for key, label in desired.items()]
+        actual, ready = set(), set()
+        for i in range(0, len(rows), 128):
+            result = _priv(op='node_status', nodes=rows[i:i+128])['out']
+            if result['state'] != 'active':
+                warning = 'UFW 未启用，节点防火墙规则未同步，请联系管理员。'
+                break
+            ready.update(map(tuple, result['ready']))
+            actual.update((*key, desired[tuple(key)]) for key in result['seen'])
+        if not warning:
+            active = {key: label for key, label in desired.items() if key in ready}
+            node_firewall.reconcile(UFW_TRACK, active, apply, actual=actual)
+            if len(active) != len(desired):
+                warning = '部分节点尚未确认监听，未放行相应端口，稍后自动重试。'
+    except (ApplyError, OSError, ValueError, RuntimeError, TypeError, KeyError):
+        app.logger.exception('Tenant node firewall sync failed; will retry')
+        warning = '节点防火墙未同步，请联系管理员核对 UFW 与端口占用。'
+    if warning:
+        app.logger.warning(warning)
+        if has_request_context():
+            g.node_warning = warning
 
 
 def _redir_sync(ports):
@@ -563,12 +631,14 @@ def apply_all(ts, do_redir=True):
             errors.append(exc)
     os.makedirs(XRAY_DIR, exist_ok=True)
     os.makedirs(HY2_DIR, exist_ok=True)
+    failed = set()
     for unit, spec in wanted.items():
         try:
             _start_service(unit, *spec)
         except (ApplyError, OSError, KeyError, TypeError, ValueError) as exc:
+            failed.add(unit)
             errors.append(exc)
-    _sync_node_rules(ts)
+    _sync_node_rules(ts, failed)
     if errors:
         raise errors[0]
     Path(XRAY_SIG).write_text(planned)
@@ -751,7 +821,8 @@ def _recover_runtime():
                 applied = f.read().strip()
         except OSError:
             applied = ""
-        if not _runtime_dirty and time.monotonic() < _next_check and _sig(ts) == applied:
+        marker = Path(DATA_DIR) / '.sync-ports'
+        if not _runtime_dirty and time.monotonic() < _next_check and _sig(ts) == applied and not marker.exists():
             return
         before = [_sample_epoch(t) for t in ts]
         try:
@@ -764,6 +835,7 @@ def _recover_runtime():
             with open(DATA_DIR + "/.runtime-ready", "w") as f:
                 f.write(str(os.getpid()))
         _next_check = time.monotonic() + 60
+        marker.unlink(missing_ok=True)
 
 
 def _collector():
@@ -800,13 +872,25 @@ def _tenant_by_req(pt=None, tenants=None):
     return None
 
 
-def _authed(tid):
+def _authed(t):
+    tid = t['id']
+    if _managed():
+        key = session.get('delegate', '')
+        grant = t.get('admin_grants', {}).get(sha256(key)) if key else None
+        if not _valid_delegation(grant, t, 'session'):
+            return False
+        g.delegate = grant
+        return True
     return session.get("auth:" + tid) and (time.time() - session.get("t:" + tid, 0) < SESSION_TTL)
 
 
 def _need(pt):
     t = _tenant_by_req(pt)
-    return t if (t and _authed(t["id"])) else None
+    if t and _authed(t):
+        return t
+    if _managed():
+        abort(403)
+    return None
 
 
 def _panel_request():
@@ -814,6 +898,61 @@ def _panel_request():
     return (request.headers.get('X-Limit-Panel') == '1' and
             request.headers.get('Sec-Fetch-Site', 'same-origin') == 'same-origin' and
             request.headers.get('Origin', origin) == origin)
+
+
+@app.before_request
+def _protect_management():
+    if _managed() and request.method == 'POST' and request.endpoint != 'delegate_enter' and not _panel_request():
+        return jsonify(ok=False, msg='请从租户面板重新发起操作'), 403
+
+
+def _valid_delegation(grant, t, kind):
+    return (request.is_secure and isinstance(grant, dict) and grant.get('role') == 'admin'
+            and grant.get('kind') == kind and grant.get('tenant') == t['id']
+            and str(t['panel_port']) == _req_port() and t['path'] == request.view_args['pt']
+            and grant.get('target') == request.host_url + t['path'] + '/manage/'
+            and grant.get('expires', 0) > time.time())
+
+
+@app.route('/<pt>/manage/enter', methods=['POST'])
+def delegate_enter(pt):
+    denied = ('授权无效或已过期，请重新打开面板。', 403)
+    ticket = request.form.get('ticket', '')
+    if not re.fullmatch(r'[a-f0-9]{64}', ticket):
+        return denied
+    with _lock():
+        ts = load_tenants()
+        t = _tenant_by_req(pt, ts)
+        if not t:
+            return denied
+        grants = t.get('admin_grants', {})
+        grant = grants.get(sha256(ticket))
+        if not _valid_delegation(grant, t, 'ticket') or request.headers.get('Origin') != grant['origin']:
+            return denied
+        # Atomically trade the single-use ticket for a separately revocable session.
+        del grants[sha256(ticket)]
+        for key, other in list(grants.items()):
+            if other.get('owner') == grant['owner'] and other.get('kind') == 'session':
+                del grants[key]
+        key = secrets.token_hex(32)
+        grants[sha256(key)] = dict(grant, kind='session', expires=time.time() + 900)
+        save_tenants(ts)
+    session.clear()
+    session['delegate'] = key
+    g.delegate = grant
+    return redirect(_panel_path(pt) + '/', code=303)
+
+
+@app.route('/<pt>/manage/logout')
+def delegate_logout(pt):
+    with _lock():
+        ts = load_tenants()
+        t = _tenant_by_req(pt, ts)
+        if t and _authed(t):
+            del t['admin_grants'][sha256(session['delegate'])]
+            save_tenants(ts)
+    session.clear()
+    return '已退出登录，可以关闭此标签页。'
 
 
 def _allowed_protocols(t):
@@ -824,6 +963,13 @@ def _allowed_protocols(t):
     if not isinstance(granted, list) or any(not isinstance(k, str) or k not in PROTOCOL_PORTS for k in granted):
         return set()
     return set(granted)
+
+
+def _node_limit(t, kind):
+    # Old tenants have no limits field. Invalid explicit limits must not grant slots.
+    limits = t.get('node_limits', {})
+    limit = limits.get(kind, 2) if isinstance(limits, dict) else 0
+    return limit if type(limit) is int and 0 <= limit <= 1000 else 0
 
 
 def _tenant_block(t):
@@ -841,7 +987,7 @@ def _tenant_block(t):
 
 
 def _set_flash(msg, ok=True):
-    session["f"] = msg
+    session["f"] = msg + ('。' + g.node_warning if ok and g.get('node_warning') else '')
     session["fok"] = bool(ok)
 
 
@@ -965,14 +1111,19 @@ DASH_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
     {% endif %}
   </div>
 
-  {% if 'vless' in allowed or t.vless %}
-  <div class="panel" id="vless-panel">
+  {% macro node_header(kind, title, modal) %}
+    {% set count = t[kind]|length %}
     <div class="panel-head">
-      <span>VLESS-REALITY 节点</span>
-      <span class="count">{{ t.vless|length }}</span>
-      {% if 'vless' in allowed %}<button type="button" class="btn-sm" onclick="openAdd('addVlessModal')">安装节点</button>
+      <span>{{ title }} 节点</span>
+      <span class="count" title="已有节点 / 数量上限">{{ count }} / {{ limits[kind] }}</span>
+      {% if kind in installable %}<button type="button" class="btn-sm" onclick="openAdd('{{ modal }}')">安装节点</button>
+      {% elif kind in allowed %}<span class="tag">{{ '已超上限' if count > limits[kind] else ('已达上限' if limits[kind] else '禁止新增') }}</span>
       {% elif not blocked %}<span class="tag">仅管理已有节点</span>{% endif %}
     </div>
+  {% endmacro %}
+  {% if 'vless' in allowed or t.vless %}
+  <div class="panel" id="vless-panel">
+    {{ node_header('vless', 'VLESS-REALITY', 'addVlessModal') }}
     {% if t.vless %}
     <table>
       <thead><tr><th>名称</th><th>端口</th><th>安全 · 网络</th><th>SNI</th><th>已用流量</th><th>状态</th><th>操作</th></tr></thead>
@@ -1006,12 +1157,7 @@ DASH_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 
   {% if 'hy2' in allowed or t.hy2 %}
   <div class="panel" id="hy2-panel">
-    <div class="panel-head">
-      <span>Hysteria2 节点</span>
-      <span class="count">{{ t.hy2|length }}</span>
-      {% if 'hy2' in allowed %}<button type="button" class="btn-sm" onclick="openAdd('addHy2Modal')">安装节点</button>
-      {% elif not blocked %}<span class="tag">仅管理已有节点</span>{% endif %}
-    </div>
+    {{ node_header('hy2', 'Hysteria2', 'addHy2Modal') }}
     {% if t.hy2 %}
     <table>
       <thead><tr><th>名称</th><th>端口</th><th>安全 · 网络</th><th>SNI</th><th>已用流量</th><th>状态</th><th>操作</th></tr></thead>
@@ -1045,9 +1191,9 @@ DASH_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 
 {% macro port_field(kind, id, label) %}
   {% set lo, hi = ports[kind] %}
-  <div><label for="{{ id }}">{{ label }}（{{ lo }}-{{ hi }}）</label><input type="number" inputmode="numeric" name="port" id="{{ id }}" min="{{ lo }}" max="{{ hi }}" required></div>
+  <div class="full"><label for="{{ id }}">{{ label }}（21000–21999 或 30000–30999）</label><input type="number" inputmode="numeric" name="port" id="{{ id }}" min="21000" max="30999" data-lo="{{ lo }}" data-hi="{{ hi }}" required></div>
 {% endmacro %}
-{% if 'vless' in allowed %}
+{% if 'vless' in installable %}
 <div class="modal-backdrop" id="addVlessModal"><div class="modal-box" style="width:520px;">
   <h3>安装 VLESS-REALITY 节点</h3>
   <form method="post" action="{{ P }}/add/vless">
@@ -1067,7 +1213,7 @@ DASH_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 </div></div>
 {% endif %}
 
-{% if 'hy2' in allowed %}
+{% if 'hy2' in installable %}
 <div class="modal-backdrop" id="addHy2Modal"><div class="modal-box" style="width:520px;">
   <h3>安装 Hysteria2 节点</h3>
   <form method="post" action="{{ P }}/add/hy2">
@@ -1190,7 +1336,10 @@ function openAdd(id){
   const form=document.getElementById(id).querySelector('form');
   form.reset();
   const port=form.elements.port;
-  port.value=Number(port.min)+Math.floor(Math.random()*(port.max-port.min+1));
+  const lo=Number(port.dataset.lo),hi=Number(port.dataset.hi);
+  port.value=lo+Math.floor(Math.random()*(hi-lo+1));
+  port.setCustomValidity('');
+  port.oninput=()=>port.setCustomValidity(port.valueAsNumber>21999 && port.valueAsNumber<30000 ? '请使用 21000–21999 或 30000–30999' : '');
   if(form.elements.sni) form.elements.sni.value=rndSite();
   openModal(id);
 }
@@ -1212,7 +1361,7 @@ async function postToggle(button,url){
   try {
     const bytes=crypto.getRandomValues(new Uint8Array(16));
     const id=Array.from(bytes,x=>x.toString(16).padStart(2,'0')).join('');
-    const r=await fetch(url,{method:'POST',body:new URLSearchParams({enabled:button.dataset.enabled==='1'?'0':'1',request_id:id})});
+    const r=await fetch(url,{method:'POST',headers:{'X-Limit-Panel':'1'},body:new URLSearchParams({enabled:button.dataset.enabled==='1'?'0':'1',request_id:id})});
     const d=await r.json();
     if(!r.ok || !d.ok) throw Error(d.msg || '操作失败');
     const row=button.closest('tr'), tag=row.querySelector('.status-run,.status-pause');
@@ -1320,14 +1469,18 @@ def _quota_view(t):
     return dict(view, expiry_note=expiry_note, warning=warning, blocked=bool(block))
 
 
+@app.route('/<pt>/manage/')
 @app.route("/<pt>/")
 def index(pt):
     t = _tenant_by_req(pt)
     if not t:
         return "not found", 404
-    if not _authed(t["id"]):
+    if not _authed(t):
+        if _managed():
+            return '授权已过期，请重新打开面板。', 403
         return redirect("/%s/login" % pt)
-    session["t:" + t["id"]] = time.time()
+    if not _managed():
+        session["t:" + t["id"]] = time.time()
     for n in t.get("vless", []):
         n["link"] = vless_link(n)
     for h in t.get("hy2", []):
@@ -1339,8 +1492,11 @@ def index(pt):
             version = version_file.read(64).strip()
     except OSError:
         version = "版本未知"
-    return render_template_string(DASH_TPL, version=version, css=BASE_CSS, t=t, P="/" + pt,
-                                  allowed=set() if view['blocked'] else _allowed_protocols(t), ports=PROTOCOL_PORTS,
+    allowed = set() if view['blocked'] else _allowed_protocols(t)
+    limits = {kind: _node_limit(t, kind) for kind in PROTOCOL_PORTS}
+    installable = {kind for kind in allowed if len(t.get(kind, [])) < limits[kind]}
+    return render_template_string(DASH_TPL, version=version, css=BASE_CSS, t=t, P=_panel_path(pt),
+                                  allowed=allowed, limits=limits, installable=installable, ports=PROTOCOL_PORTS,
                                   **view, used_bytes=billing.used_bytes, sites=SITES,
                                   qrlib=QRLIB, human=human, flash_msg=flash_msg, flash_ok=flash_ok)
 
@@ -1382,10 +1538,11 @@ def logout(pt):
     return redirect("/%s/login" % pt)
 
 
+@app.route('/<pt>/manage/traffic')
 @app.route("/<pt>/traffic")
 def traffic(pt):
     t = _tenant_by_req(pt)
-    if not t or not _authed(t["id"]):
+    if not t or not _authed(t):
         return jsonify({"used_h": "-", "quota_h": "-", "pct": 0}), 403
     rows = {kind: {str(n[key]): human(billing.used_bytes(n))
                    for n in t.get(kind, [])} for kind, key in (("vless", "port"), ("hy2", "id"))}
@@ -1396,6 +1553,9 @@ def _mutate(tid, fn):
     with _lock():
         ts = load_tenants()
         t = next((x for x in ts if x.get("id") == tid), None)
+        # A concurrently revoked delegation must not outlive the wait for this lock.
+        if has_request_context() and _managed() and not (t and _authed(t)):
+            abort(403)
         if t is None:
             return None
         import copy
@@ -1436,9 +1596,10 @@ def apply_failed(error):
     if "/toggle/" in request.path or request.headers.get("X-Limit-Panel"):
         return jsonify(ok=False, msg=str(error)), 503
     _set_flash(str(error), False)
-    return redirect("/%s/" % request.view_args["pt"])
+    return redirect(_panel_path(request.view_args['pt']) + '/')
 
 
+@app.route('/<pt>/manage/toggle/<any(vless,hy2):kind>/<key>', methods=['POST'])
 @app.route("/<pt>/toggle/<any(vless,hy2):kind>/<key>", methods=["POST"])
 def toggle(pt, kind, key):
     t = _need(pt)
@@ -1451,6 +1612,7 @@ def toggle(pt, kind, key):
     if target not in ("0", "1") or not re.fullmatch(r"[a-f0-9]{32}", rid):
         return jsonify(ok=False, msg="请刷新面板后重试"), 400
     wanted = target == "1"
+    g.operation = 'resume' if wanted else 'pause'
     def fn(x, _ts):
         node = _find_node(x, kind, key)
         if node is None:
@@ -1469,9 +1631,10 @@ def toggle(pt, kind, key):
     if updated is None:
         return jsonify(ok=False, msg="节点不存在"), 404
     enabled = _find_node(updated, kind, key).get("enabled", True)
-    return jsonify(ok=True, enabled=enabled, msg="已恢复" if enabled else "已暂停")
+    return jsonify(ok=True, enabled=enabled, msg=("已恢复" if enabled else "已暂停") + g.get('node_warning', ''))
 
 
+@app.route('/<pt>/manage/del/<any(vless,hy2):kind>/<key>', methods=['POST'])
 @app.route("/<pt>/del/<any(vless,hy2):kind>/<key>", methods=["POST"])
 def del_node(pt, kind, key):
     t = _need(pt)
@@ -1497,7 +1660,7 @@ def del_node(pt, kind, key):
         subscriptions.prune(x, set(_subscription_nodes(x, include_paused=True)))
     _mutate(t["id"], fn)
     _set_flash("已删除")
-    return redirect("/%s/" % pt)
+    return redirect(_panel_path(pt) + '/')
 
 
 def _ensure_api_port(ts, t):
@@ -1521,6 +1684,9 @@ def _check_install(t, kind):
         raise InstallDenied(block)
     if kind not in _allowed_protocols(t):
         raise InstallDenied("未获授权，无法新增此类节点。请联系管理员。")
+    limit = _node_limit(t, kind)
+    if len(t.get(kind, [])) >= limit:
+        raise InstallDenied("此类节点数量已达上限（%d 个）。如需增加，请联系管理员。" % limit)
 
 
 def _install(pt, kind, build):
@@ -1529,11 +1695,10 @@ def _install(pt, kind, build):
         return redirect("/%s/login" % pt)
 
     def add(current, ts):
-        # The admin and collector also write tenants.json. Check grants and reserve
-        # ports against their latest state, under the same lock as apply + save.
+        # Recheck grants, slots and all tenants' port reservations under the same
+        # lock as apply + save: another request may have taken the last slot.
         _check_install(current, kind)
-        port = check_port(ts, request.form.get("port"), tcp=kind == "vless", udp=kind == "hy2",
-                          rng=PROTOCOL_PORTS[kind])
+        port = check_port(ts, request.form.get("port"), tcp=kind == "vless", udp=kind == "hy2")
         node = build(ts, port)
         node["ui_creator"] = current["name"]
         if kind == "vless":
@@ -1555,7 +1720,7 @@ def _install(pt, kind, build):
         _set_flash(str(err), False)
     else:
         _set_flash("节点已安装")
-    return redirect("/%s/" % pt)
+    return redirect(_panel_path(pt) + '/')
 
 
 def _node_sni():
@@ -1566,6 +1731,7 @@ def _node_sni():
     return sni
 
 
+@app.route('/<pt>/manage/add/vless', methods=['POST'])
 @app.route("/<pt>/add/vless", methods=["POST"])
 def add_vless(pt):
     return _install(pt, "vless", _new_vless)
@@ -1586,6 +1752,7 @@ def _new_vless(_ts, port):
             "last_up": 0, "last_down": 0, "used_up": 0, "used_down": 0}
 
 
+@app.route('/<pt>/manage/add/hy2', methods=['POST'])
 @app.route("/<pt>/add/hy2", methods=["POST"])
 def add_hy2(pt):
     return _install(pt, "hy2", _new_hy2)
@@ -1601,7 +1768,7 @@ def _new_hy2(ts, port):
                 used_stats.add(int(str(h2.get("listen", "")).rsplit(":", 1)[-1]))
             except Exception:
                 pass
-    sp = port + 1000
+    sp = 31000 + port % 1000
     for _ in range(1000):
         if sp not in used_stats and _port_free(sp, udp=False):
             break
@@ -1617,6 +1784,7 @@ def _new_hy2(ts, port):
             "last_up": 0, "last_down": 0, "used_up": 0, "used_down": 0}
 
 
+@app.route('/<pt>/manage/setsecret/<any(vless,hy2):kind>/<key>', methods=['POST'])
 @app.route("/<pt>/setsecret/<any(vless,hy2):kind>/<key>", methods=["POST"])
 def set_secret(pt, kind, key):
     t = _need(pt)
@@ -1637,7 +1805,7 @@ def set_secret(pt, kind, key):
                                           if g['nodes'] != 'all' and kind + ':' + key not in g['nodes']]
         _mutate(t["id"], fn)
     _set_flash("已修改")
-    return redirect("/%s/" % pt)
+    return redirect(_panel_path(pt) + '/')
 
 
 def _node_name(kind, n):
@@ -1671,6 +1839,7 @@ def _subscription_nodes(t, *, include_paused=False):
             for n in t.get(kind, []) if include_paused or _on(n)}
 
 
+@app.route('/<pt>/manage/subscription', methods=['POST'])
 @app.route('/<pt>/subscription', methods=['POST'])
 def tenant_subscription(pt):
     if not _panel_request():
@@ -1678,12 +1847,13 @@ def tenant_subscription(pt):
     data = request.get_json(silent=True)
     if not isinstance(data, dict) or data.get('action') not in ('list', 'create', 'revoke'):
         return jsonify(ok=False, msg='无效的订阅操作'), 400
+    g.operation = data['action']
     # Check the port, private path and session against the same locked snapshot.
     # Grant changes do not require sampling traffic or restarting any services.
     with _lock():
         ts = load_tenants()
         t = _tenant_by_req(pt, ts)
-        if not t or not _authed(t['id']):
+        if not t or not _authed(t):
             return jsonify(ok=False, msg='请刷新并重新登录'), 403
         try:
             if data['action'] == 'revoke':
@@ -1744,6 +1914,7 @@ def subscription_feed(token):
         return '', 503
 
 
+@app.route('/<pt>/manage/yaml/<any(vless,hy2):kind>/<key>')
 @app.route("/<pt>/yaml/<any(vless,hy2):kind>/<key>")
 def export_yaml(pt, kind, key):
     t = _need(pt)

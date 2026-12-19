@@ -9,12 +9,85 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 
 
 _LABELS = {'vless': 'VLESS-REALITY', 'hy2': 'Hysteria2'}
 _TRANSPORT = {'vless': 'tcp', 'hy2': 'udp'}
 TENANT_PORTS = {'vless': (21000, 21999), 'hy2': (30000, 30999)}
 _LOCK = '/run/huilang-node-ufw.lock'
+
+
+def tenant_port(port):
+    # Both transports may use either pool, but never the retired forward range.
+    return type(port) is int and any(lo <= port <= hi for lo, hi in TENANT_PORTS.values())
+
+
+def main_ports(proto, directory='/usr/local/etc/xray'):
+    """Reservations include inactive/unbound nodes. Called with the tenant lock held."""
+    root = Path(directory)
+    if proto == 'tcp':
+        entries = json.loads((root / 'config.json').read_text())['inbounds']
+        disabled = json.loads((root / 'disabled_inbounds.json').read_text())
+        return {int(n['port']) for n in entries if n.get('protocol') == 'vless'} | {
+            int(n['port']) for n in disabled}
+    if proto == 'udp':
+        return {int(n['port']) for n in json.loads((root / 'hy2_nodes.json').read_text())}
+    raise ValueError('无效的端口类型')
+
+
+def _listeners(tenant):
+    # A successful systemctl start alone is not proof that the node has bound
+    # its socket. Match each wildcard listener to the *specific* unit's MainPID.
+    patterns = (['huilang-limit-xray@*.service', 'huilang-limit-hysteria@*.service'] if tenant
+                else ['xray.service', 'huilang-hysteria@*.service'])
+    units = subprocess.run(['systemctl', 'show', '--property=Id,MainPID,ActiveState', *patterns],
+                           timeout=5, check=True, capture_output=True, text=True).stdout
+    by_pid = {}
+    for block in units.strip().split('\n\n'):
+        props = dict(row.split('=', 1) for row in block.splitlines() if '=' in row)
+        pid = props.get('MainPID', '0')
+        if pid.isdecimal() and int(pid) and props.get('ActiveState') == 'active':
+            by_pid[pid] = props['Id']
+    output = subprocess.run(['ss', '-H', '-lntup'], timeout=5, check=True,
+                            capture_output=True, text=True).stdout
+    found = {}
+    for line in output.splitlines():
+        fields = line.split(None, 6)
+        if len(fields) != 7 or fields[0] not in ('tcp', 'udp'):
+            continue
+        host, _, port = fields[4].rpartition(':')
+        if host not in ('*', '0.0.0.0', '[::]') or not port.isdecimal():
+            continue
+        for pid in re.findall(r'\bpid=(\d+)', fields[6]):
+            if pid in by_pid:
+                found[int(port), fields[0]] = by_pid[pid]
+    return found
+
+
+def ready_ports(expected, *, tenant=False):
+    if not expected:
+        return set()
+    for delay in (0, .15, .35, .5):
+        if delay:
+            time.sleep(delay)
+        owners = _listeners(tenant)
+        ready = {key for key, unit in expected.items() if owners.get(key) == unit}
+        if len(ready) == len(expected):
+            break
+    return ready
+
+
+def observed(rules, *, tenant=False):
+    """Read back markers for drift detection, never adopt unknown ACLs."""
+    result = set()
+    for r in rules:
+        m = re.fullmatch(r'(\d+)/(tcp|udp)(?: \(v6\))?', r['to'])
+        if (m and r['action'] == 'ALLOW' and r['direction'] == 'IN'
+                and r['from'] in ('Anywhere', 'Anywhere (v6)')
+                and (' · 租户:' if tenant else ' · 管理员:') in r['comment']):
+            result.add((int(m[1]), m[2], r['comment']))
+    return result
 
 
 def _text(value, size):
@@ -63,25 +136,36 @@ def retire_forwards(path):
             _save(path, tracked)
 
 
-def reconcile(path, desired, apply):
+def reconcile(path, desired, apply, *, actual=None, protected=()):
     """Persist each confirmed change, so a failed second rule can be rolled back."""
     path = Path(path)
     tracked = _tracked(path)
+    problems = []
     for key, comment in list(tracked.items()):
+        if key in protected:
+            continue
         if desired.get(key) == comment and key in desired:
+            if actual is not None and (*key, comment) not in actual:
+                # Disappeared or edited. change('allow') checks for conflicts
+                # before restoring a missing rule; it never overwrites an edit.
+                del tracked[key]
+                _save(path, tracked)
             continue
         # Older releases opened both protocols for VLESS. Neither the old
         # two-column tracker nor an unlabelled UFW rule proves ownership.
         if comment:
-            apply('delete', *key, comment)
+            try:
+                apply('delete', *key, comment)
+            except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                problems.append(str(exc))
+                continue
         del tracked[key]
         _save(path, tracked)
-    problems = []
     for key, comment in desired.items():
-        if comment and key not in tracked:
+        if comment and key not in tracked and key not in protected:
             try:
                 apply('allow', *key, comment)
-            except RuleConflict as exc:
+            except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
                 # A pre-existing ACL on one admin node must not prevent future
                 # independent nodes from being installed. Never adopt that ACL.
                 problems.append(str(exc))
@@ -90,6 +174,25 @@ def reconcile(path, desired, apply):
             _save(path, tracked)
     if problems:
         raise RuleConflict('；'.join(problems[:3]))
+
+
+def withdraw_paused(path, rules, protected):
+    """The tenant worker is stopped. Only withdraw tracked, unchanged tenant rules.
+
+    Do not write its unprivileged tracker as root. On resume the worker reads
+    back actual UFW rules and restores just the nodes that are still eligible.
+    """
+    import stat
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
+        info = os.fstat(f.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 4 * 1024 * 1024:
+            raise ValueError('无法确认租户规则记录')
+        tracked = json.load(f)
+    seen = observed(rules, tenant=True)
+    for port, proto, *labels in tracked:
+        if (tenant_port(port) and (port, proto) not in protected and len(labels) == 1
+                and (port, proto, labels[0]) in seen):
+            change('delete', port, proto, labels[0], tenant=True)
 
 
 @contextlib.contextmanager
@@ -164,10 +267,10 @@ def change(action, port, proto, comment, *, tenant=False):
     if not isinstance(comment, str) or len(comment) > 60 or not re.fullmatch(r'HL [\w .@+·:-]+', comment):
         raise ValueError('无效的节点备注')
     if tenant:
-        kind = next((k for k, (lo, hi) in TENANT_PORTS.items() if lo <= port <= hi), None)
+        kind = 'vless' if proto == 'tcp' else 'hy2'
         # Old tenant rules may only be withdrawn, never created again.
         legacy = action == 'delete' and 22000 <= port <= 29999 and comment.startswith('HL 端口转发 ')
-        valid = kind and proto == _TRANSPORT[kind] and comment.startswith('HL ' + _LABELS[kind] + ' ')
+        valid = tenant_port(port) and comment.startswith('HL ' + _LABELS[kind] + ' ')
         if not (legacy or valid) or ' · 租户:' not in comment:
             raise ValueError('租户端口、协议或备注不匹配')
     spec = '%d/%s' % (port, proto)

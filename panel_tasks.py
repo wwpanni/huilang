@@ -19,11 +19,14 @@ NAMES = {
     "install_fail2ban": "安装 Fail2ban",
     "uninstall_fail2ban": "卸载 Fail2ban",
     "firewall_save": "保存防火墙快照",
+    "cert_issue": "申请或重新申请 IP 证书",
+    "cert_enable": "开启 IP 证书自动续期",
     "cert_renew": "检查面板证书续期",
     "disk_cleanup": "磁盘清理",
 }
 CLEANUP_ITEMS = ("locks", "temp", "cert")
 PACKAGE_TASKS = ("install_fail2ban", "uninstall_fail2ban")
+CERT_ACTIONS = ("cert_issue", "cert_enable")
 SERVICES = {
     "firewall_save": ("huilang-firewall-save.service", 90),
     "cert_renew": ("huilang-cert-renew.service", 660),
@@ -103,6 +106,13 @@ def _next_run(task, now):
 
 def _check_submission(db, task, data):
     # 调用方持有 BEGIN IMMEDIATE；两个并发的 add/run/toggle 不会同时通过检查。
+    if task['kind'] in (*CERT_ACTIONS, 'cert_renew'):
+        if data.keys() - {'kind', 'name', 'schedule', 'at', 'weekday', 'id'}:
+            raise ValueError('无效的证书操作参数')
+        if db.execute("""SELECT 1 FROM tasks WHERE enabled=1 AND id<>?
+                          AND kind IN (?,?,?) AND (schedule='now' OR status='running')""",
+                      (task['id'], *CERT_ACTIONS, 'cert_renew')).fetchone():
+            raise ValueError('已有待执行或正在运行的证书任务')
     if task["kind"] in PACKAGE_TASKS:
         if task["kind"] == "uninstall_fail2ban" and data.get("confirm_uninstall") is not True:
             raise ValueError("卸载会停止 Fail2ban 防护，请先确认卸载")
@@ -133,6 +143,8 @@ def _add(db, data, now):
         raise ValueError("不支持的执行周期")
     if kind in PACKAGE_TASKS and schedule in RECURRING:
         raise ValueError(NAMES[kind] + " 仅支持立即或单次执行")
+    if kind in CERT_ACTIONS and schedule != 'now':
+        raise ValueError(NAMES[kind] + ' 仅支持立即执行')
     name = data.get("name", "")
     if not isinstance(name, str) or not name.isprintable() or len(name) > 60:
         raise ValueError("任务名称最多 60 个字符，不能包含控制字符")
@@ -230,6 +242,9 @@ def _execute(task):
         return disk_admin.run_scheduled(_cleanup_items(task["items"].split(",")))
     if kind in PACKAGE_TASKS:
         return _package_task(kind)
+    if kind in CERT_ACTIONS:
+        import cert_admin
+        return cert_admin.run(kind)
     unit, timeout = SERVICES[kind]
     result = subprocess.run(["systemctl", "start", unit], timeout=timeout,
                             capture_output=True, encoding="utf-8", errors="replace")

@@ -33,6 +33,22 @@ class FirewallTests(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
+    def test_only_active_owner_with_wildcard_listener_can_open_port(self):
+        self.run.side_effect = [Mock(stdout='Id=xray.service\nActiveState=active\nMainPID=401\n\n'
+                                           'Id=huilang-hysteria@one.service\nActiveState=failed\nMainPID=402\n'),
+                                Mock(stdout='tcp LISTEN 0 20 *:443 *:* users:(("xray",pid=401,fd=3))\n'
+                                            'tcp LISTEN 0 20 127.0.0.1:10085 *:* users:(("xray",pid=401,fd=4))\n'
+                                            'tcp LISTEN 0 20 *:21234 *:* users:(("other",pid=404,fd=5))\n'
+                                            'udp UNCONN 0 0 [::]:443 *:* users:(("hy2",pid=402,fd=6))\n')]
+        self.assertEqual(fw._listeners(False), {(443,'tcp'): 'xray.service'})
+
+    def test_main_reservations_include_paused_and_unbound(self):
+        (self.base/'config.json').write_text('{"inbounds":[{"protocol":"vless","port":21111}]}')
+        (self.base/'disabled_inbounds.json').write_text('[{"protocol":"vless","port":21112}]')
+        (self.base/'hy2_nodes.json').write_text('[{"port":30002,"users":[]}]')
+        self.assertEqual(fw.main_ports('tcp', self.base), {21111, 21112})
+        self.assertEqual(fw.main_ports('udp', self.base), {30002})
+
     def test_tenant_label_verified_on_realistic_numbered_output(self):
         desired = {}
         fw.add_node(desired, 'vless', dict(port=21000, remark='节点甲', ui_creator='小张'), tenant=True)
@@ -57,6 +73,17 @@ class FirewallTests(unittest.TestCase):
         fw.change('delete', 443, 'udp', label)
         self.assertEqual(self.ufw.call_args_list, [call('status', 'numbered')] * 2 + [call('--force', 'delete', '2')])
 
+    def test_paused_tenant_only_withdraws_unchanged_tracked_nodes(self):
+        label = 'HL VLESS-REALITY 节点 · 租户:甲'
+        self.tracker.write_text(json.dumps([[p, 'tcp', label] for p in (21001, 21002, 21003, 22)]))
+        original = self.tracker.read_bytes()
+        rules = [dict(to=f'{p}/tcp', direction='IN', action='ALLOW', **{'from':'Anywhere'},
+                      comment=label if p != 21002 else '手动备注') for p in (21001, 21002, 21003, 21004, 22)]
+        with patch.object(fw, 'change') as change:
+            fw.withdraw_paused(self.tracker, rules, {(21003, 'tcp')})
+            change.assert_called_once_with('delete', 21001, 'tcp', label, tenant=True)
+        self.assertEqual(self.tracker.read_bytes(), original)
+
     def test_preexisting_scoped_rules_never_become_public(self):
         for spec in ['12222', '12222/tcp', '12000:12300/tcp', '127.0.0.1 22,12222/tcp on eth0']:
             self.ufw.return_value = 'Status: active\n[ 1] %s ALLOW IN 192.0.2.1 # private\n' % spec
@@ -74,7 +101,7 @@ class FirewallTests(unittest.TestCase):
         self.assertLessEqual(len(label), 60)
         self.assertNotRegex(label, '[<>"#\n\r]')
         for action, port, proto, text in [('delete', 22, 'tcp', label), ('allow', 30001, 'tcp', label),
-                ('allow', 21000, 'tcp', label), ('allow', 30001, 'udp', label.replace('租户:', '管理员:')),
+                ('allow', 21000, 'tcp', label), ('allow', 22000, 'udp', label), ('allow', 30001, 'udp', label.replace('租户:', '管理员:')),
                 ('allow', 30001, 'udp', label + '\n'), ('insert', 30001, 'udp', label)]:
             with self.assertRaises(ValueError):
                 fw.change(action, port, proto, text, tenant=True)
@@ -138,8 +165,15 @@ class AdminInstallTests(unittest.TestCase):
         (root / 'limit/panel_port').write_text('59310')
         self.tenants = root / 'limit/data/tenants.json'
         self.tenants.write_text('{"tenants":[]}')
+        self.rules = {}
+        def change(action, port, proto, comment):
+            if action == 'allow':
+                self.rules[port, proto] = comment
+            else:
+                self.assertEqual(self.rules.pop((port, proto)), comment)
         for p in (patch.object(socket, 'socket'), patch.object(subprocess, 'run', side_effect=AssertionError),
-                  patch.object(fw, '_LOCK', str(root/'fw.lock')), patch.object(fw, 'change')):
+                  patch.object(fw, 'ready_ports', side_effect=lambda units: set(units)),
+                  patch.object(fw, '_LOCK', str(root/'fw.lock')), patch.object(fw, 'change', side_effect=change)):
             p.start()
             self.addCleanup(p.stop)
         m = self.main = load_panel(ROOT / 'app.py', root)
@@ -147,6 +181,9 @@ class AdminInstallTests(unittest.TestCase):
             path = root / key
             path.write_text({'USERS_PATH':'{"users":[]}', 'CONFIG_PATH':'{"inbounds":[]}'}.get(key, '[]'))
             m[key] = str(path)
+        m['_ufw_state'] = lambda: ('active', [{'to': f'{p}/{proto}', 'direction':'IN', 'action':'ALLOW',
+                                              'from':'Anywhere', 'comment': label}
+                                             for (p,proto),label in self.rules.items()])
         m.update(_auth=lambda: ('小林', 'hash'), _panel_port=lambda: 15432, _limit_on=lambda: False,
                  _xray_running=lambda: True, _xray_version=lambda: '', _xray_json_opts=lambda: (0o600,None),
                  traffic_store=Mock(read_totals=lambda: {}, read_nodes=lambda: {}, user_key=lambda name: name),
@@ -171,10 +208,11 @@ class AdminInstallTests(unittest.TestCase):
         self.assertFalse(h['warning'])
         self.assertNotIn('fwd', h)
         self.assertNotIn('端口转发', h['html'])
-        self.assertEqual(fw.change.call_args_list, [
-            call('allow', 443, 'tcp', 'HL VLESS-REALITY 主节点 · 管理员:小林'),
-            call('allow', 443, 'udp', 'HL Hysteria2 二号 · 管理员:小林')])
+        fw.change.assert_called_once_with('allow', 443, 'tcp', 'HL VLESS-REALITY 主节点 · 管理员:小林')
+        self.assertTrue(self.post('user/add', name='test', nodes='hy2:hy2-443')['ok'])
+        fw.change.assert_called_with('allow', 443, 'udp', 'HL Hysteria2 二号 · 管理员:小林')
         self.assertTrue(self.post('inbound/toggle/443')['ok'])
+        self.assertEqual(set(self.rules), {(443, 'udp')})
         self.assertFalse(self.post('inbound/add', port=443)['ok'])
         self.assertTrue(self.post('inbound/delete/443')['ok'])
         self.assertEqual(fw.change.call_count, 3)
@@ -188,9 +226,26 @@ class AdminInstallTests(unittest.TestCase):
         self.assertTrue(user['ok'], user['msg'])
         self.assertEqual(user['hy2Waiting'], [])
         self.main['apply_hy2_node'].assert_called_once()
+        self.assertEqual(set(self.rules), {(12300,'udp')})
         paused = self.post('user/toggle/test', disabled='1', _request_id='2'*32)
         self.assertEqual(paused['hy2Waiting'], ['hy2-12300'])
-        self.assertEqual(fw.change.call_count, 1)
+        self.assertEqual(fw.change.call_count, 2)
+        self.assertFalse(self.rules)
+
+    def test_not_listening_or_ufw_off_then_manual_recovery(self):
+        with patch.object(fw, 'ready_ports', return_value=set()):
+            v = self.post('inbound/add', remark='主节点', port=443)
+            self.assertTrue(v['ok'], v['msg'])
+            self.assertIn('监听', v['warning'])
+        with patch.dict(self.main, _ufw_state=lambda: ('inactive', [])):
+            self.assertIn('未启用', self.post('firewall/reconcile')['msg'])
+        fw.change.assert_not_called()
+        self.assertTrue(self.post('firewall/reconcile')['ok'])
+        self.assertEqual(set(self.rules), {(443,'tcp')})
+        self.rules.clear()
+        self.assertTrue(self.post('firewall/reconcile')['ok'])
+        self.assertTrue(self.post('firewall/reconcile')['ok'])
+        self.assertEqual(fw.change.call_count, 2)
 
     def test_tenant_reservations_and_other_listeners_block_install(self):
         self.tenants.write_text(json.dumps({'tenants':[dict(id='one', panel_port=41234, path='a',
@@ -203,10 +258,24 @@ class AdminInstallTests(unittest.TestCase):
         self.assertFalse(self.post('inbound/add', port=443, security='none')['ok'])
         fw.change.assert_not_called()
 
+    def test_admin_limits_validate_both_protocols_without_truncating_inventory(self):
+        tenant = dict(id='one', panel_port=41234, path='a', allowed_protocols=['vless'], vless=[dict(port=21001)])
+        self.tenants.write_text(json.dumps({'tenants':[tenant]}))
+        for value in ('-1', '1001', '0.5', '', ['1','2']):
+            self.assertFalse(self.post('admin/protocols/one', limit_vless=value)['ok'])
+            self.assertEqual(self.main['_limit_load']()[0], tenant)
+        self.assertTrue(self.post('admin/protocols/one', limit_vless='0',limit_hy2='3',allowed_protocols=['vless','hy2'])['ok'])
+        latest = self.main['_limit_load']()[0]
+        self.assertEqual(latest['node_limits'], dict(vless=0,hy2=3))
+        self.assertEqual(latest['vless'], tenant['vless'])
+        self.assertTrue(self.post('admin/protocols/one',allowed_protocols='hy2')['ok'])
+        self.assertEqual(self.main['_limit_load']()[0]['node_limits'], latest['node_limits'])
+
     def test_failure_is_reported_without_claiming_firewall_success(self):
         fw.change.side_effect = fw.RuleConflict('有手动规则')
+        self.assertTrue(self.post('hy2node/add', name='demo', port=12300)['ok'])
         with self.assertLogs(self.main['app'].logger, 'ERROR'):
-            result = self.post('hy2node/add', name='demo', port=12300)
+            result = self.post('user/add', name='test', nodes='hy2:hy2-12300')
         self.assertTrue(result['ok'])
         self.assertIn('有手动规则', result['warning'])
         self.assertEqual(len(self.main['load_hy2_nodes']()), 1)

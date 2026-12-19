@@ -384,6 +384,10 @@ PYEOF
 install -m 0644 "$SCRIPT_DIR/mobile.css" "$SCRIPT_DIR/sidebar.js" "$SCRIPT_DIR/admin.js" "$SCRIPT_DIR/admin.html" \
     "$SCRIPT_DIR/subscriptions.js" "$SCRIPT_DIR/subscriptions.html" "$DEST/"
 install -m 0600 "$SCRIPT_DIR/limit/VERSION" "$SCRIPT_DIR/panel_update.py" "$DEST/"
+install -m 0600 "$SCRIPT_DIR/cert_admin.py" "$DEST/"
+install -d -m 0700 "$DEST/tls"
+install -m 0700 "$SCRIPT_DIR/tls/setup.sh" "$SCRIPT_DIR/tls/apply-cert.sh" "$DEST/tls/"
+install -m 0600 "$SCRIPT_DIR/tls/huilang-cert-renew.service" "$SCRIPT_DIR/tls/huilang-cert-renew.timer" "$DEST/tls/"
 install -m 0600 "$SCRIPT_DIR/fail2ban_admin.py" "$SCRIPT_DIR/panel_tasks.py" \
     "$SCRIPT_DIR/disk_admin.py" "$SCRIPT_DIR/login_retention.py" \
     "$SCRIPT_DIR/access_log.py" "$SCRIPT_DIR/limit_firewall.py" "$SCRIPT_DIR/node_firewall.py" \
@@ -567,33 +571,10 @@ MemoryDenyWriteExecute=yes
 WantedBy=multi-user.target
 HSVCEOF
 
-# Install the Hysteria2 template only. The panel owns per-node YAML and unit
-# state; do not start, disable or replace existing instances or manual services.
-echo -e "${YELLOW}[*] Configuring firewall...${NC}"
-if [ "$RESET_FW" -eq 1 ]; then
-    echo -e "${YELLOW}[*] --reset-firewall given: resetting ufw to a clean state${NC}"
-    ufw --force reset >/dev/null 2>&1 || true
-fi
-if [ "$FRESH" -eq 1 ] || [ "$RESET_FW" -eq 1 ]; then
-# Never lock ourselves out: always allow the SSH port(s) actually in use (config + live session).
-SSH_PORTS="22"
-if [ -f /etc/ssh/sshd_config ]; then
-    P=$(grep -iE '^[[:space:]]*Port[[:space:]]+[0-9]+' /etc/ssh/sshd_config 2>/dev/null | awk '{print $2}')
-    [ -n "$P" ] && SSH_PORTS="$SSH_PORTS $P"
-fi
-if [ -n "$SSH_CONNECTION" ]; then
-    P=$(echo "$SSH_CONNECTION" | awk '{print $4}')
-    [ -n "$P" ] && SSH_PORTS="$SSH_PORTS $P"
-fi
-for p in $(echo "$SSH_PORTS" | tr ' ' '\n' | grep -E '^[0-9]+$' | sort -u); do
-    ufw allow "${p}/tcp" >/dev/null 2>&1 || true
-done
-ufw allow "${PANEL_PORT}/tcp" >/dev/null 2>&1 || true
-ufw --force enable >/dev/null 2>&1 || true
-echo -e "${YELLOW}[*] ufw: 仅添加 SSH 和面板 ${PANEL_PORT}/tcp 放行规则，不预开节点端口。${NC}"
-else
-echo -e "${YELLOW}[*] ufw: 保留现有规则，不自动放宽访问范围。${NC}"
-fi
+# Prepare management access before enabling UFW. Node ports are reconciled
+# separately after their services start. Ordinary upgrades never reset UFW.
+echo -e "${YELLOW}[*] 正在核对 SSH、主面板和租户入口，准备启用 UFW…${NC}"
+python3 -I -B "$SCRIPT_DIR/ufw_setup.py" "$PANEL_PORT" "$FRESH" "$RESET_FW"
 
 echo -e "${YELLOW}[*] Starting services...${NC}"
 systemctl daemon-reload

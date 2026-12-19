@@ -151,21 +151,65 @@ class TenantProtocolTests(unittest.TestCase):
             self.assertEqual(self.client.post(URL + 'add/hy2', headers=headers, data={'port':30001}).status_code, 403)
         self.apply.assert_not_called()
 
-    def test_firewall_helper_receives_only_actual_tenant_and_rolls_back_failure(self):
+    def _mock_firewall(self, rules, fail=False):
+        def handle(op, **data):
+            if op == 'node_status':
+                keys = [(p, proto) for p, proto, _, _ in data['nodes']]
+                return {'ok':True, 'out':dict(state='active', ready=keys, seen=list(rules.keys() & set(keys)))}
+            self.assertEqual(op, 'ufw')
+            if fail:
+                return {'ok':False}
+            key = data['port'], data['proto']
+            if data['action'] == 'allow':
+                rules[key] = data['comment']
+            else:
+                self.assertEqual(rules.pop(key), data['comment'])
+            return {'ok':True}
+        self.panel['_priv_reply'] = Mock(side_effect=handle)
+        return self.panel['_priv_reply']
+
+    def test_firewall_helper_retries_without_losing_saved_nodes(self):
         self.apply.side_effect = self.panel['_sync_node_rules']
-        helper = self.panel['_priv_reply'] = Mock(return_value={'ok': True})
+        rules = {}
+        helper = self._mock_firewall(rules)
         self.add('vless', remark='节点 A')
-        helper.assert_called_once_with(op='ufw', action='allow', port=21001, proto='tcp',
+        helper.assert_called_with(op='ufw', action='allow', port=21001, proto='tcp',
                                        comment='HL VLESS-REALITY 节点 A · 租户:租户甲')
-        helper.side_effect = [{'ok': False}]
+        helper = self._mock_firewall(rules, fail=True)
         with self.assertLogs(self.panel['app'].logger, 'ERROR'):
             response = self.add('hy2', name='节点 B')
-        self.assertEqual(response.status_code, 503)
-        self.assertIn('防火墙', response.json['msg'])
-        self.assertFalse(self.read()[0]['hy2'])
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('防火墙未同步', response.get_data(as_text=True))
+        self.assertEqual(len(self.read()[0]['hy2']), 1)
         self.assertEqual(len(self.read()[0]['vless']), 1)
         helper.assert_called_with(op='ufw', action='allow', port=30001, proto='udp',
                                   comment='HL Hysteria2 节点 B · 租户:租户甲')
+        self._mock_firewall(rules)
+        self.panel['_sync_node_rules'](self.read())
+        self.assertEqual(set(rules), {(21001,'tcp'),(30001,'udp')})
+
+    def test_quota_and_expiry_close_ports_then_restore_only_enabled_nodes(self):
+        self.add('vless')
+        self.add('hy2')
+        rules = {}
+        self._mock_firewall(rules)
+        tenants = self.read()
+        tenant = tenants[0]
+        sync = self.panel['_sync_node_rules']
+        sync(tenants)
+        self.assertEqual(set(rules), {(21001,'tcp'),(30001,'udp')})
+        tenant['vless'][0]['enabled'] = False
+        sync(tenants)
+        self.assertEqual(set(rules), {(30001,'udp')})
+        for check in ['exhausted', 'expired']:
+            with patch.object(self.panel['billing'], check, return_value=True):
+                sync(tenants)
+                self.assertFalse(rules)
+            sync(tenants)
+            self.assertEqual(set(rules), {(30001,'udp')})
+        tenant['hy2'].clear()
+        sync(tenants)
+        self.assertFalse(rules)
 
     def test_existing_nodes_remain_manageable_after_revocation(self):
         for kind in PORTS:
@@ -293,11 +337,109 @@ class TenantProtocolTests(unittest.TestCase):
     def test_check_listener_ranges(self):
         html = self.page()
         for kind, low, high in (('vless', 21000, 21999), ('hy2', 30000, 30999)):
-            self.assertIn('min="%d" max="%d"' % (low, high), html)
-            for port in (low - 1, high + 1):
+            self.assertIn('min="21000" max="30999" data-lo="%d" data-hi="%d"' % (low, high), html)
+            for port in (20999, 22000, 29999, 31000):
                 self.assertIn('端口必须在', self.add(kind, port=port).get_data(as_text=True))
         self.assertIn('有效的 SNI', self.add('hy2', sni='invalid\ndomain').get_data(as_text=True))
         self.apply.assert_not_called()
+
+    def test_both_pools_allow_same_number_for_different_transports(self):
+        for port in (21001, 30001):
+            for kind in PORTS:
+                self.add(kind, port=port)
+        tenant = self.read()[0]
+        for kind in PORTS:
+            self.assertEqual([n['port'] for n in tenant[kind]], [21001, 30001])
+        self.assertEqual([h['listen'] for h in tenant['hy2']], ['127.0.0.1:31001','127.0.0.1:31002'])
+        self.assertEqual(self.apply.call_count, 4)
+
+    def test_default_slots_are_per_protocol_and_cannot_be_overridden_by_tenant(self):
+        for kind, port in PORTS.items():
+            self.add(kind)
+            html = self.add(kind, port=port + 1).get_data(as_text=True)
+            self.assertIn('>2 / 2</span>', html)
+            self.assertIn('已达上限', html)
+            self.assertNotIn(MODALS[kind], html)
+            denied = self.add(kind, port=port + 2, node_limits='1000', limit_vless=1000, limit_hy2=1000)
+            self.assertEqual(denied.status_code, 403)
+            self.assertIn('已达上限', denied.json['msg'])
+            self.assertEqual(len(self.read()[0][kind]), 2)
+        self.assertEqual(self.apply.call_count, 4)
+
+    def test_configured_limits_preserve_existing_nodes_pause_holds_slot_delete_releases(self):
+        self.update(node_limits={'vless': 1, 'hy2': 3})
+        self.add('vless')
+        paused = self.client.post(URL + 'toggle/vless/21001', data={'enabled': '0', 'request_id': '1' * 32})
+        self.assertFalse(paused.json['enabled'])
+        self.assertEqual(self.add('vless', port=21002).status_code, 403)
+        self.client.post(URL + 'del/vless/21001')
+        self.assertIn('>1 / 1</span>', self.add('vless', port=21002).get_data(as_text=True))
+        for port in (30001, 30002, 30003):
+            self.add('hy2', port=port)
+        self.update(node_limits={'vless': 0, 'hy2': 1})
+        html = self.page()
+        self.assertIn('>3 / 1</span>', html)
+        self.assertIn('已超上限', html)
+        self.assertNotIn('/tenant/add/', html)
+        self.assertEqual(self.add('hy2', port=30004).status_code, 403)
+        self.assertEqual([n['port'] for n in self.read()[0]['hy2']], [30001, 30002, 30003])
+
+    def test_node_limit_bounds_missing_keys_and_malformed_records(self):
+        self.update(node_limits={'hy2': 1000})
+        html = self.page()
+        self.assertIn('>0 / 2</span>', html)
+        self.assertIn('>0 / 1000</span>', html)
+        for limits in (None, [], {'hy2': 0}, {'hy2': True}, {'hy2': -1}, {'hy2': 1001}, {'hy2': '3'}):
+            with self.subTest(limits=limits):
+                self.update(node_limits=limits)
+                self.assertNotIn(MODALS['hy2'], self.page())
+                self.assertEqual(self.add('hy2').status_code, 403)
+        self.apply.assert_not_called()
+        self.panel['_port_free'].assert_not_called()
+
+    def test_last_slot_and_cross_tenant_port_are_rechecked_after_lock(self):
+        lock = self.panel['_lock']
+
+        @contextlib.contextmanager
+        def changed():
+            with lock():
+                tenants = self.read()
+                tenants[target].update(fields)
+                self.save(tenants)
+                yield
+
+        self.panel['_lock'] = changed
+        for kind, port in PORTS.items():
+            target = 0
+            fields = {'node_limits': {kind: 1}, kind: [dict(id='new', port=port+1)]}
+            self.assertEqual(self.add(kind).status_code, 403)
+            self.update(node_limits={}, **{kind: []})
+            target = 1
+            fields = {kind: [dict(id='other', port=port)]}
+            html = self.add(kind).get_data(as_text=True)
+            self.assertIn('已被占用', html)
+            self.assertFalse(self.read()[0][kind])
+        self.apply.assert_not_called()
+        self.panel['_port_free'].assert_not_called()
+
+    def test_other_tenant_reserves_only_same_transport_until_deleted(self):
+        check = self.panel['check_port']
+        for kind, port in PORTS.items():
+            tenants = self.read()
+            other = tenants[1]
+            other[kind] = [dict(id='other', port=port)]
+            for state in ('paused', 'expired', 'exhausted'):
+                other[kind][0]['enabled'] = state != 'paused'
+                other.update(expired=state == 'expired', exhausted=state == 'exhausted')
+                self.save(tenants)
+                self.assertIn('已被占用', self.add(kind).get_data(as_text=True))
+                # Check the opposite transport independently of the fixed UI ranges.
+                self.assertEqual(check(tenants, port, tcp=kind == 'hy2', udp=kind == 'vless'), port)
+            other[kind].clear()
+            self.save(tenants)
+            self.add(kind)
+            self.assertEqual(self.read()[0][kind][0]['port'], port)
+        self.assertEqual(self.apply.call_count, len(PORTS))
 
 
 if __name__ == '__main__':

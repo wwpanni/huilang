@@ -30,7 +30,8 @@ class AdminAPITests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         root = Path(tmp.name)
-        (root / 'main').mkdir()
+        cls.main_dir = root / 'main'
+        cls.main_dir.mkdir()
         cls.main = dict(__name__='test_main', __file__=str(ROOT / 'app.py'))
         code = (ROOT / 'app.py').read_text().replace('/opt/huilang/', str(root) + '/')
         with patch.object(threading.Thread, 'start'), patch.object(sys, 'path', list(sys.path)):
@@ -230,6 +231,16 @@ class AdminAPITests(unittest.TestCase):
             self.assertTrue(self.post('firewall/limit/change',json=request).json['ok'])
             change.assert_called_once_with('enable',source='198.51.100.1',confirm_all=False)
             self.assertIn('huilang-firewall-save.service',self.run.call_args.args[0])
+
+    @patch('shutil.which',return_value='/usr/sbin/ufw')
+    def test_firewall_shows_skipped_install_reason(self, which):
+        self.login()
+        self.run.return_value.stdout = 'Status: inactive\n'
+        notice = self.main_dir / 'ufw-setup-warning'
+        self.addCleanup(notice.unlink, missing_ok=True)
+        self.assertEqual(self.post('firewall/list').json['setup_warning'], '')
+        notice.write_text('未能确认 SSH 端口')
+        self.assertEqual(self.post('firewall/list').json['setup_warning'], '未能确认 SSH 端口')
 
     @patch('shutil.which',return_value='/usr/sbin/ufw')
     def test_ufw_rules_and_delete_guards(self, which):

@@ -332,6 +332,10 @@ html.dark #update-status.error { color: #ff9c91; }
 .ops-bar input { flex: 1 1 210px; max-width: 360px; }
 .ops-bar p { margin: 6px 0 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
 .install-card { justify-content: space-between; padding-block: 20px; }
+#cert-log { flex: 1 1 100%; min-width: 0; max-height: 220px; padding: 6px 14px 12px; border-radius: 8px; background: var(--wash); overflow: auto; overflow-wrap: anywhere; }
+#cert-message.cert-error { color: #ce682a; }
+#cert-actions button { white-space: nowrap; }
+#fw-panel .panel-head { flex-wrap: wrap; }
 .tab-strip { padding-block: 0; gap: 20px; }
 .tab-strip button {
   min-height: 46px; cursor: pointer; color: var(--muted); font: inherit; font-size: 14px;
@@ -368,7 +372,8 @@ html.dark #update-status.error { color: #ff9c91; }
 }
 @media (min-width: 961px) {
   #admin-panel td.tenant-label { white-space: normal; min-width: 70px; max-width: 180px; }
-  #admin-panel .tenant-grants { max-width: 140px; }
+  #admin-panel .tenant-grants { width: 155px; }
+  #admin-panel .tenant-grants span { white-space: normal; }
   #admin-panel .row-actions { min-width: 170px; }
   #admin-panel :is(td,th) { padding-inline: 10px; }
   .ops-table th, .ops-table td { padding-inline: 14px; }
@@ -383,6 +388,8 @@ html.dark #update-status.error { color: #ff9c91; }
 @media (max-width: 960px) {
   .console { padding-left: 0; }
   .tenant-grants { justify-content: flex-end; }
+  .tenant-grants span { white-space: normal; }
+  #cert-actions { width: 100%; }
   .tenant-options label { flex: 1 1 100%; }
   .console .topbar { gap: 8px; padding: 6px 12px 6px 6px; min-height: 56px; }
   .tenant-console .topbar { padding-left: 14px; }

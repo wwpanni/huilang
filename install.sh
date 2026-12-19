@@ -53,6 +53,7 @@ if [ "$1" = "uninstall" ]; then
     rm -f /etc/systemd/system/huilang-update.service
     systemctl disable --now huilang-firewall-save.timer huilang-firewall.service || true
     systemctl disable --now huilang-cert-renew.timer >/dev/null 2>&1 || true
+    systemctl stop huilang-cert-renew.service >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/huilang-firewall{,-save}.service /etc/systemd/system/huilang-firewall-save.timer
     rm -f /etc/systemd/system/huilang-cert-renew.service /etc/systemd/system/huilang-cert-renew.timer
     systemctl disable --now huilang-main xray huilang-limit huilang-limit-xray huilang-limit-helper >/dev/null 2>&1 || true
@@ -109,6 +110,9 @@ fi
 if grep -q '^import node_firewall$' "$SRC/app.py" && [ ! -s "$SRC/node_firewall.py" ]; then
     echo 'Incomplete release: node_firewall.py'; exit 1
 fi
+if grep -q 'ufw_setup\.py' "$SRC/deploy.sh" && [ ! -s "$SRC/ufw_setup.py" ]; then
+    echo 'Incomplete release: ufw_setup.py'; exit 1
+fi
 if grep -q '^import billing$' "$SRC/app.py" && [ ! -s "$SRC/billing.py" ]; then
     echo 'Incomplete release: billing.py'; exit 1
 fi
@@ -130,12 +134,33 @@ fi
 if grep -q '^SUBSCRIPTION_DIALOG =' "$SRC/app.py" && [ ! -s "$SRC/subscriptions.html" ]; then
     echo 'Incomplete release: subscriptions.html'; exit 1
 fi
+if grep -q '^import cert_admin$' "$SRC/app.py"; then
+    for file in cert_admin.py tls/setup.sh tls/apply-cert.sh tls/huilang-cert-renew.{service,timer}; do
+        [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
+    done
+fi
 
 bash "$SRC/recovery/install.sh" --preflight
+CERT_MODE=install
 if [ -f /opt/huilang/main/app.py ]; then
     echo -e "${YELLOW}[*] Existing install found -> updating (your data is preserved)${NC}"
+    # Do not request certificates or re-enable a disabled timer on upgrade.
+    CERT_MODE=upgrade
 else
     echo -e "${YELLOW}[*] Fresh install${NC}"
+    echo '申请及续期需要公网 IPv4 和可从公网访问的 TCP 80，云安全组请自行放行。'
+    echo '已启用 UFW 时会尝试放行 80/tcp；跳过后可在「计划任务」中申请。'
+    if [ -z "${HUILANG_AUTO_CERT:-}" ] && [ -t 0 ]; then
+        while true; do
+            read -r -p "是否申请 Let's Encrypt IP 证书？[Y/n] " answer || answer=''
+            case "${answer,,}" in
+                y|yes|'') HUILANG_AUTO_CERT=1; break ;;
+                n|no) HUILANG_AUTO_CERT=0; break ;;
+                *) echo '请输入 y 或 n，直接回车默认申请。' ;;
+            esac
+        done
+    fi
+    export HUILANG_AUTO_CERT="${HUILANG_AUTO_CERT:-1}"
 fi
 
 echo -e "${YELLOW}[*] [1/3] Main panel (xray + hysteria2 + web)${NC}"
@@ -145,7 +170,11 @@ echo -e "${YELLOW}[*] [2/3] Limit multi-tenant panel${NC}"
 bash "$SRC/limit/deploy-limit.sh"
 
 echo -e "${YELLOW}[*] [3/3] Panel HTTPS certificate${NC}"
-bash "$SRC/tls/setup.sh" || true
+if [ -f "$SRC/cert_admin.py" ]; then
+    bash "$SRC/tls/setup.sh" "$CERT_MODE" || echo '[!] 证书配置未完成，安装将继续。请到「计划任务」查看状态并重试。'
+elif [ "$CERT_MODE" = install ]; then
+    bash "$SRC/tls/setup.sh" || true
+fi
 bash "$SRC/recovery/install.sh"
 
 cat > /usr/local/bin/huilang <<EOF

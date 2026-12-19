@@ -7,7 +7,7 @@
 - 主面板 `huilang-main`（root 运行，随机端口 + 随机路径）
 - 多租户（Limit）面板 `huilang-limit`（非 root 用户 `limitpanel`）
 - 防火墙快照服务 `huilang-firewall.service`
-- 面板 HTTPS 证书：自动申请 Let's Encrypt IP 证书，并通过 `huilang-cert-renew.timer` 自动续期
+- 面板 HTTPS 证书：可选申请 Let's Encrypt IP 证书，成功后通过 `huilang-cert-renew.timer` 自动续期
 - 命令 `huilang`（更新/卸载入口）
 
 > 这是基于 Hive v1.1.3 改名而来的 HuiLang 分支。**请只在全新系统上安装**；如果机器上已有旧版 Hive，请先运行旧版的卸载命令或重置系统，避免旧单元继续占用端口。
@@ -24,6 +24,7 @@
   - 启用 Limit 后，为各租户授权来源放行其实际登录入口 TCP 端口，而非共享端口；
   - 创建节点后按需放行实际监听端口。无需预开 `443` 或整段租户端口。面板只管理本机 UFW，不会修改云安全组。
 - 内核支持网络命名空间（`unshare --net`），系统使用 `iptables`/`ip6tables`；不要启用原生的 `nftables.service`（脚本会检测并拒绝）。
+- **安装和升级默认自动开启 UFW**。先确认能使用云控制台，并保留当前 SSH 会话。请事先为其他业务核对放行规则：启用后，默认拒绝未放行的入站连接，不会把机器上所有监听端口都放开。
 - 把代码放到你的 GitHub 仓库 `wwpanni/huilang` 的 `main` 分支，或者按下面“方式 B”直接上传源码。
 
 ## 2. 方式 A：发布到 GitHub 后一键安装
@@ -47,6 +48,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/wwpanni/huilang/main/install
 
 全新安装时如果终端可交互，会依次提示：
 
+- 是否申请 Let's Encrypt IP 证书：回车默认申请，输入 `n` 跳过；已设置 `HUILANG_AUTO_CERT` 时不再询问；
 - 面板用户名：留空随机生成；
 - 面板密码：至少 8 位，输入时不显示；留空随机生成；
 - 面板登录路径：一个路径段（例如 `/panel`），留空随机生成；
@@ -54,7 +56,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/wwpanni/huilang/main/install
 
 更新已有安装时会保留原来的用户名、密码、路径和端口，不会重复询问；非交互环境自动使用随机值。
 
-安装完成后终端会打印主面板的 `https://<IP>:<端口><随机路径>/login`、用户名和密码。安装器会自动为服务器公网 IP 申请 Let's Encrypt 证书（约 6 天有效，自动续期）；Let's Encrypt 账户邮箱默认使用 `admin@huilang.me`，可用 `HUILANG_ACME_EMAIL` 覆盖。证书申请成功后，浏览器不会再提示自签证书警告；如果申请失败（例如 80 端口不可达），面板保留自签证书并会打印警告。
+安装完成后终端会打印主面板的 `https://<IP>:<端口><随机路径>/login`、用户名和密码。非交互式全新安装默认申请证书，设置 `HUILANG_AUTO_CERT=0` 可以跳过。跳过或首次申请失败时保留自签证书；请先用可信方式核对证书。正常升级只更新证书工具和服务定义，不重新申请，也不改变现有定时器开关。
 
 ## 3. 方式 B：还没推 GitHub 时，直接上传源码安装
 
@@ -68,11 +70,13 @@ cd /root/huilang
 bash recovery/install.sh --preflight
 bash deploy.sh
 bash limit/deploy-limit.sh
-bash tls/setup.sh
+# 首次安装默认申请；若要跳过，改成 HUILANG_AUTO_CERT=0 bash tls/setup.sh
+# 已有安装升级时应改成 bash tls/setup.sh upgrade
+bash tls/setup.sh || echo '请检查证书状态，继续配置防火墙快照'
 bash recovery/install.sh
 ```
 
-这几步的作用和 `install.sh` 完全一致，只是不下载 GitHub 压缩包。之后如果仓库已发布，可以补装 `huilang` 更新命令：
+这种方式使用上传的本地代码，不会下载 GitHub 压缩包，也不会弹出证书选择提示。之后如果仓库已发布，可以补装 `huilang` 更新命令：
 
 ```bash
 cat > /usr/local/bin/huilang <<'EOF'
@@ -82,11 +86,12 @@ EOF
 chmod +x /usr/local/bin/huilang
 ```
 
-如果仓库暂时没有发布，后续更新就重新上传新源码并重复上面的五条 `bash` 命令；已有节点、用户、租户、面板端口、路径和凭据都会保留。
+如果仓库暂时没有发布，后续更新就重新上传新源码并重复上面的步骤，注意将证书步骤替换为 `bash tls/setup.sh upgrade`。已有节点、用户、租户、面板端口、路径和凭据都会保留。
 
 ### 证书申请说明
 
-- 默认使用 Let's Encrypt 的 **IP 证书**（不需要域名），由 acme.sh 通过 HTTP-01 申请，有效期约 160 小时（约 6.6 天），由 `huilang-cert-renew.timer` 每 6 小时检查并自动续期。
+- 在「计划任务 → 面板 IP 证书」检查类型、签发机构、当前和绑定 IP、有效期、续期状态与日志。跳过安装后可点击「一键申请 IP 证书」。申请成功后两个面板共用新证书，运行中的面板会短暂重启。若显示「未开启」或「运行异常」，核对日志后可点「开启自动续期」。
+- Let's Encrypt **IP 证书**无需域名，由 acme.sh 通过 HTTP-01 申请，有效期约 160 小时。`huilang-cert-renew.timer` 每 6 小时检查一次（最多随机延迟 10 分钟），剩余不超过 3 天才续签。「立即检查续期」使用相同条件；「重新申请」用于需要重新签发的场景，当前有效证书签发未满 36 小时不能重复申请。两次签发尝试至少间隔 10 分钟。
 - Let's Encrypt 账户邮箱默认使用 `admin@huilang.me`。需要更换时可以预先设置环境变量（会同时用于安装和后续续期）：
 
   ```bash
@@ -95,7 +100,7 @@ chmod +x /usr/local/bin/huilang
 
 - 如果暂时不想申请证书，可用 `HUILANG_AUTO_CERT=0` 跳过（面板继续使用自签证书）。跳过后可随时重新运行 `bash tls/setup.sh`。
 - 证书申请失败时不会中断安装：面板继续使用自签证书，安装输出会打印失败原因。最常见的原因是云安全组没有放行 `80/tcp`，或系统里有其他程序占用了 80 端口。日志在 `/var/log/huilang/huilang-cert-issue.log`，旧版的 `/var/log/huilang-cert-issue.log` 只统计、不移动或删除。
-- 申请成功后，**请保持 80/tcp 对公网可访问**；如果关闭 80，证书到期后将无法自动续期，浏览器会重新提示证书不受信任。ufw 中的 `80/tcp` 规则由 installer 自动添加（如果 ufw 已启用）。
+- 申请与续期需要本机 TCP 80 空闲且公网可访问。本机端口空闲不代表云安全组已放行。首次申请和手动重新申请时，若 UFW 已启用且没有对应规则，将尝试添加 IPv4 放行；不会覆盖已有的来源限制，续期检查也不会主动重开手动关闭的端口。签发或校验失败保留原证书，应用失败尝试回滚。若定时器未启用且已选择跳过安装，下面检查结果为 `inactive` 属正常现象。
 
 ## 4. 安装后检查
 
@@ -126,11 +131,21 @@ openssl x509 -in /opt/huilang/main/tls.crt -noout -issuer -enddate
 4. 全新安装时，默认没有节点或代理用户。「节点管理 → VLESS-REALITY / Hysteria2 → 安装节点」后，在「用户管理」创建并绑定用户。Hysteria2 在绑定首位可用用户前显示「待绑定用户」；
 5. 需要多租户时，开启「租户」总开关，点击「创建租户」，按有效期设置每月配额或不限时总配额，并勾选允许创建的协议。租户登录后直接在首页安装获准的节点，不需要单独绑定用户。
 
-**验证节点授权与防火墙**：新租户默认没有新增权限。可先只选 Hysteria2，确认空租户首页只显示流量和 Hysteria2；然后用「创建权限」修改并刷新租户首页。旧租户保留原有权限。撤销权限只阻止新增，不停用或删除已有节点。
+**验证租户管理**：使用 HTTPS 登录管理端，开启租户服务，在「租户」点击「查看面板」。浏览器必须允许新标签页，且能访问该租户的独立入口。授权通过 POST 交接，60 秒内只可使用一次，进入后有效 15 分钟。面板没有额外身份提示，租户本人登录不受影响。退出管理端将撤销本次登录签发的授权。通过 `journalctl -u huilang-main -u huilang-limit -g HUILANG-DELEGATION` 查看后台操作记录。
 
-在「安全 → 防火墙 → 开放端口」或 `ufw status numbered` 核对节点备注和创建者。VLESS-REALITY 放行 TCP，Hysteria2 放行 UDP。自动规则面向所有来源；如要限制来源，请先核对云安全组。已有手动端口规则不会自动放宽。主面板如提示 UFW 同步失败，节点可能已经保存，请不要重复创建；租户安装失败会尝试回滚。删除节点后请检查手动修改的规则和云安全组。
+**验证创建权限**：新租户默认未勾选协议。每种协议的上限默认 2 个，可在「创建权限」分别设置 0–1000。未勾选或设为 0 不能新增。旧租户保留已有节点和授权；没有上限记录时按默认值计算。调低上限不删除已有节点。两种协议均可用 `21000–21999`、`30000–30999`。同号 TCP 和 UDP 可以共存，同协议不可重复。暂停、到期、超额不释放端口和名额，删除才释放。
+
+**验证 UFW 自动开启**：运行 `ufw status numbered`，确认显示 `Status: active`，另开一个 SSH 会话并登录主面板验证，成功后再退出原会话。安装器按实际 SSH 服务或 `ssh.socket` 的监听端口和地址族放行 SSH，主面板放行 IPv4 TCP 端口。新添加的管理端口规则允许该地址族的所有来源，建议核实访问后限制为自己的管理 IP。已启用 UFW 的服务器升级时保留现有管理规则，不重置防火墙。
+
+若 SSH 无法确认、存在来源限制或自定义过滤规则，或运行中的租户服务没有可核实的托管入口策略，安装器不强制开启 UFW。请查看安装输出或「安全 → 防火墙」的上次安装提示，核对 `ufw show added` 和实际管理入口后再处理。不会直接开放租户共享端口。启用后若规则校验失败，安装器会尝试停用本次开启的 UFW 并撤销本次新增的放行规则。若提示回退未确认，请立即通过保留的 SSH 会话或云控制台检查。
+
+**验证节点防火墙**：在「安全 → 防火墙 → 开放端口」或 `ufw status numbered` 核对 `HL` 备注、协议和创建者。确认对应服务监听后，VLESS-REALITY 放行 TCP，Hysteria2 放行 UDP。自动规则面向所有来源，请按需要限制云安全组。暂停、删除、租户到期或超额会撤回对应托管规则，不关闭单个租户的登录入口。恢复时不启动手动暂停的节点。关闭租户总开关会暂停整个租户服务。
+
+只有安装和升级会尝试自动启用 UFW，节点操作和后台轮询不会更改防火墙开关。UFW 未启用或同步失败时，节点配置仍可保存，请勿重复创建。后台在启动、配置变化及约每分钟核对一次，也可点击「同步节点端口」触发核对；租户端在下次采集时处理。只有带标记且仍与记录一致的托管规则会被撤回。手动规则、修改过的备注和无法确认归属的旧规则需自行检查，撤回托管规则不保证端口已无法从外网访问。
 
 ## 5. 更新与卸载
+
+> **升级前检查 UFW。** 如果原来未启用，升级会在核对管理入口后尝试开启。请事先确认其他业务和云安全组规则。若正在使用 HuiLang 的 IP 证书自动续期，首次开启 UFW 时会核对并保留 HTTP-01 所需的 IPv4 `80/tcp`；不覆盖原有限制，不重新申请证书，也不更改续期定时器。
 
 > **升级前检查：端口转发已下线。** 若仍在使用旧版 TCP/UDP 中转，请先迁移业务。完整升级会停用面板生成的中转监听，不影响租户登录入口的内部重定向。主面板保留原规则清单，租户旧规则在写入数据时归档，已计入本期的用量保留至正常重置。升级后核对「安全 → 防火墙」中的监听端口及放行规则。只自动撤回可确认归属的托管规则；租户侧在服务启动同步时处理。手动规则、改过备注的规则及云安全组需自行检查。
 
@@ -163,7 +178,7 @@ huilang
 **更新到指定版本**（仅在 GitHub 已创建对应标签时可用，修改页面版本号不会自动创建标签）：
 
 ```bash
-huilang v1.1.10
+huilang v1.1.11
 ```
 
 如果提示 `huilang: command not found`，可重新运行[一键安装命令](#2-方式-a发布到-github-后一键安装)更新到 `main`。更新完成后执行 `systemctl is-active huilang-main xray`，两项都应显示 `active`。如已开启 Limit，再检查 `systemctl is-active huilang-limit`。刷新原面板地址，确认版本号和用户、节点、流量数据。
@@ -242,7 +257,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/wwpanni/huilang/main/install
 - 本副本已经修复两个上游细节：
   - `panel_auth.json` 缺失时不再回退到 `admin/admin`，而是拒绝登录；更新时如果该文件缺失，安装器会生成并打印新的随机凭据。
   - Limit 面板运行时不再调用 `api.ipify.org`；公网 IP 由安装器写入 `/opt/huilang/limit/server_ip`。
-- 自动申请证书会从 `https://raw.githubusercontent.com/acmesh-official/acme.sh/master/acme.sh` 下载 acme.sh（未固定版本哈希），并访问 Let's Encrypt（ACME + HTTP-01 的 80 端口）；之后 `huilang-cert-renew.timer` 也会定期访问 Let's Encrypt 续期。
+- 申请证书会优先复用已有且支持证书配置档的 acme.sh；否则从官方仓库下载 3.1.8 并核对 SHA-256。使用独立的 `/opt/huilang/main/.acme-ip` 目录，不会批量续签其他域名。请妥善保护其中的账号数据和私钥。
 - 安装脚本仍会访问 `api.ipify.org`、`ipv4.icanhazip.com`、`ifconfig.me` 来探测公网 IP，并从 GitHub/PyPI/系统软件源下载依赖；这些服务会看到 VPS 的公网 IP，但脚本不会上传面板密码、节点配置或流量数据。
 - 主面板以 root 运行，并可以管理系统服务和防火墙，请务必使用强密码、限制面板端口的来源 IP，并保护好 `/opt/huilang/main/panel_auth.json`。
 - 建议定期备份：`/opt/huilang`、`/usr/local/etc/xray`、`/etc/hysteria`、`/etc/systemd/system/huilang-*`。

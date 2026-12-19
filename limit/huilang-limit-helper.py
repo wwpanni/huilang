@@ -96,6 +96,34 @@ def _iptables_redir(base, ports):
     return 0, 'ok', ''
 
 
+def _node_key(port, proto):
+    if proto not in ('tcp', 'udp') or not node_firewall.tenant_port(port):
+        raise ValueError('invalid tenant node port')
+    return port, proto
+
+
+def _node_status(rows):
+    # Return only results for supplied tenant keys. Do not send the panel any
+    # process IDs, host ACLs, main configuration or other service details.
+    if not isinstance(rows, list) or len(rows) > 128:
+        raise ValueError('invalid node batch')
+    expected, labels = {}, {}
+    for port, proto, unit, comment in rows:
+        key = _node_key(port, proto)
+        prefix = 'huilang-limit-' + ('xray@' if proto == 'tcp' else 'hysteria@')
+        if not unit.startswith(prefix) or not UNIT_RE.fullmatch(unit) or not unit.endswith('.service'):
+            raise ValueError('invalid node service')
+        expected[key] = unit
+        labels[key] = comment
+    state, rules = node_firewall.state()
+    data = {'state': state}
+    if state == 'active':
+        observed = node_firewall.observed(rules, tenant=True)
+        data['seen'] = [key for key, comment in labels.items() if (*key, comment) in observed]
+        data['ready'] = sorted(node_firewall.ready_ports(expected, tenant=True))
+    return 0, data, ''
+
+
 def handle(req):
     op = req.get("op")
     if os.path.exists("/opt/huilang/limit/.paused"):
@@ -111,6 +139,11 @@ def handle(req):
             args.append("--now")
         args.append(unit)
         return _run(args)
+    if op == 'node_reserved':
+        port, proto = _node_key(req.get('port'), req.get('proto'))
+        return 0, port in node_firewall.main_ports(proto), ''
+    if op == 'node_status':
+        return _node_status(req.get('nodes'))
     if op == "ufw":
         with node_firewall.lock():
             node_firewall.change(req.get('action'), req.get('port'), req.get('proto'),

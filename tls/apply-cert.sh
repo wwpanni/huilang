@@ -1,6 +1,6 @@
 #!/bin/bash
 # Install the newly issued panel certificate for both HuiLang panels and
-# reload their TLS listeners. Called by acme.sh after issuance and renewal.
+# reload their TLS listeners. Called only after validation or on rollback.
 set -euo pipefail
 
 MAIN=/opt/huilang/main
@@ -17,11 +17,17 @@ chmod 644 "$MAIN/tls.crt"
 chmod 600 "$MAIN/tls.key"
 
 if id limitpanel >/dev/null 2>&1 && [ -d "$LIMIT" ]; then
-    install -m 644 -o limitpanel -g limitpanel "$MAIN/tls.crt" "$LIMIT/tls.crt"
-    install -m 600 -o limitpanel -g limitpanel "$MAIN/tls.key" "$LIMIT/tls.key"
+    install -T -m 644 -o limitpanel -g limitpanel "$MAIN/tls.crt" "$LIMIT/tls.crt"
+    install -T -m 600 -o limitpanel -g limitpanel "$MAIN/tls.key" "$LIMIT/tls.key"
 fi
 
-# try-restart only reloads services that are currently running; a paused
-# Limit panel stays paused.
-systemctl try-restart huilang-main.service >/dev/null 2>&1 || true
-systemctl try-restart huilang-limit.service >/dev/null 2>&1 || true
+# Try-restart keeps a deliberately stopped service stopped. If a restart
+# itself failed, rollback must also recover it with the previous key pair.
+for service in huilang-main.service huilang-limit.service; do
+    if [[ "$service" == huilang-limit.service && -e "$LIMIT/.paused" ]]; then continue; fi
+    if [[ "${1:-}" == rollback ]] && systemctl is-failed --quiet "$service"; then
+        systemctl restart "$service"
+    else
+        systemctl try-restart "$service"
+    fi
+done

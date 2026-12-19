@@ -283,7 +283,65 @@ async function changeHost(btn, path, payload, refresh, question) {
 
 // 计划任务：定时器实际运行在服务器，页面仅在可见时刷新执行结果。
 let taskTab = 'list', taskData, taskRequest = 0, taskTimer;
-const taskNames = {disk_cleanup:'磁盘清理',firewall_save:'保存防火墙快照', cert_renew:'检查证书续期', install_fail2ban:'安装 Fail2ban',uninstall_fail2ban:'卸载 Fail2ban'};
+const taskNames = {disk_cleanup:'磁盘清理',firewall_save:'保存防火墙快照', cert_renew:'检查证书续期', cert_issue:'申请 IP 证书', cert_enable:'开启自动续期', install_fail2ban:'安装 Fail2ban',uninstall_fail2ban:'卸载 Fail2ban'};
+const issueNote = '需要公网 IPv4、本机 TCP 80 空闲、云安全组允许公网访问 80/tcp。若 UFW 已启用且没有对应限制，将放行 IPv4 TCP 80。成功后替换面板证书、重启面板并开启自动续期。';
+let certNumber = 0, certBusy = false;
+async function loadCertificate() {
+  const generation = ++certNumber;
+  try {
+    const d = await adminRequest('cert/status');
+    if (generation !== certNumber) return;
+    const pending = taskData?.tasks.some(t => t.kind.startsWith('cert_') &&
+      (t.status === 'running' || (t.enabled && t.schedule === 'now')));
+    certBusy = d.busy || !!pending;
+    const types = {letsencrypt:"Let's Encrypt IP", self_signed:'自签名证书',other:'其他证书',unknown:'无法识别证书'};
+    const auto = {enabled:'已开启',disabled:'未开启',error:'运行异常'};
+    const port = {free:'空闲',busy:'已占用',unknown:'未知'};
+    const status = d.installed ? (d.valid ? '正常' : '已过期或尚未生效') :
+      d.type === 'letsencrypt' ? '证书与当前 IP 不匹配' : types[d.type];
+    setT('cert-state',certBusy ? '任务处理中…' : status);
+    $('cert-state').className = 'tag ' + (d.valid && d.installed ? 'status-run' : 'status-pause');
+    setT('cert-details', `${types[d.type] || '未知类型'} · 签发机构：${d.issuer || '未知'} · 绑定 IP：${d.bound_ip || '无'} · 服务器 IP：${d.ip || '未检测到公网 IPv4'}`);
+    const hours = Math.floor(d.remaining / 3600);
+    const left = d.remaining === 0 ? '已到期' : hours ? `${Math.floor(hours/24)} 天 ${hours%24} 小时` : '不足 1 小时';
+    setT('cert-expiry', d.expires ? `到期：${d.expires}（服务器时间） · ${d.remaining ? '剩余 ' : ''}${left}` : '到期时间未知');
+    setT('cert-auto', `自动续期：${auto[d.auto_renew] || '未知'} · 本机 TCP 80：${port[d.port80] || '未知'}（公网可达性需另行确认）`);
+    const latest = d.last_renewal && d.last_renewal !== d.last_result ? ` 最近续期：${d.last_renewal}` : '';
+    setT('cert-message', (d.error || d.last_result || (d.installed ? '启用后每 6 小时检查一次，剩余不超过 3 天时续签。' : '申请成功后自动开启续期。')) + latest);
+    $('cert-message').classList.toggle('cert-error',!!d.error);
+    $('cert-log').replaceChildren(...(d.logs.length ? d.logs : ['暂无证书记录']).map(line => element('p',line)));
+    $('cert-issue').hidden = false;
+    $('cert-issue').disabled = certBusy || !d.ip || d.port80 !== 'free';
+    $('cert-issue').className = d.installed ? 'btn-sm-reset' : 'btn-sm';
+    setT('cert-issue', d.installed ? '重新申请' : '一键申请 IP 证书');
+    $('cert-renew').hidden = !d.installed;
+    $('cert-enable').hidden = !d.installed || d.auto_renew === 'enabled';
+    $('cert-enable').disabled = $('cert-renew').disabled = certBusy;
+  } catch (e) {
+    if (generation !== certNumber) return;
+    setT('cert-state','读取失败'); setT('cert-message',e.message);
+    for (const id of ['cert-issue','cert-renew','cert-enable']) $(id).disabled = true;
+    for (const id of ['cert-auto','cert-expiry','cert-details','cert-log']) setT(id,'');
+  }
+}
+$('cert-refresh').onclick = loadCertificate;
+$('cert-more').onclick = () => {
+  const log = $('cert-log'); log.hidden = !log.hidden;
+  $('cert-more').setAttribute('aria-expanded',String(!log.hidden));
+  setT('cert-more', log.hidden ? '查看日志' : '收起日志');
+};
+for (const [id, question] of [['issue',issueNote + ' 确认申请？'], ['renew','立即检查有效期，剩余不超过 3 天时才实际续签。继续？'], ['enable','开启面板证书自动续期定时器？']]) {
+  $('cert-' + id).onclick = async e => {
+    if (certBusy || !confirm(question)) return;
+    certBusy = true; ++certNumber;
+    for (const key of ['issue','renew','enable']) $('cert-' + key).disabled = true;
+    try {
+      const data = await adminRequest('tasks/change',{action:'add',kind:'cert_' + id,schedule:'now'});
+      showToast(data.msg,false); taskTab = 'list';
+    } catch (err) { showToastErr(err.message); }
+    finally { certBusy = false; await loadTasks(); }
+  };
+}
 const cleanupNames = {locks:'过期登录记录',temp:'面板临时文件',cert:'证书申请日志'};
 const packageTasks = ['install_fail2ban','uninstall_fail2ban'];
 const removalWarning = '卸载 Fail2ban 将停止所有防护规则并可能解除动态封禁。保留配置，不移除依赖。确认继续？';
@@ -306,6 +364,7 @@ function taskButtons(t) {
   const finished = !recurring && ['failed','success'].includes(t.status);
   function add(action,label,style,question) {
     const data = {action,id:t.id};
+    if (t.kind === 'cert_issue' && action === 'run') question += '\n' + issueNote;
     if (t.kind === 'uninstall_fail2ban' && (action === 'run' || (action === 'toggle' && !t.enabled))) {
       question = (question || '重新启用此计划？') + '\n' + removalWarning;
       data.confirm_uninstall = true;
@@ -357,8 +416,10 @@ async function loadTasks() {
     taskData = data;
     renderTasks();
   } catch (e) {
+    if (taskRequest !== number) return;
     setT('task-clock', '刷新失败：' + e.message);
   }
+  loadCertificate();
   const busy = taskData?.tasks.some(t => t.status === 'running' || (t.enabled && t.schedule === 'now'));
   taskTimer = setTimeout(() => {
     if (!$('tasks-panel').hidden && !document.hidden) loadTasks();
@@ -379,17 +440,18 @@ function taskFields() {
   const kind = $('kind-select').value;
   const schedule = $('schedule-select');
   const onceOnly = packageTasks.includes(kind);
+  const immediate = ['cert_issue','cert_enable'].includes(kind);
   $('task-cleanup').hidden = $('task-cleanup').disabled = kind !== 'disk_cleanup';
-  for (const opt of schedule.options) opt.disabled = onceOnly && ['daily','weekly'].includes(opt.value);
+  for (const opt of schedule.options) opt.disabled = immediate ? opt.value !== 'now' : onceOnly && ['daily','weekly'].includes(opt.value);
   if (schedule.selectedOptions[0].disabled) schedule.value = 'now';
   const at = $('task-at');
   at.type = schedule.value === 'once' ? 'datetime-local' : 'time';
   at.parentElement.hidden = at.disabled = schedule.value === 'now';
   const day = $('task-weekday');
   day.parentElement.hidden = day.disabled = schedule.value !== 'weekly';
-  const description = {disk_cleanup:'系统每小时已做基础维护。额外任务按执行时的保留策略清理。',install_fail2ban:'安装将启动 Fail2ban 并设置开机自启。',uninstall_fail2ban:'卸载将停止防护，保留配置。'};
+  const description = {disk_cleanup:'系统每小时已做基础维护。额外任务按执行时的保留策略清理。',install_fail2ban:'安装将启动 Fail2ban 并设置开机自启。',uninstall_fail2ban:'卸载将停止防护，保留配置。',cert_issue:issueNote,cert_enable:'需要已安装当前 IP 的证书。',cert_renew:'仅剩余有效期不超过 3 天时才续签。'};
   setT('task-help', (description[kind] || '') +
-    '按服务器时间运行，精度为分钟。' + (taskData ? '当前：' + taskData.now + ' ' + taskData.timezone : ''));
+    (immediate ? '仅支持立即执行。' : '按服务器时间运行，精度为分钟。' + (taskData ? '当前：' + taskData.now + ' ' + taskData.timezone : '')));
 }
 function openTaskDialog() {
   $('task-form').reset(); taskFields();
@@ -399,6 +461,8 @@ $('kind-select').onchange = $('schedule-select').onchange = taskFields;
 $('task-form').onsubmit = e => {
   e.preventDefault();
   const payload = {action:'add',...Object.fromEntries(new FormData(e.target))};
+  if (payload.kind === 'cert_issue' && !confirm(issueNote + ' 确认申请？')) return;
+  if (payload.kind === 'cert_enable' && !confirm('开启面板证书自动续期定时器？')) return;
   if (payload.kind === 'disk_cleanup') {
     payload.items = new FormData(e.target).getAll('items');
     if (!payload.items.length) return showToastErr('请至少选择一项清理内容');
@@ -719,6 +783,8 @@ $('limit-form').onsubmit = e => {
 
 let fwTab = 'ports', fwRequest = 0;
 document.addEventListener('click', e => {
+  if (e.target.id === 'fw-reconcile') return changeHost(e.target,'firewall/reconcile',{},loadFirewall,
+    '按运行状态核对节点端口：恢复缺失的托管放行规则，清理已停用节点的托管规则。不会启用 UFW 或覆盖手动规则。继续？');
   const button = e.target.closest('#fw-tabs button');
   if (button) { fwTab = button.dataset.tab; loadFirewall(); }
 });
@@ -757,6 +823,7 @@ async function loadFirewall() {
     if (!d) messages.push('UFW 读取失败：' + ufw.reason.message);
     else if (FW.off) messages.push(d.state === 'inactive' ? 'UFW 未启用' : 'UFW 未安装');
     else messages.push(`UFW 已启用 · 当前 IP：${FW.ip} · 面板端口：${FW.port}`);
+    if (d?.setup_warning) messages.push('上次安装或升级：' + d.setup_warning);
     allow.disabled = FW.off;
     if (tab === 'blocked') {
       $('fw-block').hidden = FW.off;

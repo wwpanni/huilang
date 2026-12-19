@@ -29,6 +29,21 @@
     </div>
   </div>
   <div class="ops-note" id="task-clock"></div>
+  <div class="ops-bar install-card" id="cert-card">
+    <div class="ops-copy">
+      <strong>面板 IP 证书</strong><span class="tag" id="cert-state">正在检查…</span>
+      <p id="cert-details"></p><p id="cert-expiry"></p>
+      <p id="cert-auto"></p><p id="cert-message" role="status"></p>
+    </div>
+    <div class="ops-actions" id="cert-actions">
+      <button type="button" class="btn-sm" id="cert-issue" hidden>一键申请 IP 证书</button>
+      <button type="button" class="btn-sm" id="cert-renew" hidden>立即检查续期</button>
+      <button type="button" class="btn-sm-reset" id="cert-enable" hidden>开启自动续期</button>
+      <button type="button" class="btn-sm-reset" id="cert-more" aria-expanded="false" aria-controls="cert-log">查看日志</button>
+      <button type="button" class="btn-sm-reset" id="cert-refresh">刷新状态</button>
+    </div>
+    <div id="cert-log" hidden tabindex="0"></div>
+  </div>
   <div class="ops-bar install-card">
     <div><strong>Fail2ban</strong><p id="install-info">正在检查安装状态…</p></div>
     <div class="ops-actions">
@@ -53,6 +68,8 @@
           <select name="kind" id="kind-select">
             <option value="firewall_save">保存防火墙快照</option>
             <option value="cert_renew">检查面板证书续期</option>
+            <option value="cert_issue">申请或重新申请 IP 证书</option>
+            <option value="cert_enable">开启 IP 证书自动续期</option>
             <option value="disk_cleanup">磁盘清理</option>
             <option value="install_fail2ban">安装 Fail2ban</option>
             <option value="uninstall_fail2ban">卸载 Fail2ban（保留配置）</option>

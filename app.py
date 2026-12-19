@@ -13,17 +13,19 @@ See README.md.
 
 import json, os, functools, datetime, subprocess, uuid, shutil, secrets, sys, threading, time, re, hashlib, hmac, socket
 import base64
+import contextlib
 import ipaddress
 import tempfile
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 sys.path.insert(0, os.path.dirname(__file__))
-from flask import Flask, Blueprint, request, session, redirect, url_for, render_template_string, jsonify
+from flask import Flask, Blueprint, g, request, session, redirect, url_for, render_template_string, jsonify
 import sqlite3
 import billing
 import traffic_store
 import fail2ban_admin
 import panel_tasks
+import cert_admin
 import panel_update
 import access_log
 import limit_firewall
@@ -145,7 +147,7 @@ app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
 def _security_headers(resp):
     if os.path.exists(TLS_CRT_FILE):
         resp.headers["Strict-Transport-Security"] = "max-age=31536000"
-    if request.endpoint in ('subscription_feed', 'panel.user_subscription'):
+    if request.endpoint in ('subscription_feed', 'panel.user_subscription', 'panel.admin_view'):
         resp.headers['Cache-Control'] = 'private, no-store'
         resp.headers['Referrer-Policy'] = 'no-referrer'
         resp.headers['X-Robots-Tag'] = 'noindex, nofollow'
@@ -263,18 +265,28 @@ def _limit_sync_ports(ts):
         raise RuntimeError(result.get('err') or 'Limit port sync failed')
 
 
-def _limit_update(mutator, *, sync_ports=False):
+@contextlib.contextmanager
+def _tenant_lock():
+    """Use the very same lock as Limit, including for main-node reservations."""
     import fcntl
-    try:
-        os.makedirs(LIMIT_DATA_DIR, exist_ok=True)
-        # Both workers must be able to lock this inode, even if the root panel
-        # creates it first with UMask=0077. The data directory is setgid limitpanel.
-        lk = os.fdopen(os.open(LIMIT_LOCK_PATH, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o660), 'r+')
-    except Exception as e:
-        return False, str(e)
-    try:
+    os.makedirs(LIMIT_DATA_DIR, exist_ok=True)
+    # The setgid data directory supplies the group even under UMask=0077.
+    with os.fdopen(os.open(LIMIT_LOCK_PATH, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o660), 'r+') as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
         os.fchmod(lk.fileno(), 0o660)
+        yield
+
+
+def _limit_update(mutator, *, sync_ports=False):
+    try:
+        with _tenant_lock():
+            return _limit_update_locked(mutator, sync_ports)
+    except Exception as e:
+        return False, str(e)
+
+
+def _limit_update_locked(mutator, sync_ports):
+    try:
         ts = _limit_load(strict=True)
         res = mutator(ts)
         # Do not reuse a predictable temporary file in the shared directory.
@@ -298,11 +310,6 @@ def _limit_update(mutator, *, sync_ports=False):
         return True, res
     except Exception as e:
         return False, str(e)
-    finally:
-        try:
-            fcntl.flock(lk, fcntl.LOCK_UN); lk.close()
-        except Exception:
-            pass
 
 def _limit_load(*, strict=False):
     try:
@@ -345,6 +352,7 @@ def _limit_panel_port():
 
 def _alloc_panel_port(ts, base_port):
     used = {int(t.get("panel_port", 0)) for t in ts if t.get("panel_port")}
+    used.update(node_firewall.main_ports('tcp', os.path.dirname(CONFIG_PATH)))
     for _ in range(300):
         p = secrets.randbelow(10000) + 40000
         if p == int(base_port or 0) or p in used:
@@ -391,6 +399,20 @@ def _protocols_from_form():
     return [k for k in TENANT_PROTOCOLS if k in values]
 
 
+def _tenant_limits(t, *, from_form=False):
+    existing = t.get('node_limits', {})
+    result = {}
+    for kind in TENANT_PROTOCOLS:
+        value = existing.get(kind, 2) if isinstance(existing, dict) else 0
+        if from_form and 'limit_' + kind in request.form:
+            fields = request.form.getlist('limit_' + kind)
+            if len(fields) != 1 or not re.fullmatch(r'[0-9]{1,4}', fields[0]) or int(fields[0]) > 1000:
+                raise ValueError('每种协议的节点上限必须为 0–1000 的整数')
+            value = int(fields[0])
+        result[kind] = value if type(value) is int and 0 <= value <= 1000 else 0
+    return result
+
+
 def _limit_view():
     out = []
     host = _limit_host()
@@ -399,6 +421,7 @@ def _limit_view():
         out.append({"id": t.get("id", ""), "name": t.get("name", ""), "path": t.get("path", ""),
                     "user": t.get("user", ""), "pass": t.get("pass", ""), "port": pp,
                     "allowed_protocols": _tenant_protocols(t),
+                    "limits": _tenant_limits(t), "counts": {k: len(t.get(k, [])) for k in TENANT_PROTOCOLS},
                     "addr": _limit_login_url(host, pp, t.get('path')),
                     **billing.admin_usage(t, human_bytes)})
     return out
@@ -1178,7 +1201,7 @@ PANEL_HTML = METER_HTML + r"""
         {% for t in tenants %}
         <tr data-tenant="{{ t.id }}" data-level="{{ t.level }}" class="{{ 'paused' if t.exhausted or t.expired else '' }}">
           <td class="tenant-label">{{ t.name }}</td>
-          <td data-label="可创建"><div class="tenant-grants">{% for k in t.allowed_protocols %}<span>{{ protocol_labels[k] }}</span>{% else %}不允许新增{% endfor %}</div></td>
+          <td data-label="可创建"><div class="tenant-grants">{% for k in protocol_labels if k in t.allowed_protocols or t.counts[k] %}<span>{{ protocol_labels[k] }} {{ t.counts[k] }} / {{ t.limits[k] }}{% if k not in t.allowed_protocols %} · 禁止新增{% elif t.counts[k] > t.limits[k] %} · 超限{% endif %}</span>{% else %}不允许新增{% endfor %}</div></td>
           <td class="mono" data-label="入口端口">{% if t.addr %}<a href="{{ t.addr }}" target="_blank" rel="noopener noreferrer" title="打开租户登录页">{{ t.port }} ↗</a>{% else %}{{ t.port }}{% endif %}<small class="limit-route" data-entry="{{ t.port }}"></small></td>
           <td class="mono" data-label="账号">{{ t.user }}</td>
           <td data-label="流量 / 有效期" class="tenant-usage">
@@ -1192,9 +1215,10 @@ PANEL_HTML = METER_HTML + r"""
           <td class="row-state"><span class="tag {{ 'status-pause' if t.exhausted or not t.enabled else 'status-run' }}">{{ t.status }}</span></td>
           <td>
             <div class="row-actions">
+              <button type="button" class="btn-sm" data-view-tenant="{{ t.id }}" onclick="viewTenantPanel(this)">查看面板</button>
               <button type="button" class="btn-sm-reset" data-addr="{{ t.addr }}" onclick="copyText(this.dataset.addr,'已复制地址')">复制地址</button>
               <button type="button" class="btn-sm-reset" data-password="{{ t.pass }}" onclick="copyText(this.dataset.password,'已复制密码')">复制密码</button>
-              <button type="button" class="btn-sm-reset" data-name="{{ t.name }}" data-action="{{ url_for('panel.admin_protocols', tid=t.id) }}" data-grants="{{ t.allowed_protocols|join(',') }}" onclick="openTenantModal(this)">创建权限</button>
+              <button type="button" class="btn-sm-reset" data-name="{{ t.name }}" data-action="{{ url_for('panel.admin_protocols', tid=t.id) }}" data-grants="{{ t.allowed_protocols|join(',') }}" data-vless="{{ t.limits.vless }}" data-hy2="{{ t.limits.hy2 }}" onclick="openTenantModal(this)">创建权限</button>
               <button type="button" class="btn-sm-reset" data-name="{{ t.name }}" data-id="{{ t.id }}" data-gb="{{ t.quota_gb }}" data-used="{{ t.used_gb }}" data-expiry="{{ t.expiry }}"
                 data-expired="{{ 1 if t.expired else 0 }}" data-revision="{{ t.revision }}" data-reset-note="{{ t.reset_note }}" data-last-reset="{{ t.last_reset }}"
                 data-renewal-gb="{{ t.renewal_gb or '' }}" data-renewal-day="{{ t.renewal_day or '' }}" data-next-reset="{{ t.next_reset }}"
@@ -1223,6 +1247,7 @@ PANEL_HTML = METER_HTML + r"""
     <div class="panel-head">
       <span>防火墙</span><span class="count" id="fw-count"></span>
       <span style="flex:1;"></span>
+      <button type="button" class="btn-sm-reset" id="fw-reconcile">同步节点端口</button>
       <button type="button" class="btn-sm-reset" onclick="loadFirewall()">刷新</button>
       <button type="button" class="btn-sm" onclick="allowMyIp()" title="放行当前访问 IP 访问面板端口，避免误删规则把面板锁掉">放行当前 IP</button>
     </div>
@@ -1348,7 +1373,12 @@ PANEL_HTML = METER_HTML + r"""
         <label><input type="checkbox" name="allowed_protocols" value="{{ key }}">{{ label }}</label>
         {% endfor %}
       </fieldset>
-      <div class="hint">可多选。全部不选时，租户不能新建节点。修改权限不会停用或删除已有节点。</div>
+      <div class="form-grid">
+        {% for key, label in protocol_labels.items() %}
+        <div><label for="limit-{{ key }}">{{ label }} 节点上限</label><input id="limit-{{ key }}" name="limit_{{ key }}" type="number" min="0" max="1000" step="1" value="2" inputmode="numeric" required></div>
+        {% endfor %}
+      </div>
+      <div class="hint">未勾选或上限为 0 时不能新增。暂停仍占名额，删除后可再创建。降低上限不会删除已有节点。</div>
       <div class="modal-actions"><button type="button" class="btn-cancel" onclick="closeModals()">取消</button><button id="tenantSubmit" type="submit" class="btn-sm">创建租户</button></div>
     </form>
   </div>
@@ -1777,6 +1807,7 @@ function openTenantModal(button){
   validityPreview(form);
   const allowed = button ? button.dataset.grants.split(',') : [];
   form.querySelectorAll('[name=allowed_protocols]').forEach(el => el.checked = allowed.includes(el.value));
+  for (const key of ['vless','hy2']) form.elements['limit_' + key].value = button ? button.dataset[key] : 2;
   $('tenantModal').classList.add('open');
   form.querySelector('input:enabled').focus();
 }
@@ -1844,6 +1875,29 @@ function genUuidPass(){
         return (cc === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
       });
   $('hp-pass').value = c;
+}
+async function viewTenantPanel(button){
+  // Open during the click, before the asynchronous grant request, for mobile browsers.
+  const tab = window.open('about:blank', '_blank');
+  if (!tab) { showToastErr('请允许弹出新标签页后重试'); return; }
+  tab.opener = null;
+  button.disabled = true;
+  try {
+    const doc = tab.document;
+    doc.title = '正在打开租户面板';
+    doc.body.textContent = '正在打开租户面板…';
+    const meta = doc.createElement('meta');
+    meta.name = 'referrer'; meta.content = 'origin'; doc.head.appendChild(meta);
+    const grant = await adminRequest('admin/view/' + encodeURIComponent(button.dataset.viewTenant));
+    if (tab.closed || tab.document !== doc) return;
+    const form = doc.createElement('form'), ticket = doc.createElement('input');
+    form.method = 'POST'; form.action = grant.action; form.autocomplete = 'off';
+    ticket.type = 'hidden'; ticket.name = 'ticket'; ticket.value = grant.ticket;
+    form.appendChild(ticket); doc.body.appendChild(form); form.submit();
+    form.remove();
+  } catch (err) {
+    tab.close(); showToastErr(err.message || '无法打开租户面板，请重试');
+  } finally { button.disabled = false; }
 }
 function copyText(txt, msg){
   if (!txt) { showToastErr('没有可复制的内容，请检查服务器地址和租户配置'); return; }
@@ -2357,6 +2411,7 @@ def login_required(f):
             return redirect(url_for("panel.login"))
         last = session.get("last_activity", 0)
         if time.time() - last > 3600:
+            _revoke_delegations()
             session.clear()
             return redirect(url_for("panel.login"))
         session["last_activity"] = time.time()
@@ -2452,6 +2507,12 @@ def disk_policy():
 def disk_clean():
     result = disk_admin.run_manual(request.get_json(silent=True))
     return jsonify(ok=True, result=result, msg=result['message'])
+
+
+@panel.route('/cert/status', methods=['POST'])
+@admin_api
+def certificate_status():
+    return jsonify(ok=True, **cert_admin.status())
 
 
 @panel.route('/tasks/list', methods=['POST'])
@@ -2914,6 +2975,8 @@ def _apply_user_change(users):
                 main_err = "Hysteria2 节点 %s 服务重启失败：%s" % (h.get("name") or h.get("id"), err2)
             else:
                 main_err += "；%s 服务重启失败：%s" % (h.get("name") or h.get("id"), err2)
+    if touched:
+        g.node_warning = _ufw_reconcile()
     return main_err is None, main_err
 
 def _prune_user_bindings(users, proto, node):
@@ -3158,18 +3221,22 @@ UFW_TRACK_PATH = "/opt/huilang/main/ufw_ports.json"
 
 def _ufw_desired():
     """Read authoritative lists strictly: a parse error must never mean delete all."""
-    desired = {}
+    desired, units = {}, {}
     inbounds = json.loads(Path(CONFIG_PATH).read_text())['inbounds']
-    for kind, filename in [('vless', DISABLED_INBOUNDS_PATH), ('hy2', HY2_NODES_PATH)]:
-        nodes = json.loads(Path(filename).read_text())
-        if not isinstance(nodes, list):
-            raise ValueError('无法确认节点清单')
-        if kind == 'vless':
-            nodes = [n for n in inbounds + nodes if n.get('protocol') == 'vless']
-        for n in nodes:
-            if n.get('ui_creator'):
-                node_firewall.add_node(desired, kind, n)
-    return desired
+    hy2 = json.loads(Path(HY2_NODES_PATH).read_text())
+    if not isinstance(hy2, list) or not isinstance(inbounds, list):
+        raise ValueError('无法确认节点清单')
+    for n in inbounds:
+        if n.get('ui_creator') and n.get('protocol') == 'vless':
+            node_firewall.add_node(desired, 'vless', n)
+            units[int(n['port']), 'tcp'] = 'xray.service'
+    for n in hy2:
+        if (n.get('ui_creator') and n.get('enabled') and
+                any((u.get('name') or '').strip() and u.get('password') for u in n.get('users') or [])):
+            node_firewall.add_node(desired, 'hy2', n)
+            units[int(n['port']), 'udp'] = HY2_UNIT_NAME.format(id=n['id'])
+    ready = node_firewall.ready_ports(units)
+    return {key: desired[key] for key in ready}, len(ready) < len(desired)
 
 
 def _serialized_ufw(f):
@@ -3182,11 +3249,27 @@ def _serialized_ufw(f):
 
 def _ufw_reconcile():
     try:
+        desired, pending = _ufw_desired()
+        tenant_tracker = Path(LIMIT_DATA_DIR) / 'ufw_ports.json'
+        paused = os.path.exists(LIMIT_PAUSED_FILE) and tenant_tracker.is_file()
+        if not desired and not pending and not paused and not Path(UFW_TRACK_PATH).exists():
+            return
+        reserved = {22, 80, _panel_port(), int(_limit_panel_port() or 0)}
+        reserved.update(int(t.get('panel_port') or 0) for t in _limit_load(strict=os.path.exists(LIMIT_TENANTS_PATH)))
+        protected = {(p, 'tcp') for p in reserved}
         with node_firewall.lock():
-            node_firewall.reconcile(UFW_TRACK_PATH, _ufw_desired(), node_firewall.change)
+            state, rules = _ufw_state()
+            if state != 'active':
+                return 'UFW 未安装或未启用，节点端口未同步。请在「安全 → 防火墙」核对安装提示。'
+            if paused:
+                node_firewall.withdraw_paused(tenant_tracker, rules, protected)
+            node_firewall.reconcile(UFW_TRACK_PATH, desired, node_firewall.change,
+                                    actual=node_firewall.observed(rules), protected=protected)
+        if pending:
+            return '部分节点尚未确认监听，未放行相应端口，稍后自动重试。'
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
         app.logger.exception('UFW reconciliation failed')
-        return '节点变更已保存，但 UFW 未同步，请到「安全 → 防火墙」核对：%s' % exc
+        return '节点 UFW 未完全同步，请到「安全 → 防火墙」核对：%s' % exc
 
 
 def _request_firewall_save():
@@ -3417,6 +3500,7 @@ def login():
                 au, ah = _auth()
                 if au and user == au and _verify_pw(pw, ah) and login_retention.clear(LOGIN_LOCK_PATH, key):
                     session["logged_in"] = True
+                    session['delegate_owner'] = secrets.token_hex(24)
                     session.permanent = True
                     session["last_activity"] = time.time()
                     return redirect(url_for("panel.index"))
@@ -3429,6 +3513,7 @@ def login():
 
 @panel.route("/logout")
 def logout():
+    _revoke_delegations()
     session.clear()
     return redirect(url_for("panel.login"))
 
@@ -3458,6 +3543,7 @@ def change_password():
         changed_user = new_user != au
         changed_pw = bool(new)
         _save_auth(new_user, new_hash)
+        _revoke_delegations(all_sessions=True)
         if changed_user and changed_pw:
             msg = "用户名和密码已更新"
         elif changed_user:
@@ -3483,6 +3569,17 @@ def _node_write(fn):
         import fcntl
         with open(os.path.join(os.path.dirname(USERS_PATH), '.user-change.lock'), 'a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
+            return fn(*args, **kwargs)
+    return wrapped
+
+
+def _reserve_node(fn):
+    # Order is main configuration -> shared tenant lock -> firewall lock. A
+    # tenant checks the main reservations under the middle lock via its helper.
+    @_node_write
+    @functools.wraps(fn)
+    def wrapped(*args, **kwargs):
+        with _tenant_lock() if os.path.isdir(LIMIT_DATA_DIR) else contextlib.nullcontext():
             return fn(*args, **kwargs)
     return wrapped
 
@@ -3960,7 +4057,7 @@ def gen_keys():
 def _check_listener(port, *protocols):
     """Don't open a port for a different listener, a paused tenant or a redirected login."""
     tcp = 'tcp' in protocols
-    if tcp and (port in (_panel_port(), int(_limit_panel_port() or 0), 10085) or 10185 <= port <= 10999):
+    if tcp and (port in (22, 80, _panel_port(), int(_limit_panel_port() or 0), 10085) or 10185 <= port <= 10999):
         raise ValueError('端口 %d 为面板或统计服务保留端口' % port)
     for tenant in _limit_load(strict=os.path.exists(LIMIT_TENANTS_PATH)):
         if tcp and port == int(tenant.get('panel_port') or 0):
@@ -3979,7 +4076,7 @@ def _check_listener(port, *protocols):
 
 @panel.route("/inbound/add", methods=["POST"])
 @admin_api
-@_node_write
+@_reserve_node
 def inbound_add():
     try:
         with open(CONFIG_PATH) as f:
@@ -4022,7 +4119,7 @@ def inbound_add():
 
 @panel.route("/inbound/delete/<int:port>", methods=["POST"])
 @admin_api
-@_node_write
+@_reserve_node
 def inbound_delete(port):
     try:
         if inbound_is_protected(port):
@@ -4063,7 +4160,7 @@ def inbound_delete(port):
 
 @panel.route("/inbound/toggle/<int:port>", methods=["POST"])
 @admin_api
-@_node_write
+@_reserve_node
 def inbound_toggle(port):
     try:
         if inbound_is_protected(port):
@@ -4126,7 +4223,7 @@ def _flash_save_apply(nodes, node, ok_msg):
 
 @panel.route("/hy2node/add", methods=["POST"])
 @admin_api
-@_node_write
+@_reserve_node
 def hy2node_add():
     try:
         name = (request.form.get("name") or "").strip()
@@ -4190,7 +4287,7 @@ def hy2node_add():
 
 @panel.route("/hy2node/delete/<node_id>", methods=["POST"])
 @admin_api
-@_node_write
+@_reserve_node
 def hy2node_delete(node_id):
     try:
         if node_id in PROTECTED_HY2_IDS:
@@ -4217,7 +4314,7 @@ def hy2node_delete(node_id):
 
 @panel.route("/hy2node/toggle/<node_id>", methods=["POST"])
 @admin_api
-@_node_write
+@_reserve_node
 def hy2node_toggle(node_id):
     try:
         if node_id in PROTECTED_HY2_IDS:
@@ -4300,8 +4397,26 @@ def limit_access_change():
 def firewall_list():
     state, rules = _ufw_state()
     limit = _limit_access(state, rules)
+    try:
+        warning = Path('/opt/huilang/main/ufw-setup-warning').read_text(encoding='utf-8')[:500]
+    except OSError:
+        warning = ''
     return jsonify(ok=True, state=state, ufw_off=state != 'active', rules=rules, limit=limit,
-                   current_ip=request.remote_addr or '', panel_port=_panel_port())
+                   setup_warning=warning, current_ip=request.remote_addr or '', panel_port=_panel_port())
+
+
+@panel.route('/firewall/reconcile', methods=['POST'])
+@admin_api
+@_reserve_node
+def firewall_reconcile():
+    warning = _ufw_reconcile()
+    requested = _limit_on() and os.path.isdir(LIMIT_DATA_DIR)
+    if requested:
+        with tempfile.NamedTemporaryFile(dir=LIMIT_DATA_DIR, delete=False) as tmp:
+            os.fchmod(tmp.fileno(), 0o660)
+        os.replace(tmp.name, os.path.join(LIMIT_DATA_DIR, '.sync-ports'))
+    return jsonify(ok=not warning, msg=(warning or '主面板节点规则已核对。') +
+                   ('租户节点将在下次采集时核对。' if requested else ''))
 
 
 @panel.route('/firewall/listeners', methods=['POST'])
@@ -4672,6 +4787,61 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
                                       panel_username=panel_username)
         return html, {"nodes": [], "hy2": []}
 
+def _revoke_delegations(*, all_sessions=False):
+    owner = session.get('delegate_owner')
+    if not owner and not all_sessions:
+        return
+    def revoke(ts):
+        for t in ts:
+            grants = t.get('admin_grants', {})
+            for key, grant in list(grants.items()):
+                if all_sessions or grant.get('owner') == owner:
+                    del grants[key]
+    if os.path.isfile(LIMIT_TENANTS_PATH):
+        ok, _ = _limit_update(revoke)
+        if not ok:
+            app.logger.error('Could not revoke tenant delegations; automatic expiry still applies')
+
+
+@panel.route('/admin/view/<tid>', methods=['POST'])
+@admin_api
+def admin_view(tid):
+    """Issue a single-use, tenant-bound handoff, never a tenant password or session."""
+    actor, _ = _auth()
+    if session.get('logged_in') is not True or not actor or not request.is_secure:
+        return jsonify(ok=False, msg='请通过 HTTPS 重新登录管理面板'), 403
+    if not _limit_on():
+        raise ValueError('租户服务未启用')
+    # Never deliver a credential to a hostname taken from an incoming Host header.
+    host = subscriptions.server_host(_server_addr())
+    ticket = secrets.token_hex(32)
+    owner = session.setdefault('delegate_owner', secrets.token_hex(24))
+    def issue(ts):
+        t = next((x for x in ts if x.get('id') == tid), None)
+        if t is None:
+            raise ValueError('租户不存在')
+        path = t.get('path', '')
+        addr = _limit_login_url(host, t.get('panel_port'), path)
+        if not addr or not re.fullmatch(r'[a-zA-Z0-9_-]+', path):
+            raise ValueError('请检查服务器地址及租户入口配置')
+        target = addr[:-len('login')] + 'manage/'
+        now = time.time()
+        grants = {k: v for k, v in t.get('admin_grants', {}).items() if v['expires'] > now}
+        if len(grants) >= 32:
+            raise ValueError('当前打开的授权过多，请退出不用的页面或稍后重试')
+        grants[hashlib.sha256(ticket.encode()).hexdigest()] = dict(
+            role='admin', kind='ticket', actor=actor, owner=owner, tenant=tid,
+            origin=request.host_url.rstrip('/'), target=target, expires=now + 60)
+        t['admin_grants'] = grants
+        return target + 'enter'
+    ok, action = _limit_update(issue)
+    if not ok:
+        raise ValueError(action)
+    app.logger.warning('HUILANG-DELEGATION %s', json.dumps(dict(
+        actor=actor, tenant=tid, action='issue', ip=request.remote_addr)))
+    return jsonify(ok=True, action=action, ticket=ticket)
+
+
 @panel.route('/admin/usage', methods=['POST'])
 @admin_api
 def admin_usage():
@@ -4702,6 +4872,7 @@ def admin_billing():
 def admin_add():
     name = (request.form.get("name") or "").strip()
     allowed = _protocols_from_form()
+    limits = _tenant_limits({}, from_form=True)
     if len(name) > 60 or not name.isprintable():
         return _panel_state('请填写 1–60 个可见字符作为租户名称', ok=False)
     q = billing.quota_bytes(request.form.get('quota_gb'))
@@ -4720,7 +4891,7 @@ def admin_add():
         user = "u" + secrets.token_hex(3)
         pw = _gen_pw(12)
         ts.append({"id": secrets.token_hex(6), "name": name, "path": tp, "user": user, "panel_port": pp,
-                   "pass": pw, "allowed_protocols": allowed,
+                   "pass": pw, "allowed_protocols": allowed, "node_limits": limits,
                    "pass_hash": hashlib.sha256(pw.encode()).hexdigest(),
                    "quota_bytes": q, "used_up": 0, "used_down": 0, "last_up": 0, "last_down": 0,
                    "retired_up": 0, "retired_down": 0,
@@ -4743,6 +4914,7 @@ def admin_protocols(tid):
         tenant = next((t for t in ts if t.get('id') == tid), None)
         if tenant is None:
             raise ValueError('租户不存在')
+        tenant['node_limits'] = _tenant_limits(tenant, from_form=True)
         tenant['allowed_protocols'] = allowed
     ok, err = _limit_update(update)
     return _panel_state('已更新创建权限，已有节点不受影响' if ok else '修改权限失败：%s' % err, ok=ok)
@@ -4808,7 +4980,10 @@ def admin_limit_toggle():
         _limit_state_cache.update(t=0.0)
         _switch_limit(on)
         if not on:
-            return jsonify(ok=True, msg='租户服务已暂停')
+            # The stopped tenant worker cannot withdraw its own rules. Keep
+            # the periodic retry active even if this first pass fails.
+            warning = _reserve_node(_ufw_reconcile)()
+            return jsonify(ok=True, msg='租户服务已暂停。' + (warning or ''))
     except Exception as e:
         return jsonify(ok=False, msg="操作失败：%s" % e)
     finally:
@@ -4832,10 +5007,11 @@ def panel_ack_allowlist():
 
 
 def _panel_state(msg, ok=True, warning=None):
+    warning = warning or g.get('node_warning')
     if request.form.get('_request_id') and request.endpoint in ('panel.user_add', 'panel.user_delete', 'panel.user_toggle'):
         name = (request.view_args or {}).get('name') or request.form.get('name', '').strip()
         html, count, waiting = _render_panel(None, None, patch_name=name)
-        return jsonify(ok=ok, msg=msg, userPatch=html, name=name, count=count, hy2Waiting=waiting)
+        return jsonify(ok=ok, msg=msg, userPatch=html, name=name, count=count, hy2Waiting=waiting, warning=warning)
     html, js = _render_panel(None, None)
     return jsonify({"ok": ok, "msg": msg, "html": html, "warning": warning,
                     "nodes": js["nodes"], "hy2": js["hy2"]})
@@ -4852,6 +5028,8 @@ def _start_collector():
     except OSError:
         lockf.close()
         return
+    # Reconciliation can block on UFW; never delay traffic metering with it.
+    threading.Thread(target=_firewall_loop, daemon=True).start()
     from traffic_store import accumulate_once
     while True:
         try:
@@ -4859,6 +5037,16 @@ def _start_collector():
         except Exception:
             pass
         time.sleep(billing.interval())
+
+def _firewall_loop():
+    sync = _reserve_node(_ufw_reconcile)
+    while True:
+        try:
+            sync()
+        except Exception:
+            app.logger.exception('Background node port check failed')
+        time.sleep(60)
+
 
 _collector = threading.Thread(target=_start_collector, daemon=True)
 _collector.start()

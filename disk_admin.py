@@ -4,6 +4,7 @@ The browser never supplies a path, pattern, executable or shell expression.  Sys
 logs, package caches, traffic ledgers, backups and security state are read-only.
 """
 import contextlib
+from datetime import datetime
 import fcntl
 import gzip
 import json
@@ -17,6 +18,7 @@ import tempfile
 import time
 import uuid
 
+import huilang_time as clock
 import login_retention
 
 MAIN = Path('/opt/huilang/main')
@@ -345,7 +347,29 @@ def _history():
     rows = _read('disk-history.json', [])
     if not isinstance(rows, list):
         raise RuntimeError('清理历史格式异常')
-    return rows[:100]
+    rows = rows[:100]
+    for record in rows:
+        if type(record.get('at')) is int:
+            record['time'] = clock.stamp(record['at'])
+    return rows
+
+
+def anchor_history():
+    """Older releases only stored wall time. Anchor it before the zone changes."""
+    with _mutex('.disk.lock'):
+        rows = _history()
+        changed = False
+        for record in rows:
+            if 'at' not in record and isinstance(record.get('time'), str):
+                try:
+                    dt = datetime.strptime(record['time'], '%Y-%m-%d %H:%M:%S')
+                    record.update(at=clock.wall(dt, strict=True), inferred=True)
+                    changed = True
+                except (ValueError, OSError, OverflowError):
+                    continue  # Never discard an unparseable historical entry.
+        if changed:
+            with staged_file(MAIN / 'disk-history.json') as f:
+                json.dump(rows, f, ensure_ascii=False)
 
 
 def scan():
@@ -359,7 +383,7 @@ def scan():
         rows.append(dict(key=key, name=LABELS[key], **row))
     return dict(volumes=volumes(), items=rows, readonly=_readonly(), policy=cfg, history=_history(),
                 timer=_unit('huilang-maintenance.timer'), logrotate=_unit('logrotate.timer'),
-                now=time.strftime('%Y-%m-%d %H:%M:%S'))
+                now=clock.stamp(time.time()), timezone=clock.zone_name())
 
 
 def _run(items, source, expected=None):
@@ -384,7 +408,8 @@ def _run(items, source, expected=None):
         delta = sum(after[k] - before[k] for k in before) if after.keys() == before.keys() and before else None
         note = '不可用' if delta is None else f'{delta / MIB:+.2f} MiB'
         message = '；'.join(details) + '。分区可用空间变化 ' + note
-        entry = dict(time=time.strftime('%Y-%m-%d %H:%M:%S'), source=source, message=message,
+        ts = int(time.time())
+        entry = dict(time=clock.stamp(ts), at=ts, source=source, message=message,
                      before=sum(before.values()), after=sum(after.values()), delta=delta, failed=failed)
         if changed or failed or source != '自动维护':
             with staged_file(MAIN / 'disk-history.json') as f:

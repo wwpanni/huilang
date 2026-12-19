@@ -1,3 +1,21 @@
+<dialog id="zone-dialog" aria-labelledby="zone-title">
+  <h2 id="zone-title">修改服务器时区</h2>
+  <p>当前时区：<strong id="zone-current">—</strong></p>
+  <label for="zone-search">搜索时区</label>
+  <input type="search" id="zone-search" placeholder="例如：北京、Tokyo、America" autocomplete="off" autofocus>
+  <select id="zone-select" aria-label="目标时区" disabled></select>
+  <div class="update-versions">
+    <div>当前时间<strong id="zone-before">—</strong></div>
+    <div>修改后时间<strong id="zone-after">—</strong></div>
+  </div>
+  <p id="zone-status" role="status"></p>
+  <p class="zone-notice">这会更改整台服务器的时区，可能影响其他程序和定时任务。每日、每周任务按新时区执行；单次任务、已定到期和下次重置的实际时刻不变。不会清零流量或关闭时间同步。</p>
+  <footer>
+    <button type="button" class="btn-cancel" id="zone-close">取消</button>
+    <button type="button" class="btn-sm" id="zone-save" disabled>确认修改</button>
+  </footer>
+</dialog>
+
 <dialog id="update-dialog" aria-labelledby="update-title">
   <header>
     <h2 id="update-title">面板更新</h2>
@@ -242,7 +260,9 @@
     <select name="limit" aria-label="显示条数"><option value="50">最近 50 条</option><option value="100">最近 100 条</option><option value="200">最近 200 条</option></select>
     <button class="btn-sm" type="submit">查询</button><button class="btn-sm-reset" type="reset">重置</button>
   </form>
-  <div class="ops-note"><span id="access-scope"></span>IP 归属地为离线估算，不代表访客实际位置。</div>
+  <div class="ops-note"><span id="access-scope"></span>IP 归属地为离线估算，不代表访客实际位置。
+    <a href="https://db-ip.com" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">IP Geolocation by DB-IP</a>
+  </div>
   <div id="access-info" class="ops-note" role="status"></div>
   <div id="access-results"></div>
 </section>

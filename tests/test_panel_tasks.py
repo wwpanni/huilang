@@ -27,6 +27,7 @@ class PanelTasksTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.mocked(patch.object(tasks, "DB_PATH", Path(temp.name) / "tasks.sqlite3"))
         self.clock = self.mocked(patch.object(tasks, "time", wraps=time))
+        self.zone = self.mocked(patch.object(tasks.clock, 'zone', return_value=tasks.clock.ZoneInfo('UTC')))
         self.at("2026-01-05 12:30:01")  # Monday, in server local time
         self.signal = self.mocked(patch.object(tasks, "signal"))
         self.admin = Mock()
@@ -39,7 +40,8 @@ class PanelTasksTest(unittest.TestCase):
         self.start.return_value = subprocess.CompletedProcess([], 0, "", "")
 
     def at(self, local):
-        self.clock.time.return_value = datetime.fromisoformat(local).timestamp()
+        dt = datetime.fromisoformat(local)
+        self.clock.time.return_value = (dt if dt.tzinfo else dt.replace(tzinfo=self.zone.return_value)).timestamp()
 
     def add(self, kind="firewall_save", schedule="now", **kwargs):
         tasks.change("add", dict(kind=kind, schedule=schedule, **kwargs))
@@ -47,6 +49,99 @@ class PanelTasksTest(unittest.TestCase):
 
     def latest(self):
         return tasks.snapshot()["tasks"][0]
+
+    def test_zone_change_keeps_absolute_once_even_if_paused(self):
+        once = self.add(schedule='once', at='2026-01-06T02:00')
+        tasks.change('toggle', once)
+        self.zone.return_value = tasks.clock.ZoneInfo('Asia/Shanghai')
+        tasks.refresh_timezone()
+        self.assertEqual(self.latest()['at'], '2026-01-06T10:00')
+        tasks.change('toggle', once)
+        with self.assertRaisesRegex(ValueError, '相同'):
+            self.add(schedule='once', at='2026-01-06T10:00')
+        self.zone.return_value = tasks.clock.ZoneInfo('Asia/Tokyo')
+        self.assertEqual(self.latest()['next_run'], '2026-01-06 11:00:00')
+        self.at('2026-01-06 11:00')
+        tasks.run_due()
+        self.zone.return_value = tasks.clock.ZoneInfo('America/New_York')
+        tasks.run_due()
+        self.start.assert_called_once()
+        self.assertEqual(tasks.snapshot()['logs'][0]['time'], '2026-01-05 21:00:00')
+        self.assertEqual(self.latest()['last_run'], '2026-01-05 21:00:00')
+
+    def test_recurring_wall_clock_prevents_westward_repeat_and_handles_late_tick(self):
+        self.add(schedule='daily', at='20:30')
+        self.add(schedule='weekly', at='20:30', weekday=1)
+        self.zone.return_value = tasks.clock.ZoneInfo('Asia/Shanghai')  # Monday 20:30:01
+        tasks.run_due()
+        self.assertEqual(self.start.call_count, 2)
+        self.zone.return_value = tasks.clock.ZoneInfo('UTC')
+        weekly, daily = tasks.snapshot()['tasks']
+        self.assertEqual(weekly['next_run'], '2026-01-12 20:30:00')
+        self.assertEqual(daily['next_run'], '2026-01-06 20:30:00')
+        self.at('2026-01-05 20:30')
+        tasks.run_due()
+        self.assertEqual(self.start.call_count, 2)
+
+    def test_due_occurrence_keeps_scheduled_date_across_midnight_zone_switch(self):
+        self.add(schedule='daily', at='23:50')
+        self.at('2026-01-05 23:51')
+        self.zone.return_value = tasks.clock.ZoneInfo('Asia/Shanghai')  # Tuesday 07:51
+        tasks.run_due()
+        self.assertEqual(self.latest()['next_run'], '2026-01-06 23:50:00')
+        self.start.assert_called_once()
+        self.at('2026-01-06 23:50')
+        tasks.run_due()
+        self.assertEqual(self.start.call_count, 2)
+
+    def test_overdue_weekly_is_not_repeated_when_switching_back_across_midnight(self):
+        self.add(schedule='weekly', at='00:05', weekday=2)
+        self.at('2026-01-06 00:06')
+        self.zone.return_value = tasks.clock.ZoneInfo('America/New_York')  # Monday 19:06
+        tasks.run_due()
+        self.assertEqual(self.latest()['next_run'], '2026-01-13 00:05:00')
+        self.at('2026-01-06 00:05')
+        tasks.run_due()
+        self.start.assert_called_once()
+
+    def test_manual_due_and_running_entries_are_not_removed_when_zone_changes(self):
+        manual = self.add(schedule='daily', at='22:15')
+        tasks.change('run', manual)
+        self.add(schedule='daily', at='12:31')
+        self.at('2026-01-05 12:32')
+        self.zone.return_value = tasks.clock.ZoneInfo('Asia/Tokyo')
+        def execute(task):
+            self.zone.return_value = tasks.clock.ZoneInfo('Asia/Shanghai')
+            tasks.refresh_timezone()
+            self.assertEqual([row['status'] for row in tasks.snapshot()['tasks']].count('running'), 1)
+            return 'ok'
+        with patch.object(tasks, '_execute', side_effect=execute) as executed:
+            tasks.run_due()
+        self.assertEqual(executed.call_count, 2)
+        daily, manual = tasks.snapshot()['tasks']
+        self.assertEqual((daily['status'], manual['status']), ('success', 'success'))
+        self.assertEqual(daily['next_run'], '2026-01-06 12:31:00')
+        self.assertEqual(manual['next_run'], '2026-01-05 22:15:00')
+
+    def test_dst_gap_rolls_forward_and_fold_runs_once(self):
+        self.zone.return_value = tasks.clock.ZoneInfo('America/New_York')
+        self.at('2026-03-08 01:05')
+        with self.assertRaisesRegex(ValueError, '有效时间'):
+            self.add(schedule='once', at='2026-03-08T02:30')
+        gap = self.add(schedule='daily', at='02:30')
+        self.assertEqual(self.latest()['next_run'], '2026-03-08 03:30:00')
+        self.at('2026-03-08 03:30')
+        tasks.run_due()
+        self.assertEqual(self.latest()['next_run'], '2026-03-09 02:30:00')
+        tasks.change('delete', gap)
+        self.at('2026-11-01 00:30')
+        self.add(schedule='daily', at='01:30')
+        self.at('2026-11-01 01:30-04:00')
+        tasks.run_due()
+        self.at('2026-11-01 01:30-05:00')
+        tasks.run_due()
+        self.assertEqual(self.start.call_count, 2)
+        self.assertEqual(self.latest()['next_run'], '2026-11-02 01:30:00')
 
     def test_now_api_fixed_commands_and_history(self):
         info = tasks.snapshot()

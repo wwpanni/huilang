@@ -287,25 +287,44 @@ html.dark .console {
   background: #ffbe17; box-shadow: 0 0 0 2px var(--surface); border-radius: 50%;
 }
 .drawer-open .side-footer .unread::after { box-shadow: 0 0 0 2px #172439; }
-#update-dialog {
+.server-clock {
+  display: flex; align-items: center; gap: 14px 28px; padding: 16px 20px;
+  border-bottom: 1px solid var(--line); flex-wrap: wrap; font-size: 13px;
+}
+.server-clock div { min-width: 0; overflow-wrap: anywhere; }
+.server-clock span { display: block; margin-bottom: 4px; color: var(--muted); font-size: 12px; }
+.server-clock strong { font-weight: 600; font-variant-numeric: tabular-nums; }
+#sv-time { font-size: 15px; }
+#sv-sync.synced { color: #159568; }
+#zone-open { margin-left: auto; min-height: 36px; }
+#zone-dialog :is(select,input) {
+  display: block; width: 100%; margin-top: 8px; padding: 10px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--surface); color: inherit; font: inherit;
+}
+#zone-dialog .update-versions strong { font-size: 14px; color: var(--accent); }
+#zone-dialog .zone-notice { color: var(--muted); border-top: 1px solid var(--line); padding-top: 12px; }
+#zone-dialog #zone-status { color: var(--accent); }
+#zone-dialog #zone-status.error { color: #c34a35; }
+html.dark #zone-dialog #zone-status.error { color: #ff9c91; }
+:is(#update-dialog,#zone-dialog) {
   padding: 22px; width: min(520px, 94vw); max-width: none; max-height: 92vh; max-height: 92dvh;
   border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: inherit;
   box-shadow: 0 16px 56px #07122538; font-size: 14px; overflow-wrap: anywhere; overscroll-behavior: contain;
 }
-#update-dialog::backdrop { background: #0b16296b; }
-#update-dialog :is(header,footer) { display: flex; gap: 10px; align-items: center; justify-content: space-between; }
-#update-dialog footer { justify-content: flex-end; margin-top: 18px; }
-#update-dialog h2 { font-size: 18px; margin: 0; }
+:is(#update-dialog,#zone-dialog)::backdrop { background: #0b16296b; }
+:is(#update-dialog,#zone-dialog) :is(header,footer) { display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+:is(#update-dialog,#zone-dialog) footer { justify-content: flex-end; margin-top: 18px; }
+:is(#update-dialog,#zone-dialog) h2 { font-size: 18px; margin: 0; }
 #update-dialog h3 { font-size: 14px; margin: 16px 0 10px; }
-#update-dialog button { min-height: 36px; font-size: 13px; }
-#update-dialog button:disabled { opacity: .55; cursor: not-allowed; }
+:is(#update-dialog,#zone-dialog) button { min-height: 36px; font-size: 13px; }
+:is(#update-dialog,#zone-dialog) button:disabled { opacity: .55; cursor: not-allowed; }
 #update-refresh { color: var(--accent); background: transparent; border: none; cursor: pointer; }
 .update-versions { display: grid; grid-template-columns: 1fr 1fr; margin-top: 14px; background: var(--wash); padding: 14px 0; border-radius: 9px; }
 .update-versions div { padding: 0 16px; color: var(--muted); font-size: 12px; }
 .update-versions div + div { border-left: 1px solid var(--line); }
 .update-versions strong { display: block; font: 600 16px/1.6 monospace; margin-top: 3px; }
 #update-latest, #update-status { color: var(--accent); }
-#update-dialog p { font-size: 13px; line-height: 1.65; margin: 12px 0; }
+:is(#update-dialog,#zone-dialog) p { font-size: 13px; line-height: 1.65; margin: 12px 0; }
 #update-status.error { color: #ba402e; }
 html.dark #update-status.error { color: #ff9c91; }
 #update-notes { max-height: 35vh; overflow: auto; overscroll-behavior: contain; padding-right: 6px; font-size: 13px; line-height: 1.75; white-space: pre-wrap; }
@@ -318,9 +337,13 @@ html.dark #update-status.error { color: #ff9c91; }
   .admin-console .top-actions .logout-link span { display: none; }
   .admin-console #page-title { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .admin-console #panel-version { padding-inline: 5px; font-size: 11px; min-height: 34px; }
-  #update-dialog { padding: 14px; }
-  #update-dialog button { min-height: 44px; }
-  #update-dialog footer button { flex: 1; }
+  .server-clock { display: grid; grid-template-columns: 1fr auto; padding: 14px; gap: 10px; }
+  .server-clock div:nth-child(2) { grid-row: 2; grid-column: 1 / -1; }
+  #zone-open { grid-column: 2; grid-row: 1; min-height: 44px; }
+  #zone-dialog :is(select,input) { font-size: 16px; min-height: 44px; }
+  :is(#update-dialog,#zone-dialog) { padding: 14px; }
+  :is(#update-dialog,#zone-dialog) button { min-height: 44px; }
+  :is(#update-dialog,#zone-dialog) footer button { flex: 1; }
   .update-versions div { padding-inline: 10px; }
 }
 .console .ops-panel { margin: 0 auto 24px; max-width: 1480px; width: calc(100% - 40px); }

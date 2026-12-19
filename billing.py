@@ -5,17 +5,20 @@ import json
 import os
 import tempfile
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
+
+import huilang_time as clock
 
 
 # The tenant service cannot read the main panel directory. This file is public
 # policy only, atomically written by the administrator in the root-owned parent.
 CONFIG = Path('/opt/huilang/billing.json')
 GIB = 1 << 30
-BEIJING = timezone(timedelta(hours=8))
-MAX_TIME = 253402271999  # 9999-12-31 23:59:59 in Beijing
+TERMS = ('1m', '3m', '6m', '12m')
+LEGACY_ZONE = 'Asia/Shanghai'  # Pre-timezone ledgers recorded +08 calendar days.
+MAX_TIME = 253402300799  # Last representable UTC second, independent of host zone.
 
 
 def _policy(seconds):
@@ -108,36 +111,70 @@ def validity(mode, until):
     """Validate the admin's choice. Relative terms are applied under the tenant lock."""
     if mode == 'unlimited':
         return 0
-    if mode in ('1m', '3m', '6m', '12m'):
+    if mode in TERMS:
         return mode
     if mode == 'custom':
         try:
-            local = datetime.strptime(until, '%Y-%m-%dT%H:%M').replace(tzinfo=BEIJING)
-        except (TypeError, ValueError):
-            raise ValueError('请填写有效的到期日期和时间（北京时间）') from None
-        if local.timestamp() <= time.time():
+            stamp = clock.wall(datetime.strptime(until, '%Y-%m-%dT%H:%M'), strict=True)
+        except (TypeError, ValueError, OverflowError, OSError):
+            raise ValueError('请填写有效的到期日期和时间（%s），避开夏令时跳过的时段' % clock.zone_name()) from None
+        if stamp > MAX_TIME:
+            raise ValueError('到期时间超出范围，请指定日期')
+        if stamp <= time.time():
             raise ValueError('到期时间必须晚于当前时间')
-        return int(local.timestamp())
+        return stamp
     raise ValueError('请选择有效的租户有效期')
 
 
 def _month_at(base, months, day):
-    """Calendar arithmetic on Beijing wall time. A short month never changes the anchor day."""
+    """Clamp only this occurrence; the nominal wall clock survives a DST gap."""
     years, month = divmod(base.month - 1 + months, 12)
     year, month = base.year + years, month + 1
     if year > 9999:
         return MAX_TIME + 1  # No representable deadline after this month.
     day = min(day, calendar.monthrange(year, month)[1])
-    return int(base.replace(year=year, month=month, day=day).timestamp())
+    return clock.wall(base.replace(year=year, month=month, day=day))
 
 
-def _after(stamp, day, now):
+def _months(base, local):
+    return (local.year - base.year) * 12 + local.month - base.month
+
+
+def _after(base, day, now):
     """First anniversary strictly after now, even after several months offline."""
-    base = datetime.fromtimestamp(stamp, BEIJING)
-    local = datetime.fromtimestamp(int(now), BEIJING)
-    months = (local.year - base.year) * 12 + local.month - base.month
+    local = datetime.fromtimestamp(int(now), base.tzinfo)
+    months = _months(base, local)
     at = _month_at(base, months, day)
     return at if at > now else _month_at(base, months + 1, day)
+
+
+def _calendar(base, day):
+    return dict(zone=base.tzinfo.key, day=day, time=base.strftime('%H:%M:%S'))
+
+
+def _current_calendar(t):
+    return dict(zone=t.get('quota_zone', LEGACY_ZONE), day=t.get('quota_day'), time=t.get('quota_time'))
+
+
+def _anchor(stamp, schedule, zone):
+    """Reuse a matching anniversary; never force a foreign day onto a new date."""
+    base = datetime.fromtimestamp(stamp, zone)
+    day = schedule.get('day')
+    if type(day) is int and 1 <= day <= 31:
+        nominal = base
+        if schedule.get('time') and schedule.get('zone', LEGACY_ZONE) == zone.key:
+            try:
+                h, m, s = map(int, schedule['time'].split(':'))
+                nominal = base.replace(hour=h, minute=m, second=s)
+            except (AttributeError, TypeError, ValueError, OverflowError):
+                pass
+        if _month_at(nominal, 0, day) == stamp:
+            return nominal, day
+    return base, base.day
+
+
+def _schedule(t, base, day, at):
+    t.update(quota_zone=base.tzinfo.key, quota_day=day, quota_time=base.strftime('%H:%M:%S'), quota_next=at)
 
 
 def ensure_monthly(t, *, now=None):
@@ -150,45 +187,60 @@ def ensure_monthly(t, *, now=None):
         return False
     queue = _resets(t)
     anchor = queue[0]['at'] if queue else end
-    day = datetime.fromtimestamp(anchor, BEIJING).day
-    t.update(quota_day=day, quota_next=_after(anchor, day, now))
+    # The first inferred boundary belongs to the old ledger. Change zones only
+    # when it actually falls due, just as for an explicitly stored quota_next.
+    try:
+        base = datetime.fromtimestamp(anchor, clock.ZoneInfo(LEGACY_ZONE))
+    except OverflowError:
+        # Such an instant could not have belonged to the original +08 range.
+        # Do not invent a schedule or fail the entire collector on that row.
+        return False
+    _schedule(t, base, base.day, _after(base, base.day, now))
     return True
 
 
-def _renewal_day(t):
-    """Preserve a clamped anniversary on renewal, unless a custom deadline moved it."""
-    end = _deadline(t)
-    if end <= 0:
-        return None
-    base = datetime.fromtimestamp(end, BEIJING)
-    queue = _resets(t)
-    day = queue[-1].get('day') if queue else t.get('quota_day')
-    if type(day) is int and 1 <= day <= 31 and _month_at(base, 0, day) == end:
-        return day
-    return base.day
+def _renewal_anchor(t, end, zone):
+    schedule = t.get('expiry_calendar')
+    if not isinstance(schedule, dict):
+        queue = _resets(t)
+        schedule = queue[-1] if queue else _current_calendar(t)
+    return _anchor(end, schedule, zone)
 
 
 def set_validity(t, term, *, now=None):
     if now is None:
         now = int(time.time())
     end = _deadline(t)
+    zone = clock.zone()
+    start = datetime.fromtimestamp(now, zone)
     if isinstance(term, str):
-        base = datetime.fromtimestamp(max(now, end), BEIJING)
-        day = _renewal_day(t) if end > now else base.day
+        try:
+            base, day = _renewal_anchor(t, end, zone) if end > now else (start, start.day)
+        except OverflowError:
+            raise ValueError('到期时间超出范围，请指定日期') from None
         term = _month_at(base, int(term[:-1]), day)
-        if term > MAX_TIME:
-            raise ValueError('到期时间超出范围，请指定日期')
+        expiry_calendar = _calendar(base, day)
+    elif term:
+        try:
+            deadline = datetime.fromtimestamp(term, zone)
+        except (OverflowError, ValueError, OSError):
+            raise ValueError('到期时间超出范围，请指定日期') from None
+        expiry_calendar = _calendar(deadline, deadline.day)
+    if term > MAX_TIME:
+        raise ValueError('到期时间超出范围，请指定日期')
     if term and term <= now:
         raise ValueError('到期时间必须晚于当前时间')
     if not term:
-        t.pop('quota_next', None)
-        t.pop('quota_day', None)
-        t.pop('quota_resets', None)
-    elif end <= now:
-        start = datetime.fromtimestamp(now, BEIJING)
-        t.update(quota_day=start.day, quota_next=_month_at(start, 1, start.day))
+        for key in ('quota_next', 'quota_day', 'quota_zone', 'quota_time', 'quota_resets',
+                    'quota_bridge', 'expiry_calendar'):
+            t.pop(key, None)
     else:
-        ensure_monthly(t, now=now)
+        if end <= now:
+            t.pop('quota_bridge', None)
+            _schedule(t, start, start.day, _month_at(start, 1, start.day))
+        else:
+            ensure_monthly(t, now=now)
+        t['expiry_calendar'] = expiry_calendar
     t['expires_at'] = term
 
 
@@ -253,8 +305,41 @@ def _set_next_quota(t, quota):
         # This may be a prepaid plan with a different billing day.
         queue[0]['quota_bytes'] = quota
     else:
-        change = dict(at=item['at'], quota_bytes=quota, day=t['quota_day'])
+        change = dict(at=item['at'], quota_bytes=quota, **_current_calendar(t))
         t['quota_resets'] = [change, *queue]
+
+
+def _advance(t, stamp, schedule, now):
+    """Switch calendars at a real reset, without creating a second last month."""
+    zone = clock.zone()
+    base, day = _anchor(stamp, schedule, zone)
+    at = _after(base, day, now)
+    queue = _resets(t)
+    stop = queue[0]['at'] if queue else _deadline(t)
+    bridge = t.pop('quota_bridge', None)
+    anniversary = bridge.get('anniversary') if isinstance(bridge, dict) and bridge.get('stop') == stop else None
+    if type(anniversary) is not int or not stamp < anniversary <= MAX_TIME:
+        anniversary = stop
+    if schedule.get('zone', LEGACY_ZONE) != zone.key:
+        # A fixed prepaid switch / expiry may be the Nth old anniversary.
+        # In the new zone that same anniversary can arrive hours or even days
+        # earlier (DST, month end). Use the fixed instant, not both. Never
+        # suppress an intentionally different custom date based on proximity.
+        try:
+            old_zone = clock.ZoneInfo(schedule.get('zone', LEGACY_ZONE))
+            old, old_day = _anchor(stamp, schedule, old_zone)
+            months = _months(old, datetime.fromtimestamp(anniversary, old_zone))
+            if months > 0 and _month_at(old, months, old_day) == anniversary:
+                anniversary = _month_at(base, months, day)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            anniversary = stop  # Old timezone no longer installed or representable.
+    if at == anniversary and at < stop:
+        at = stop
+    elif at < stop and anniversary != stop:
+        # Keep the translated anniversary even if it lands later than the fixed
+        # date: another timezone change could move it earlier again.
+        t['quota_bridge'] = dict(stop=stop, anniversary=anniversary)
+    _schedule(t, base, day, at)
 
 
 def apply_due(t, *, now=None):
@@ -268,21 +353,26 @@ def apply_due(t, *, now=None):
     due = 0
     while due < len(queue) and queue[due]['at'] <= now:
         due += 1
+    schedule = _current_calendar(t)
     if due:
         item = queue[due - 1]
         t['quota_bytes'] = item['quota_bytes']
-        t['quota_day'] = item.get('day') or datetime.fromtimestamp(item['at'], BEIJING).day
+        schedule = item
         if due == len(queue):
             t.pop('quota_resets')
         else:
             t['quota_resets'] = queue[due:]
-    t['quota_next'] = _after(item['at'], t['quota_day'], now)
+    _advance(t, item['at'], schedule, now)
     reset_usage(t)
     return True
 
 
 def _stamp(at):
-    return datetime.fromtimestamp(at, BEIJING).strftime('%Y-%m-%d %H:%M:%S')
+    try:
+        return clock.stamp(at)
+    except (ValueError, OverflowError, OSError):
+        # Changing zones can push a valid stored instant past local year 9999.
+        return '超出显示范围'
 
 
 def _gb(quota):
@@ -293,7 +383,8 @@ def _revision(t):
     # A second submission of the same form must not buy another term. Ordinary
     # traffic samples do not invalidate an open dialog.
     state = [_deadline(t), expired(t), t.get('quota_bytes'), t.get('meter_epoch'),
-             t.get('quota_next'), t.get('quota_day'), _resets(t)]
+             t.get('quota_next'), _current_calendar(t), _resets(t), t.get('expiry_calendar'),
+             t.get('quota_bridge'), clock.zone_name()]
     return hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()[:24]
 
 
@@ -316,15 +407,20 @@ def adjust_quota(t, quota, term, renewal, expected=None, *, next_quota=None):
         plan = {}
         set_validity(plan, term, now=now)
         t.pop('quota_resets', None)
+        t.pop('quota_bridge', None)
         t.update(plan, quota_bytes=quota)
         reset_usage(t)
         reconcile(t, renew=True)
-        return '已清零用量，每月 %s GB。有效期：%s 至 %s（北京时间）。' % (
-            _gb(quota), _stamp(now), _stamp(_deadline(t)))
+        return '已清零用量，每月 %s GB。有效期：%s 至 %s（%s）。' % (
+            _gb(quota), _stamp(now), _stamp(_deadline(t)), clock.zone_name())
 
     queue = _resets(t)
     ensure_monthly(t, now=now)
-    day = _renewal_day(t)
+    if renewal == 'reset':
+        try:
+            schedule = _calendar(*_renewal_anchor(t, end, clock.zone()))
+        except OverflowError:
+            raise ValueError('到期时间超出范围，请指定日期') from None
     if term is not None:
         set_validity(t, term, now=now)
     if renewal == 'reset':
@@ -332,10 +428,10 @@ def adjust_quota(t, quota, term, renewal, expected=None, *, next_quota=None):
             raise ValueError('提前续期的新到期时间必须晚于原到期时间')
         # Store only the paid change, not one record per month. Current monthly
         # refills continue unchanged until the new rate takes effect.
-        t['quota_resets'] = queue + [dict(at=end, quota_bytes=quota, day=day)]
+        t['quota_resets'] = queue + [dict(at=end, quota_bytes=quota, **schedule)]
         reconcile(t, renew=True)
-        return '已续期至 %s，本期不变，%s 起每月 %s GB（北京时间）。' % (
-            _stamp(_deadline(t)), _stamp(end), _gb(quota))
+        return '已续期至 %s，本期不变，%s 起每月 %s GB（%s）。' % (
+            _stamp(_deadline(t)), _stamp(end), _gb(quota), clock.zone_name())
 
     # A shorter absolute deadline can cancel future periods but cannot create
     # a reset at the new final expiry. Removing the deadline removes all dates.
@@ -354,14 +450,25 @@ def adjust_quota(t, quota, term, renewal, expected=None, *, next_quota=None):
     reconcile(t, allow_restore=quota > old, renew=term is not None)
     if next_quota is not None:
         item = next_reset(t)
-        return '已保存，本期已用流量不变。%s（北京时间）重置后流量：%s GB。' % (
-            _stamp(item['at']), _gb(item['quota_bytes']))
+        return '已保存，本期已用流量不变。%s（%s）重置后流量：%s GB。' % (
+            _stamp(item['at']), clock.zone_name(), _gb(item['quota_bytes']))
     return '已保存配额和有效期，保留已用流量。'
 
 
 def admin_usage(t, human):
     queue = _resets(t)
-    return dict(usage(t, human), revision=_revision(t), renewal_day=_renewal_day(t),
+    view = usage(t, human)
+    day, dates = None, {}
+    end = _deadline(t)
+    if end > 0 and not view['expired']:
+        try:
+            base, day = _renewal_anchor(t, end, clock.zone())
+            for term in TERMS:
+                at = _month_at(base, int(term[:-1]), day)
+                dates[term] = _stamp(at) if at <= MAX_TIME else ''
+        except OverflowError:
+            dates = dict.fromkeys(TERMS, '')
+    return dict(view, revision=_revision(t), renewal_day=day, renewal_dates=dates,
                 reset_count=len(queue), last_reset=_stamp(queue[-1]['at']) if queue else '',
                 renewal_gb=_gb(queue[-1]['quota_bytes']) if queue else None)
 

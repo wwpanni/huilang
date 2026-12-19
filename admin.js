@@ -14,6 +14,108 @@ async function adminRequest(path, payload) {
   return data;
 }
 
+// Tick from the server's wall time using elapsed time, not the browser's clock.
+let clockSample;
+function tickServerClock() {
+  if (!clockSample || document.hidden || $('sys-status').hidden) return;
+  const elapsed = performance.now() - clockSample.received;
+  setT('sv-time', elapsed > 20000 ? '等待同步…' :
+    new Date(clockSample.wall + elapsed).toISOString().slice(0,19).replace('T',' '));
+}
+function renderServerClock(data) {
+  clockSample = {wall:Date.parse(data.now.replace(' ','T')+'Z'), received:performance.now()};
+  setT('sv-zone', data.label);
+  setT('sv-tick', data.now.slice(11));
+  setT('sv-sync', data.synced == null ? '状态未知' : data.synced ? '已同步' : '未同步');
+  $('sv-sync').classList.toggle('synced', data.synced === true);
+  tickServerClock();
+}
+setInterval(tickServerClock, 1000);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && !$('sys-status').hidden) pollStatus();
+});
+
+const openZoneDialog = (() => {
+  const dialog = $('zone-dialog'), search = $('zone-search'), select = $('zone-select');
+  const save = $('zone-save'), cancel = $('zone-close');
+  const common = new Map(Object.entries({
+    'Asia/Shanghai':'北京时间 · 中国上海', 'Asia/Hong_Kong':'中国香港', 'Asia/Tokyo':'日本东京',
+    'Asia/Singapore':'新加坡', 'UTC':'协调世界时', 'Europe/London':'英国伦敦',
+    'America/New_York':'美国纽约', 'America/Los_Angeles':'美国洛杉矶'
+  }));
+  let choices, preview, generation = 0, saving = false;
+  function message(text, error=false) {
+    setT('zone-status', text);
+    $('zone-status').classList.toggle('error', error);
+  }
+  async function review() {
+    const id = ++generation, zone = select.value;
+    preview = null; save.disabled = true;
+    setT('zone-after', '—');
+    if (!zone) return message(select.options.length > 1 ? '请选择目标时区' : '未找到匹配的时区');
+    message('正在读取目标时区…');
+    try {
+      const data = await adminRequest('timezone/preview', {zone});
+      if (id !== generation || !dialog.open) return;
+      setT('zone-current', data.current.label);
+      setT('zone-before', data.current.now);
+      setT('zone-after', data.target.now);
+      if (data.current.zone === zone) return message('已在使用该时区');
+      preview = data;
+      message('目标时区：' + data.target.label);
+      save.disabled = false;
+    } catch (e) { if (id === generation) message(e.message, true); }
+  }
+  function filter() {
+    const query = search.value.trim().toLowerCase();
+    const matches = choices.filter(o => o.title.toLowerCase().includes(query));
+    select.replaceChildren(new Option(matches.length ? '请选择时区' : '没有匹配项',''),
+      ...matches.map(o => new Option(o.title,o.key)));
+    select.disabled = !matches.length;
+    if (query && matches.length === 1) select.selectedIndex = 1;
+    review();
+  }
+  search.oninput = filter;
+  select.onchange = review;
+  cancel.onclick = () => dialog.close();
+  dialog.oncancel = e => { if (saving) e.preventDefault(); };
+  dialog.onclose = () => { ++generation; };
+  save.onclick = async () => {
+    if (saving || !preview || preview.target.zone !== select.value) return;
+    const {current,target} = preview;
+    if (!confirm(`将整台服务器的时区从 ${current.zone} 改为 ${target.zone}？其他程序的定时任务也可能受影响。`)) return;
+    saving = save.disabled = search.disabled = select.disabled = cancel.disabled = true;
+    message('正在修改时区并核对计划任务…');
+    try {
+      const data = await adminRequest('timezone/change',{zone:target.zone, previous:current.zone, confirm:true});
+      renderServerClock(data.current);
+      message('已切换至 ' + data.current.label + '，正在刷新面板…');
+      location.reload();
+    } catch (e) {
+      saving = cancel.disabled = false;
+      message(e.message + '。请关闭后重新核对。', true);
+      pollStatus();
+    }
+  };
+  return async () => {
+    const id = ++generation;
+    preview = null; choices = []; search.value = ''; select.replaceChildren();
+    search.disabled = select.disabled = save.disabled = true;
+    for (const key of ['current','before','after']) setT('zone-'+key,'—');
+    message('读取服务器时区…');
+    dialog.showModal();
+    try {
+      const data = await adminRequest('timezone/options');
+      if (id !== generation || !dialog.open) return;
+      setT('zone-current', data.current.label); setT('zone-before',data.current.now);
+      const available = new Set(data.zones);
+      choices = [...new Set([...common.keys(),...available])].filter(key => available.has(key))
+        .map(key => ({key, title:common.has(key) ? `${common.get(key)} · ${key}` : key}));
+      search.disabled = false; filter(); search.focus();
+    } catch(e) { if (id === generation) message(e.message, true); }
+  };
+})();
+
 let usageRequest = 0;
 async function pollUsage() {
   const scope = location.hash.slice(1);
@@ -22,8 +124,13 @@ async function pollUsage() {
   if (!panel || panel.hidden || !panel.querySelector('[data-meter], [data-tenant]')) return;
   const request = ++usageRequest;
   try {
-    const {rows} = await adminRequest('admin/usage', {scope});
+    const {rows, zone} = await adminRequest('admin/usage', {scope});
     if (request !== usageRequest || !panel.isConnected || panel.hidden) return;
+    if (zone && zone !== panelZone) {
+      if (!panel.dataset.staleZone) showToastErr('服务器时区已变为 ' + zone + '，请刷新页面后查看租户时间');
+      panel.dataset.staleZone = '1';
+      return;
+    }
     for (const cell of panel.querySelectorAll('[data-meter]')) {
       const values = rows[cell.dataset.key];
       if (!values || !values.up) continue;
@@ -48,7 +155,7 @@ async function pollUsage() {
       Object.assign(row.querySelector('[data-gb]').dataset, {gb:t.quota_gb, used:t.used_gb, expiry:t.expiry,
         expired:t.expired ? '1':'0', revision:t.revision || '', resetNote:t.reset_note || '',
         lastReset:t.last_reset || '', nextReset:t.next_reset || '', nextQuotaGb:t.next_quota_gb ?? '',
-        renewalDay:t.renewal_day || '', renewalGb:t.renewal_gb || ''});
+        renewalDates:JSON.stringify(t.renewal_dates || {}), renewalGb:t.renewal_gb || ''});
     }
   } catch (_) { /* Keep the last successful sample during transient failures. */ }
 }
@@ -304,7 +411,7 @@ async function loadCertificate() {
     setT('cert-details', `${types[d.type] || '未知类型'} · 签发机构：${d.issuer || '未知'} · 绑定 IP：${d.bound_ip || '无'} · 服务器 IP：${d.ip || '未检测到公网 IPv4'}`);
     const hours = Math.floor(d.remaining / 3600);
     const left = d.remaining === 0 ? '已到期' : hours ? `${Math.floor(hours/24)} 天 ${hours%24} 小时` : '不足 1 小时';
-    setT('cert-expiry', d.expires ? `到期：${d.expires}（服务器时间） · ${d.remaining ? '剩余 ' : ''}${left}` : '到期时间未知');
+    setT('cert-expiry', d.expires ? `到期：${d.expires}（${d.timezone || '服务器时间'}） · ${d.remaining ? '剩余 ' : ''}${left}` : '到期时间未知');
     setT('cert-auto', `自动续期：${auto[d.auto_renew] || '未知'} · 本机 TCP 80：${port[d.port80] || '未知'}（公网可达性需另行确认）`);
     const latest = d.last_renewal && d.last_renewal !== d.last_result ? ` 最近续期：${d.last_renewal}` : '';
     setT('cert-message', (d.error || d.last_result || (d.installed ? '启用后每 6 小时检查一次，剩余不超过 3 天时续签。' : '申请成功后自动开启续期。')) + latest);
@@ -454,6 +561,7 @@ function taskFields() {
     (immediate ? '仅支持立即执行。' : '按服务器时间运行，精度为分钟。' + (taskData ? '当前：' + taskData.now + ' ' + taskData.timezone : '')));
 }
 function openTaskDialog() {
+  $('task-form').dataset.zone = taskData?.zone || panelZone;
   $('task-form').reset(); taskFields();
   $('task-modal').classList.add('open'); $('kind-select').focus();
 }
@@ -461,6 +569,7 @@ $('kind-select').onchange = $('schedule-select').onchange = taskFields;
 $('task-form').onsubmit = e => {
   e.preventDefault();
   const payload = {action:'add',...Object.fromEntries(new FormData(e.target))};
+  if (payload.schedule !== 'now') payload.expected_zone = e.target.dataset.zone;
   if (payload.kind === 'cert_issue' && !confirm(issueNote + ' 确认申请？')) return;
   if (payload.kind === 'cert_enable' && !confirm('开启面板证书自动续期定时器？')) return;
   if (payload.kind === 'disk_cleanup') {
@@ -1005,7 +1114,7 @@ function diskRender(data) {
   opsTable('disk-rotation',['系统日志源','文件大小','轮转检查'],readRows.filter(r=>r[0].includes('日志')),'未获取系统日志状态');
   setT('rotation-status',`系统日志只读 · logrotate 定时器：${data.logrotate}。仅检查常见配置，未检测到不代表没有轮转，系统也可能使用 cron。`);
   opsTable('disk-records',['执行时间','来源','可用空间前后','结果'],data.history.map(r =>
-    [r.time,r.source, r.delta == null ? '无法统计' : `${diskSize(r.before)} → ${diskSize(r.after)}`, (r.failed?'未全部完成 · ':'')+r.message]),'暂无清理记录');
+    [r.time + (r.inferred ? '（旧记录推算）' : ''), r.source, r.delta == null ? '无法统计' : `${diskSize(r.before)} → ${diskSize(r.after)}`, (r.failed?'未全部完成 · ':'')+r.message]),'暂无清理记录');
   diskSelection();
 }
 async function loadDisk() {
@@ -1019,7 +1128,7 @@ async function loadDisk() {
     if (request !== diskRequest) return;
     diskState = data;
     diskRender(data);
-    note(`服务器时间 ${data.now} · 每小时维护：${data.timer} · 扫描不会删除数据`);
+    note(`服务器时间 ${data.now} ${data.timezone || ''} · 每小时维护：${data.timer} · 扫描不会删除数据`);
     $('disk-policy').querySelector('button').disabled = false;
   } catch(e) {
     if (request !== diskRequest) return;

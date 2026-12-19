@@ -57,6 +57,13 @@ if [ "$1" = "uninstall" ]; then
     fi
     systemctl disable --now huilang-maintenance.timer >/dev/null 2>&1 || true
     systemctl stop huilang-maintenance.service >/dev/null 2>&1 || true
+    systemctl disable --now huilang-geo.timer >/dev/null 2>&1 || true
+    systemctl stop huilang-geo.service >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/huilang-geo.{service,timer}
+    if [ ! -L /var/lib/huilang-geo ]; then
+        rm -f /var/lib/huilang-geo/dbip-city-lite.mmdb
+        rmdir /var/lib/huilang-geo 2>/dev/null || true
+    fi
     rm -f /etc/systemd/system/huilang-maintenance.{service,timer}
     rm -f /etc/systemd/system/huilang-tasks.{service,timer}
     rm -f /etc/systemd/system/huilang-update.service
@@ -132,6 +139,11 @@ if grep -q '^Requires=huilang-limit-firewall.service' "$SRC/limit/huilang-limit.
 fi
 if grep -q '^import billing$' "$SRC/app.py" && [ ! -s "$SRC/billing.py" ]; then
     echo 'Incomplete release: billing.py'; exit 1
+fi
+if grep -q '^import timezone_admin$' "$SRC/app.py"; then
+    for file in huilang_time.py timezone_admin.py geo_update.py huilang-geo.service huilang-geo.timer; do
+        [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
+    done
 fi
 if grep -q '^import disk_admin$' "$SRC/app.py"; then
     for file in disk_admin.py login_retention.py huilang-maintenance.service huilang-maintenance.timer; do

@@ -22,6 +22,8 @@ sys.path.insert(0, os.path.dirname(__file__))
 from flask import Flask, Blueprint, g, request, session, redirect, url_for, render_template_string, jsonify
 import sqlite3
 import billing
+import huilang_time as clock
+import timezone_admin
 import traffic_store
 import fail2ban_admin
 import panel_tasks
@@ -1032,6 +1034,12 @@ PANEL_HTML = METER_HTML + r"""
     </div>
     <div id="restart-msg" class="flash-msg" style="display:none;"></div>
     <div class="ops-bar disk-alert" id="disk-alert" role="status" hidden><span></span><a href="#disk">查看磁盘占用 →</a></div>
+    <div class="server-clock">
+      <div><span>服务器时间</span><strong id="sv-time">{{ last_update or '—' }}</strong></div>
+      <div><span>系统时区</span><strong id="sv-zone">{{ server_zone }}</strong></div>
+      <div><span>时间同步</span><strong id="sv-sync">读取中…</strong></div>
+      <button type="button" class="btn-sm-reset" id="zone-open" aria-haspopup="dialog" aria-controls="zone-dialog" onclick="openZoneDialog()">修改时区</button>
+    </div>
     <div class="sv-grid">
       <div class="sv-gauge-cell">
         <div class="gauge" id="g-cpu" style="--p:0;"><span id="g-cpu-t">0%</span></div>
@@ -1206,7 +1214,7 @@ PANEL_HTML = METER_HTML + r"""
     <div id="tenant-access" class="ops-bar limit-access" aria-live="polite"></div>
     <div id="admin-body"{% if not limit_on %} style="display:none;"{% endif %}>
       <div class="ops-bar tenant-create"><button type="button" class="btn-sm" onclick="openTenantModal()">+ 创建租户</button>
-        <span>共 {{ tenants|length }} 个租户 · 云安全组需放行各自的 TCP 入口。</span><a class="rate-link" href="#billing">流量统计设置</a>
+        <span>共 {{ tenants|length }} 个租户 · 时区：{{ server_zone }} · 云安全组需放行各自的 TCP 入口。</span><a class="rate-link" href="#billing">流量统计设置</a>
       </div>
       {% if tenants %}
       <div class="admin-scroll">
@@ -1224,8 +1232,8 @@ PANEL_HTML = METER_HTML + r"""
             <strong class="tenant-total">已用 {{ t.used_h }} / {{ t.quota_h }}</strong>
             <div class="tenant-gauge"><span style="width:{{ t.pct }}%"></span></div>
             <span class="tenant-left">{{ t.pct }}% · 剩余 {{ t.remaining_h }}</span>
-            <div class="tenant-renewal" title="按北京时间重置">{{ t.reset_note }}</div>
-            <div class="tenant-expiry" title="到期时间（北京时间）">{{ t.expiry }}{% if t.expiry != '不限时' %} 到期{% endif %}</div>
+            <div class="tenant-renewal" title="重置时间（{{ server_zone }}）">{{ t.reset_note }}</div>
+            <div class="tenant-expiry" title="到期时间（{{ server_zone }}）">{{ t.expiry }}{% if t.expiry != '不限时' %} 到期{% endif %}</div>
           </td>
           <td class="row-state"><span class="tag {{ 'status-pause' if t.exhausted or not t.enabled else 'status-run' }}">{{ t.status }}</span></td>
           <td>
@@ -1236,7 +1244,7 @@ PANEL_HTML = METER_HTML + r"""
               <button type="button" class="btn-sm-reset" data-name="{{ t.name }}" data-action="{{ url_for('panel.admin_protocols', tid=t.id) }}" data-grants="{{ t.allowed_protocols|join(',') }}" data-vless="{{ t.limits.vless }}" data-hy2="{{ t.limits.hy2 }}" onclick="openTenantModal(this)">创建权限</button>
               <button type="button" class="btn-sm-reset" data-name="{{ t.name }}" data-id="{{ t.id }}" data-gb="{{ t.quota_gb }}" data-used="{{ t.used_gb }}" data-expiry="{{ t.expiry }}"
                 data-expired="{{ 1 if t.expired else 0 }}" data-revision="{{ t.revision }}" data-reset-note="{{ t.reset_note }}" data-last-reset="{{ t.last_reset }}"
-                data-renewal-gb="{{ t.renewal_gb or '' }}" data-renewal-day="{{ t.renewal_day or '' }}" data-next-reset="{{ t.next_reset }}"
+                data-renewal-gb="{{ t.renewal_gb or '' }}" data-renewal-dates='{{ t.renewal_dates|default({})|tojson }}' data-next-reset="{{ t.next_reset }}"
                 data-next-quota-gb="{{ t.next_quota_gb or '' }}" onclick="openQuotaModal(this.dataset)">调整配额</button>
               <form class="async-form" method="post" action="{{ url_for('panel.admin_reset', tid=t.id) }}" style="margin:0;" data-confirm="清零租户 {{ t.name }} 的已用流量？此操作不改变有效期，已到期的租户不会恢复。">
                 <button type="submit" class="btn-sm-warn">重置</button>
@@ -1363,6 +1371,7 @@ PANEL_HTML = METER_HTML + r"""
 </div>
 
 {% macro validity_fields(prefix, edit=false) %}
+  <input type="hidden" name="expected_zone" value="{{ server_zone }}">
   <div class="full">
     <label for="{{ prefix }}-validity">有效期{% if edit %}<span id="quota-current"></span>{% endif %}</label>
     <select name="validity" id="{{ prefix }}-validity">
@@ -1375,7 +1384,7 @@ PANEL_HTML = METER_HTML + r"""
     </select>
   </div>
   <div class="full" hidden>
-    <label for="{{ prefix }}-until">到期时间（北京时间）</label>
+    <label for="{{ prefix }}-until">到期时间（{{ server_zone }}）</label>
     <input name="until" id="{{ prefix }}-until" type="datetime-local" disabled required>
   </div>
   <div class="full validity-hint" role="status"></div>
@@ -1717,14 +1726,8 @@ async function genKeys(){
     }
   } catch (e) {}
 }
-function extendedExpiry(expiry, months, renewalDay){
-  // Do calendar arithmetic on Beijing wall time, regardless of browser zone.
-  const d = new Date(expiry.replace(' ', 'T') + 'Z');
-  const day = Number(renewalDay) || d.getUTCDate();
-  d.setUTCMonth(d.getUTCMonth() + months + 1, 0);
-  d.setUTCDate(Math.min(day, d.getUTCDate()));
-  return d.getUTCFullYear() > 9999 ? '' : d.toISOString().slice(0,19).replace('T',' ');
-}
+const panelZone = {{ server_zone|default('')|tojson }};
+const zoneSuffix = '（' + panelZone + '）';
 function quotaPreview(form){
   const hint = form.querySelector('.quota-preview');
   if(form.id === 'tenantForm'){
@@ -1734,7 +1737,7 @@ function quotaPreview(form){
     return;
   }
   const {validity,until,quota_gb,renewal} = form.elements;
-  const {expiry,expired,resetNote,lastReset,nextReset,renewalDay} = form.dataset;
+  const {expiry,expired,resetNote,lastReset,nextReset,renewalDates} = form.dataset;
   const active = expired !== '1' && expiry !== '不限时';
   const monthly = validity.value === 'keep' ? expiry !== '不限时' : validity.value !== 'unlimited';
   const custom = validity.value === 'custom';
@@ -1749,8 +1752,8 @@ function quotaPreview(form){
   const later = extend && !immediate;
   const validityHint = form.querySelector('.validity-hint');
   if(months && later){
-    const date = extendedExpiry(expiry, months, renewalDay);
-    validityHint.textContent = date ? '续期后到期：' + date + '（北京时间）。有效期内每月重置。' : '到期时间超出范围，请指定日期。';
+    const date = JSON.parse(renewalDates || '{}')[validity.value];
+    validityHint.textContent = date ? '续期后到期：' + date + zoneSuffix + '。有效期内每月重置。' : '到期时间超出范围，请指定日期。';
   } else if(immediate){
     validityHint.textContent = (months ? '从保存时起算 ' + months + ' 个月。' : '从保存时起至指定到期时间。') + '每月按新的起算日重置。';
   }
@@ -1784,10 +1787,10 @@ function quotaPreview(form){
   const fmt = (n, digits=3) => n.toLocaleString('zh-CN',{useGrouping:false,maximumFractionDigits:digits});
   if(editNext){
     const future = form.elements.next_quota_gb.valueAsNumber;
-    $('quota-effective').textContent = nextReset + '（北京时间）起' + (future >= 0.01 ? '每月 ' + fmt(future, 9) + ' GB。' : '生效。') + '不影响本期及更晚的预付套餐。';
+    $('quota-effective').textContent = nextReset + zoneSuffix + '起' + (future >= 0.01 ? '每月 ' + fmt(future, 9) + ' GB。' : '生效。') + '不影响本期及更晚的预付套餐。';
   }
   if(extend){
-    const start = later ? '本期 ' + form.dataset.originalGb + ' GB，已用 ' + fmt(used) + ' GB，保持不变。' + expiry + '（北京时间）' : '保存后立即';
+    const start = later ? '本期 ' + form.dataset.originalGb + ' GB，已用 ' + fmt(used) + ' GB，保持不变。' + expiry + zoneSuffix : '保存后立即';
     hint.textContent = start + '清零已用流量' + (gb > 0 ? '，每月可用 ' + fmt(gb, 9) + ' GB。' : '。') + '余量不结转。';
   } else {
     hint.textContent = '已用 ' + fmt(used) + ' GB。' + (gb > 0 ? (gb <= used ? '配额已用尽，节点将停用。' : '剩余约 ' + fmt(gb - used) + ' GB。') : '');
@@ -1834,15 +1837,15 @@ function openTenantModal(button){
   $('tenantModal').classList.add('open');
   form.querySelector('input:enabled').focus();
 }
-function openQuotaModal({id, name, gb, used, expiry, expired, revision, resetNote, lastReset, nextReset, nextQuotaGb, renewalDay, renewalGb}){
+function openQuotaModal({id, name, gb, used, expiry, expired, revision, resetNote, lastReset, nextReset, nextQuotaGb, renewalDates, renewalGb}){
   const f = $('quotaForm');
   f.reset();
   f.action = APIBASE + 'admin/setquota/' + id;
   $('quotaModalTitle').textContent = '调整配额 · ' + name;
-  $('quota-current').textContent = expiry === '不限时' ? ' · 当前不限时' : ' · 当前到期：' + expiry + '（北京时间）';
+  $('quota-current').textContent = expiry === '不限时' ? ' · 当前不限时' : ' · 当前到期：' + expiry + zoneSuffix;
   f.elements.revision.value = revision;
   f.elements.next_quota_gb.value = nextQuotaGb || gb;
-  Object.assign(f.dataset, {used, expiry, expired, resetNote, lastReset, nextReset, renewalDay, slot:'', originalGb:gb, currentGb:gb, nextGb:renewalGb || gb});
+  Object.assign(f.dataset, {used, expiry, expired, resetNote, lastReset, nextReset, renewalDates:renewalDates || '{}', slot:'', originalGb:gb, currentGb:gb, nextGb:renewalGb || gb});
   validityPreview(f);
   $('quotaModal').classList.add('open');
   $('quota-validity').focus();
@@ -2345,6 +2348,7 @@ async function pollStatus(){
   try {
     const r = await fetch(APIBASE + 'status', { method: 'POST' });
     const d = await r.json();
+    if (d.clock) renderServerClock(d.clock);
     setGauge('g-cpu', d.cpu, (Number(d.cpu) || 0).toFixed(1) + '%');
     setT('g-cpu-sub', (d.cpuNum || 0) + ' core');
     function pct(o){ return o && o.total ? (o.used / o.total * 100) : 0; }
@@ -2370,9 +2374,6 @@ async function pollStatus(){
     setT('sv-tot-up', fmtB(d.totTraffic.up));  setT('sv-tot-down', fmtB(d.totTraffic.down));
     setT('sv-total', fmtB(d.totTraffic.up + d.totTraffic.down));
     setT('sv-nic-up', fmtB(d.netTraffic.sent)); setT('sv-nic-down', fmtB(d.netTraffic.recv));
-    const now = new Date();
-    const p2 = x => (x < 10 ? '0' : '') + x;
-    setT('sv-tick', p2(now.getHours()) + ':' + p2(now.getMinutes()) + ':' + p2(now.getSeconds()));
   } catch (e) {}
 }
 async function restartXray(){
@@ -2463,6 +2464,50 @@ def _admin_data(*, flags=(), allow_items=False):
     return data
 
 
+@panel.route('/timezone/options', methods=['POST'])
+@admin_api
+def timezone_options():
+    return jsonify(ok=True, **timezone_admin.options())
+
+
+@panel.route('/timezone/preview', methods=['POST'])
+@admin_api
+def timezone_preview():
+    return jsonify(ok=True, **timezone_admin.preview(_admin_data().get('zone')))
+
+
+_calendar_lock = threading.Lock()
+
+
+def _check_zone(expected):
+    if expected is not None and expected != clock.zone_name():
+        raise ValueError('服务器时区已变化，请刷新页面后重新确认时间')
+
+
+@panel.route('/timezone/change', methods=['POST'])
+@admin_api
+def timezone_change():
+    if not request.is_secure or session.get('logged_in') is not True:
+        return jsonify(ok=False, msg='请通过 HTTPS 重新登录管理面板'), 403
+    data = _admin_data(flags=('confirm',))
+
+    def prepare():
+        panel_tasks.refresh_timezone()
+        disk_admin.anchor_history()
+
+    def refresh():
+        try:
+            panel_tasks.refresh_timezone()
+        except (RuntimeError, ValueError, OSError, sqlite3.Error):
+            app.logger.exception('Timezone changed; scheduler refresh pending')
+            raise RuntimeError('系统时区已修改，任务刷新未完成，请刷新后在计划任务中核对下次执行时间') from None
+
+    with _calendar_lock, _tenant_lock():
+        current = timezone_admin.change(data, prepare, refresh)
+    app.logger.info('System timezone changed: %s -> %s', data['previous'], current['zone'])
+    return jsonify(ok=True, current=current)
+
+
 @panel.route('/update/check', methods=['POST'])
 @admin_api
 def update_check():
@@ -2526,7 +2571,9 @@ def certificate_status():
 @panel.route('/tasks/list', methods=['POST'])
 @admin_api
 def tasks_list():
-    snapshot = panel_tasks.snapshot()
+    with _calendar_lock:
+        snapshot = panel_tasks.snapshot()
+        snapshot['zone'] = clock.zone_name()
     snapshot['timer_active'] = subprocess.run(
         ['systemctl', 'is-active', '--quiet', 'huilang-tasks.timer'], timeout=4).returncode == 0
     snapshot['installed'] = bool(shutil.which('fail2ban-client'))
@@ -2538,7 +2585,9 @@ def tasks_list():
 def tasks_change():
     data = _admin_data(flags=('confirm_uninstall',), allow_items=True)
     action = data.pop('action', '')
-    msg = panel_tasks.change(action, data)
+    with _calendar_lock:
+        _check_zone(data.pop('expected_zone', None))
+        msg = panel_tasks.change(action, data)
     if action == 'run' or (action == 'add' and data.get('schedule') == 'now'):
         try:
             subprocess.run(['systemctl', 'start', '--no-block', 'huilang-tasks.service'],
@@ -4609,7 +4658,7 @@ def firewall_comment():
 @panel.route("/status", methods=["POST"])
 @login_required
 def status():
-    return jsonify(gather_status())
+    return jsonify(dict(gather_status(), clock=timezone_admin.status()))
 
 def _hy2_units():
     """主面板管理的 hysteria2 节点单元名（huilang-hysteria@<id>）。"""
@@ -4817,7 +4866,7 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
             tenants=_limit_view(), protocol_labels=TENANT_PROTOCOLS,
             limit_on=_limit_on(),
             allowlist_hint=(not os.path.exists(ALLOWLIST_HINT_FILE)),
-            last_update=datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            last_update=clock.stamp(time.time()), server_zone=clock.zone_name(),
             xray_running=xray_running, xray_ver=xray_ver,
             panel_username=panel_username,
         )
@@ -4825,7 +4874,7 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
     except Exception as e:
         if patch_name is not None:
             raise
-        html = render_template_string(PANEL_HTML, ok=False, error=f"{e}", interval=interval,
+        html = render_template_string(PANEL_HTML, ok=False, error=f"{e}", interval=interval, server_zone=clock.zone_name(),
                                       flash_msg=flash_msg, flash_type=flash_type,
                                       nodes=[], hy2_nodes=[], protocol_labels=TENANT_PROTOCOLS,
                                       nodes_json="[]", hy2_json="[]", clients=[], tenants=[],
@@ -4890,6 +4939,7 @@ def admin_usage():
     scope = _admin_data().get('scope')
     if scope == 'tenants':
         rows = {t['id']: billing.admin_usage(t, human_bytes) for t in _limit_load()}
+        return jsonify(ok=True, rows=rows, zone=clock.zone_name())
     elif scope in ('vless', 'hy2'):
         values = traffic_store.read_nodes()
         prefix = scope + ':'
@@ -4918,12 +4968,15 @@ def admin_add():
     if len(name) > 60 or not name.isprintable():
         return _panel_state('请填写 1–60 个可见字符作为租户名称', ok=False)
     q = billing.quota_bytes(request.form.get('quota_gb'))
+    expected_zone = request.form.get('expected_zone', clock.zone_name())
+    _check_zone(expected_zone)
     term = billing.validity(request.form.get('validity', 'unlimited'), request.form.get('until'))
     if not name:
         return _panel_state('请填写租户名称', ok=False)
     base_port = _limit_panel_port()
     made = {}
     def _mut(ts):
+        _check_zone(expected_zone)
         if any(x.get("name") == name for x in ts):
             raise RuntimeError("租户名称已存在")
         pp = _alloc_panel_port(ts, base_port)
@@ -4938,7 +4991,7 @@ def admin_add():
                    "quota_bytes": q, "used_up": 0, "used_down": 0, "last_up": 0, "last_down": 0,
                    "retired_up": 0, "retired_down": 0,
                    "exhausted": False, "enabled": True, "vless": [], "hy2": [],
-                   "created": datetime.datetime.now().isoformat(timespec="seconds")})
+                   "created": datetime.datetime.now(clock.zone()).isoformat(timespec="seconds")})
         billing.set_validity(ts[-1], term)
         made.update(port=pp, user=user, pw=pw, tp=tp)
     ok, err = _limit_update(_mut, sync_ports=True)
@@ -4983,11 +5036,14 @@ def admin_setquota(tid):
     q = billing.quota_bytes(request.form.get('quota_gb'))
     next_q = billing.quota_bytes(request.form['next_quota_gb']) if 'next_quota_gb' in request.form else None
     # Older clients and quota-only edits must never extend or clear the deadline.
+    expected_zone = request.form.get('expected_zone', clock.zone_name())
+    _check_zone(expected_zone)
     mode = request.form.get('validity', 'keep')
     term = None if mode == 'keep' else billing.validity(mode, request.form.get('until'))
     renewal = request.form.get('renewal', 'keep')
     expected = request.form.get('revision')
     def _mut(ts):
+        _check_zone(expected_zone)
         for t in ts:
             if t.get("id") == tid:
                 return billing.adjust_quota(t, q, term, renewal, expected, next_quota=next_q)

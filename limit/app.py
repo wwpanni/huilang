@@ -21,6 +21,7 @@ from flask.sessions import SecureCookieSessionInterface
 import traffic_store
 import access_log
 import billing
+import huilang_time as clock
 import node_firewall
 import login_retention
 import subscriptions
@@ -1061,7 +1062,7 @@ DASH_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
       <div class="tenant-gauge"><span id="q-fill" style="width:{{ pct }}%"></span></div>
       <div id="q-expiry">{{ expiry_note }}</div>
       <div id="q-renewal" class="tenant-renewal" {% if not next_reset %}hidden{% endif %}>
-        <span id="q-reset-time">{% if next_reset %}下次重置：{{ next_reset }}（北京时间）{% endif %}</span>
+        <span id="q-reset-time">{% if next_reset %}下次重置：{{ next_reset }}（{{ zone }}）{% endif %}</span>
         <strong id="q-refill">{% if next_reset %}重置后流量：{{ next_quota_gb }} GB{% endif %}</strong>
       </div>
       <div id="q-warning" role="status">{{ warning }}</div>
@@ -1385,7 +1386,7 @@ async function pollTraffic(){
     document.getElementById('q-renewal').hidden=!showReset;
     const fields={used:d.used_h,left:d.remaining_h,sent:d.up_h,received:d.down_h,
       expiry:d.expiry_note,warning:d.warning,
-      'reset-time':showReset ? '下次重置：'+d.next_reset+'（北京时间）' : '',
+      'reset-time':showReset ? '下次重置：'+d.next_reset+'（'+d.zone+'）' : '',
       refill:showReset ? '重置后流量：'+d.next_quota_gb+' GB' : ''};
     for(const [key,value] of Object.entries(fields))document.getElementById('q-'+key).textContent=value;
     document.getElementById('q-fill').style.width=d.pct+'%';
@@ -1435,7 +1436,8 @@ def _page_login(pt, err=None):
 def _quota_view(t):
     view = billing.usage(t, human)
     view['interval'] = billing.interval()
-    expiry_note = '有效期：不限时' if view['expiry'] == '不限时' else '到期时间：%s（北京时间）' % view['expiry']
+    view['zone'] = clock.zone_name()
+    expiry_note = '有效期：不限时' if view['expiry'] == '不限时' else '到期时间：%s（%s）' % (view['expiry'], view['zone'])
     block = _tenant_block(t)
     warning = block
     if not warning and view['pct'] >= 80:

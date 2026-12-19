@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 
+import huilang_time as clock
 import node_firewall
 
 MAIN = Path('/opt/huilang/main')
@@ -45,7 +46,7 @@ def _server_ip():
 
 
 def _time(ts):
-    return time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(ts))
+    return clock.stamp(ts)
 
 
 def _certificate(path, ip):
@@ -151,7 +152,7 @@ def status():
         error = '无法确认自动续期正常运行，请检查续期服务和定时器。'
     if not info['ip']:
         error = '未检测到有效公网 IPv4，请先确认主面板服务器地址。'
-    return dict(info, auto_renew=auto, port80=_port80(), busy=busy, last_result=last_result,
+    return dict(info, timezone=clock.zone_name(), auto_renew=auto, port80=_port80(), busy=busy, last_result=last_result,
                 last_renewal=last_renewal, logs=logs, error=error)
 
 

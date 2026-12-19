@@ -11,6 +11,8 @@ import uuid
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta
 
+import huilang_time as clock
+
 
 DB_PATH = "/opt/huilang/main/panel_tasks.sqlite3"
 MAX_TASKS = 100
@@ -44,64 +46,147 @@ def _db(write=False):
             db.execute("""CREATE TABLE IF NOT EXISTS tasks (
                 id TEXT PRIMARY KEY, name TEXT, kind TEXT, schedule TEXT,
                 at TEXT, weekday INTEGER, enabled INTEGER, next_run INTEGER,
-                status TEXT, last_run INTEGER, message TEXT, items TEXT NOT NULL DEFAULT '')""")
+                status TEXT, last_run INTEGER, message TEXT, items TEXT NOT NULL DEFAULT '',
+                once_at INTEGER, manual INTEGER NOT NULL DEFAULT 0, last_day TEXT, next_day TEXT)""")
             db.execute("""CREATE TABLE IF NOT EXISTS logs (
                 name TEXT, time INTEGER, status TEXT, message TEXT)""")
             with db:
                 db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
                 # 旧库首次写入时持写锁检查并升级，避免多个进程同时添加同一列。
-                if write and not any(row["name"] == "items" for row in db.execute("PRAGMA table_info(tasks)")):
-                    db.execute("ALTER TABLE tasks ADD COLUMN items TEXT NOT NULL DEFAULT ''")
+                if write:
+                    columns = {row["name"] for row in db.execute("PRAGMA table_info(tasks)")}
+                    for key, spec in (("items", "TEXT NOT NULL DEFAULT ''"), ("once_at", "INTEGER"),
+                                      ("manual", "INTEGER NOT NULL DEFAULT 0"), ("last_day", "TEXT"),
+                                      ("next_day", "TEXT")):
+                        if key not in columns:
+                            db.execute(f"ALTER TABLE tasks ADD COLUMN {key} {spec}")
+                    db.execute("CREATE TABLE IF NOT EXISTS task_meta (key TEXT PRIMARY KEY, value TEXT)")
                 yield db
     except sqlite3.Error as exc:
         raise RuntimeError("无法读写计划任务数据库") from exc
 
 
-def _format(ts):
-    return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S") if ts is not None else ""
+def _format(ts, tz):
+    if ts is None:
+        return ""
+    try:
+        return datetime.fromtimestamp(ts, tz).strftime("%Y-%m-%d %H:%M:%S")
+    except (ValueError, OSError, OverflowError):  # 例如 9999 年末切换到更东的时区
+        return "超出可显示范围"
+
+
+def _once(at, tz):
+    target = datetime.strptime(at, "%Y-%m-%dT%H:%M")
+    if target.isoformat(timespec="minutes") != at:
+        raise ValueError
+    return clock.wall(target.replace(tzinfo=tz), strict=True)
+
+
+def _migrate(db, task, now, tz):
+    # 旧库没有时区和手动标志。单次以落库秒数为准；已暂停的只能按当前时区还原。
+    due = task["next_run"]
+    if task["schedule"] == "once":
+        if due is None:
+            try:
+                due = _once(task["at"], tz)
+            except (ValueError, OSError, OverflowError):
+                return
+        db.execute("UPDATE tasks SET once_at=? WHERE id=?", (due, task["id"]))
+    elif task["schedule"] in RECURRING:
+        # 已到期的一律留在队列里。与计划时分不符的 waiting 通常来自「立即执行」。
+        if task["status"] == "waiting" and due is not None and due <= now:
+            task["manual"] = _format(due, tz)[11:] != task["at"] + ":00"
+        if task["last_run"] is not None:
+            last = datetime.fromtimestamp(task["last_run"], tz)
+            if (task["schedule"] == "daily" or last.isoweekday() == task["weekday"]) and \
+                    last.strftime("%H:%M") >= task["at"]:
+                task["last_day"] = last.date().isoformat()
+        planned = _format(due, tz)[:10] if due is not None and not task['manual'] else None
+        db.execute("UPDATE tasks SET manual=?,last_day=?,next_day=? WHERE id=?",
+                   (task["manual"], task["last_day"], planned, task["id"]))
+
+
+def _sync_timezone(db, now, tz):
+    revision = clock.revision(tz)
+    previous = db.execute("SELECT value FROM task_meta WHERE key='timezone'").fetchone()
+    if previous and previous[0] == revision:
+        return
+    for row in db.execute("SELECT * FROM tasks WHERE schedule IN ('once','daily','weekly')").fetchall():
+        task = dict(row)
+        if not previous:
+            _migrate(db, task, now, tz)
+        if (task["schedule"] not in RECURRING or not task["enabled"] or task["manual"]
+                or task["status"] == "running"):
+            continue
+        if task["next_run"] is not None and task["next_run"] <= now:
+            continue
+        # 已经到期的不撤回；按分钟领取，切区当分钟的计划仍能触发。
+        due, planned = _next_run(task, now - now % 60 - 1, tz)
+        db.execute("UPDATE tasks SET next_run=?,next_day=? WHERE id=?", (due, planned, task["id"]))
+    db.execute("INSERT OR REPLACE INTO task_meta VALUES ('timezone',?)", (revision,))
+
+
+@contextmanager
+def _queue():
+    # 时间、时区和队列在同一短事务内取样，各 Web/worker 进程共用数据库里的时区标记。
+    with _db(write=True) as db:
+        now, tz = int(time.time()), clock.zone()
+        _sync_timezone(db, now, tz)
+        yield db, now, tz
+
+
+def refresh_timezone():
+    """切区前后均可调用。只同步队列，不唤醒 worker，也不接管 running 任务。"""
+    with _queue():
+        pass
 
 
 def snapshot():
-    with _db() as db:
+    with _queue() as (db, now, tz):
         tasks = [dict(row) for row in db.execute("SELECT * FROM tasks ORDER BY rowid DESC")]
         logs = [dict(row) for row in db.execute("SELECT * FROM logs ORDER BY rowid DESC")]
     for task in tasks:
+        once_at = task.pop("once_at")
+        task.pop("manual")
+        task.pop("last_day")
+        task.pop("next_day")
+        if once_at is not None:
+            task["at"] = _format(once_at, tz)[:16].replace(" ", "T")
         task["items"] = task["items"].split(",") if task.get("items") else []
         task["enabled"] = bool(task["enabled"])
-        task["next_run"] = _format(task["next_run"])
-        task["last_run"] = _format(task["last_run"])
+        task["next_run"] = _format(task["next_run"], tz)
+        task["last_run"] = _format(task["last_run"], tz)
     for log in logs:
-        log["time"] = _format(log["time"])
-    now = int(time.time())
-    return {"tasks": tasks, "logs": logs, "now": _format(now),
-            "timezone": time.strftime("%Z (UTC%z)", time.localtime(now))}
+        log["time"] = _format(log["time"], tz)
+    return {"tasks": tasks, "logs": logs, "now": _format(now, tz), "timezone": clock.label(now, tz)}
 
 
-def _next_run(task, now):
-    """按服务器本地日历计算下一次；周期任务错过多次也只补跑一次。"""
+def _next_run(task, now, tz):
+    """返回绝对秒和周期所属的本地计划日期。切区或延迟领取都不改变已到期任务的日期。"""
     schedule, at = task["schedule"], task["at"]
     if schedule == "now":
-        return now
-    local = datetime.fromtimestamp(now)
+        return now, None
     if schedule == "once":
         try:
-            target = datetime.strptime(at, "%Y-%m-%dT%H:%M")
-            if target.isoformat(timespec="minutes") != at:
+            ts = task.get("once_at")
+            if ts is None:
+                ts = _once(at, tz)
+            if ts <= now:
                 raise ValueError
-            ts = int(target.timestamp())
-            if ts <= now or datetime.fromtimestamp(ts) != target:  # 夏令时跳过的本地时刻
-                raise ValueError
-            return ts
+            return ts, None
         except (ValueError, OSError, OverflowError):
             raise ValueError("请选择未来的有效时间（YYYY-MM-DDTHH:MM）") from None
     if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", at):
         raise ValueError("执行时间应为 HH:MM（24 小时制）")
+    local = datetime.fromtimestamp(now, tz)
     target = local.replace(hour=int(at[:2]), minute=int(at[3:]), second=0, microsecond=0, fold=0)
     if schedule == "weekly":
         target += timedelta(days=(task["weekday"] - local.isoweekday()) % 7)
-    if target <= local or target.timestamp() <= now:
+    # 只按绝对秒判断是否已过，DST 缺口顺延，折叠只取第一次。西移后也不重跑旧日期。
+    last_day = task.get("last_day")
+    while clock.wall(target) <= now or (last_day and target.date().isoformat() <= last_day):
         target += timedelta(days=7 if schedule == "weekly" else 1)
-    return int(target.timestamp())
+    return clock.wall(target), target.date().isoformat()
 
 
 def _check_submission(db, task, data):
@@ -120,7 +205,8 @@ def _check_submission(db, task, data):
                       (*PACKAGE_TASKS, task["id"])).fetchone():
             raise ValueError("已有待执行或正在运行的 Fail2ban 安装或卸载任务")
     elif db.execute("""SELECT 1 FROM tasks WHERE enabled=1 AND id<>:id
-                     AND kind=:kind AND schedule=:schedule AND at=:at AND weekday=:weekday""",
+                     AND kind=:kind AND schedule=:schedule AND weekday=:weekday
+                     AND ((schedule='once' AND once_at=:once_at) OR (schedule<>'once' AND at=:at))""",
                     task).fetchone():
         raise ValueError("已有相同的计划任务")
 
@@ -135,7 +221,7 @@ def _cleanup_items(items):
     return items
 
 
-def _add(db, data, now):
+def _add(db, data, now, tz):
     kind, schedule = data.get("kind"), data.get("schedule")
     if not isinstance(kind, str) or kind not in NAMES:
         raise ValueError("不支持的任务类型")
@@ -164,12 +250,13 @@ def _add(db, data, now):
         items = ",".join(_cleanup_items(data.get("items")))
     task = dict(id=uuid.uuid4().hex, name=name.strip() or NAMES[kind], kind=kind,
                 schedule=schedule, at=at, weekday=weekday, items=items)
-    task["next_run"] = _next_run(task, now)
+    task["next_run"], task["next_day"] = _next_run(task, now, tz)
+    task["once_at"] = task["next_run"] if schedule == "once" else None
     _check_submission(db, task, data)
     if db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] >= MAX_TASKS:
         raise ValueError("任务数量已达上限，请删除不再需要的任务")
-    db.execute("""INSERT INTO tasks (id,name,kind,schedule,at,weekday,items,enabled,next_run,status,message)
-                  VALUES (:id,:name,:kind,:schedule,:at,:weekday,:items,1,:next_run,'waiting','')""", task)
+    db.execute("""INSERT INTO tasks (id,name,kind,schedule,at,weekday,items,enabled,next_run,next_day,once_at,status,message)
+                  VALUES (:id,:name,:kind,:schedule,:at,:weekday,:items,1,:next_run,:next_day,:once_at,'waiting','')""", task)
     return "任务已加入执行队列" if schedule == "now" else "计划任务已添加"
 
 
@@ -177,10 +264,9 @@ def change(action, data):
     """只写队列。提前执行会消耗单次计划，但保留周期计划的原定时分和星期。"""
     if not isinstance(data, dict) or action not in ("add", "run", "toggle", "delete"):
         raise ValueError("无效的计划任务操作")
-    with _db(write=True) as db:
-        now = int(time.time())
+    with _queue() as (db, now, tz):
         if action == "add":
-            return _add(db, data, now)
+            return _add(db, data, now, tz)
         task_id = data.get("id")
         if not isinstance(task_id, str) or not re.fullmatch("[a-f0-9]{32}", task_id):
             raise ValueError("无效的任务 ID")
@@ -194,21 +280,21 @@ def change(action, data):
             db.execute("DELETE FROM tasks WHERE id=?", (task_id,))
             return "任务已删除"
         if action == "toggle" and task["enabled"]:
-            db.execute("UPDATE tasks SET enabled=0,next_run=NULL WHERE id=?", (task_id,))
+            db.execute("UPDATE tasks SET enabled=0,next_run=NULL,next_day=NULL,manual=0 WHERE id=?", (task_id,))
             return "任务已暂停"
         if action == "run":
             if not task["enabled"] and task["schedule"] in RECURRING:
                 raise ValueError("请先启用周期任务")
             if task["enabled"] and task["next_run"] <= now:
                 raise ValueError("任务已在执行队列中")
-            due = now
+            due, planned = now, None
         else:
             if task["last_run"] is not None and task["schedule"] not in RECURRING:
                 raise ValueError("单次任务已执行，请使用立即执行重试")
-            due = _next_run(task, now)
+            due, planned = _next_run(task, now, tz)
         _check_submission(db, task, data)
-        db.execute("""UPDATE tasks SET enabled=1,next_run=?,status='waiting',message=''
-                      WHERE id=?""", (due, task_id))
+        db.execute("""UPDATE tasks SET enabled=1,next_run=?,next_day=?,manual=?,status='waiting',message=''
+                      WHERE id=?""", (due, planned, action == "run", task_id))
         return "任务已加入执行队列" if action == "run" else "任务已启用"
 
 
@@ -253,25 +339,27 @@ def _execute(task):
     return NAMES[kind] + "完成"
 
 
-def _finish(db, task, status, message):
-    now = int(time.time())
-    due = _next_run(task, now) if task["schedule"] in RECURRING else None
+def _finish(db, task, status, message, now, tz):
+    due, planned = _next_run(task, now, tz) if task["schedule"] in RECURRING else (None, None)
     message = str(message)[:500]
-    db.execute("""UPDATE tasks SET enabled=?,next_run=?,status=?,message=? WHERE id=?""",
-               (due is not None, due, status, message, task["id"]))
+    db.execute("""UPDATE tasks SET enabled=?,next_run=?,next_day=?,status=?,message=?,manual=0 WHERE id=?""",
+               (due is not None, due, planned, status, message, task["id"]))
     db.execute("INSERT INTO logs VALUES (?,?,?,?)", (task["name"], now, status, message))
     db.execute("DELETE FROM logs WHERE rowid NOT IN (SELECT rowid FROM logs ORDER BY rowid DESC LIMIT ?)",
                (MAX_LOGS,))
 
 
 def _claim():
-    with _db(write=True) as db:
-        now = int(time.time())
+    with _queue() as (db, now, tz):
         task = db.execute("""SELECT * FROM tasks WHERE enabled=1 AND next_run<=?
                              ORDER BY next_run,rowid LIMIT 1""", (now,)).fetchone()
         if task:
-            db.execute("""UPDATE tasks SET status='running',last_run=?,next_run=NULL,message=''
-                          WHERE id=?""", (now, task["id"]))
+            task = dict(task)
+            if task["schedule"] in RECURRING and not task["manual"]:
+                # 记计划日期而非领取日期，否则跨日切区可能挤掉下一天或重跑同一天。
+                task["last_day"] = task["next_day"] or _format(task["next_run"], tz)[:10]
+            db.execute("""UPDATE tasks SET status='running',last_run=?,last_day=?,next_run=NULL,next_day=NULL,message=''
+                          WHERE id=?""", (now, task["last_day"], task["id"]))
         return task
 
 
@@ -283,9 +371,9 @@ def run_due():
         except BlockingIOError:
             return
         # 只有持锁 worker 可以执行任务，所以此时遗留的 running 必然来自已中断的进程。
-        with _db(write=True) as db:
+        with _queue() as (db, now, tz):
             for task in db.execute("SELECT * FROM tasks WHERE status='running'").fetchall():
-                _finish(db, task, "failed", "上次执行中断，请检查结果后再决定是否重试")
+                _finish(db, dict(task), "failed", "上次执行中断，请检查结果后再决定是否重试", now, tz)
         deadline = time.monotonic() + 60  # 最后领取的任务仍可跑完；systemd TimeoutStartSec=18min
         while time.monotonic() < deadline:
             task = _claim()
@@ -298,8 +386,8 @@ def run_due():
                 status, message = "failed", "命令执行超时，请检查系统服务状态"
             except Exception as exc:
                 status, message = "failed", str(exc) or type(exc).__name__
-            with _db(write=True) as db:
-                _finish(db, task, status, message)
+            with _queue() as (db, now, tz):
+                _finish(db, task, status, message, now, tz)
 
 
 if __name__ == "__main__":

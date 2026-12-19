@@ -13,6 +13,8 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import huilang_time as server_time
+
 
 ROOT = Path(__file__).resolve().parents[1]
 ORIGIN = 'https://panel.example:15432'
@@ -33,6 +35,9 @@ def load_panel(path, base):
 
 class TenantAccessTests(unittest.TestCase):
     def setUp(self):
+        zone = patch.object(server_time, 'zone', return_value=server_time.ZoneInfo('Asia/Shanghai'))
+        self.zone = zone.start()
+        self.addCleanup(zone.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         base = Path(tmp.name)
@@ -129,7 +134,7 @@ class TenantAccessTests(unittest.TestCase):
     def test_calendar_term_expiry_quota_only_edit_and_renewal(self):
         billing = self.main['billing']
         clock = Mock()
-        clock.time.return_value = datetime(2028, 1, 31, 23, 15, 42, tzinfo=billing.BEIJING).timestamp()
+        clock.time.return_value = server_time.wall(datetime(2028, 1, 31, 23, 15, 42))
         billing.time = self.limit['billing'].time = clock
         created = self.post('add', allowed=['vless'], validity='1m')
         self.assertIn('2028-02-29 23:15:42', created['html'])
@@ -143,7 +148,7 @@ class TenantAccessTests(unittest.TestCase):
         self.tenant.post(login, data=dict(username=t['user'], password=t['pass']))
         view = self.tenant.get(home + 'traffic').json
         self.assertFalse(view['blocked'])
-        self.assertIn('北京时间', view['expiry_note'])
+        self.assertEqual(view['expiry_note'], '到期时间：2028-02-29 23:15:42（Asia/Shanghai）')
         clock.time.return_value = end
         self.assertIn('租户已到期', self.tenant.get(home).get_data(as_text=True))
         self.assertEqual(self.tenant.post(home + 'add/vless', headers={'X-Limit-Panel': '1'}).status_code, 403)
@@ -169,6 +174,32 @@ class TenantAccessTests(unittest.TestCase):
             self.assertEqual(view['expiry'], expected)
             self.assertFalse(view['blocked'])
 
+    def test_live_zone_change_updates_both_panels_without_mutating_the_ledger(self):
+        timer = Mock()
+        self.main['billing'].time = self.limit['billing'].time = timer
+        timer.time.return_value = server_time.wall(datetime(2028, 2, 1, 0, 15))
+        created = self.post('add', validity='3m', expected_zone='Asia/Shanghai')
+        login = re.search(r'data-addr="([^"]+)"', created['html']).group(1)
+        t, = self.limit['load_tenants']()
+        self.tenant.post(login, data=dict(username=t['user'], password=t['pass']))
+        t['used_up'] = 19
+        self.limit['save_tenants']([t])
+        self.zone.return_value = server_time.ZoneInfo('UTC')
+        admin = self.admin('usage', json=dict(scope='tenants')).json
+        row = admin['rows'][t['id']]
+        tenant = self.tenant.get(login[:-5] + 'traffic').json
+        self.assertEqual((admin['zone'], tenant['zone']), ('UTC', 'UTC'))
+        self.assertEqual(tenant['expiry_note'], '到期时间：2028-04-30 16:15:00（UTC）')
+        self.assertEqual(row['renewal_dates']['1m'], '2028-05-30 16:15:00')
+        for view in (row, tenant):
+            self.assertEqual((view['expiry'], view['next_reset']),
+                             ('2028-04-30 16:15:00', '2028-02-29 16:15:00'))
+        stale = dict(name='stale', quota_gb=10, validity='custom', until='2028-10-31T18:15',
+                     expected_zone='Asia/Shanghai', revision=row['revision'])
+        for action in ('add', 'setquota/' + t['id']):
+            self.assertFalse(self.admin(action, data=stale).json['ok'])
+        self.assertEqual(self.limit['load_tenants'](), [t])
+
     def test_transfer_totals_match_both_panels_before_and_after_reset(self):
         created = self.post('add', quota_gb=100)
         login = re.search(r'data-addr="([^"]+)"', created['html']).group(1)
@@ -190,7 +221,7 @@ class TenantAccessTests(unittest.TestCase):
     def test_monthly_quota_replaces_limit_without_adding_unused_balance(self):
         policy = self.limit['billing']
         clock = Mock()
-        clock.time.return_value = datetime(2028, 3, 1, tzinfo=policy.BEIJING).timestamp()
+        clock.time.return_value = server_time.wall(datetime(2028, 3, 1))
         policy.time = self.main['billing'].time = clock
         created = self.post('add', quota_gb=100, validity='1m')
         login = re.search(r'data-addr="([^"]+)"', created['html']).group(1)
@@ -221,7 +252,7 @@ class TenantAccessTests(unittest.TestCase):
         policy, clock = self.limit['billing'], Mock()
         self.limit['_priv_reply'] = Mock(return_value={'ok': True})
         policy.time = self.main['billing'].time = clock
-        clock.time.return_value = datetime(2028, 1, 19, 18, 30, tzinfo=policy.BEIJING).timestamp()
+        clock.time.return_value = server_time.wall(datetime(2028, 1, 19, 18, 30))
         created = self.post('add', quota_gb=100, validity='1m')
         login = re.search(r'data-addr="([^"]+)"', created['html']).group(1)
         t, = self.limit['load_tenants']()
@@ -275,7 +306,7 @@ class TenantAccessTests(unittest.TestCase):
         policy.time = self.main['billing'].time = clock
 
         def at(month, day, second=23):
-            clock.time.return_value = datetime(2028, month, day, 15, 40, second, tzinfo=policy.BEIJING).timestamp()
+            clock.time.return_value = server_time.wall(datetime(2028, month, day, 15, 40, second))
 
         at(1, 10, 11)
         created = self.post('add', quota_gb=100, validity='1m')
@@ -337,13 +368,13 @@ class TenantAccessTests(unittest.TestCase):
     def test_immediate_renewal_checks_revision_and_validity_before_replacing_plan(self):
         policy, clock = self.limit['billing'], Mock()
         policy.time = self.main['billing'].time = clock
-        clock.time.return_value = datetime(2028, 1, 7, tzinfo=policy.BEIJING).timestamp()
+        clock.time.return_value = server_time.wall(datetime(2028, 1, 7))
         self.post('add', quota_gb=100, validity='12m')
         t, = self.limit['load_tenants']()
         t.update(used_down=30*policy.GIB)
         self.limit['save_tenants']([t])
         key = 'setquota/' + t['id']
-        clock.time.return_value = datetime(2028, 2, 2, 17, 28, 59, tzinfo=policy.BEIJING).timestamp()
+        clock.time.return_value = server_time.wall(datetime(2028, 2, 2, 17, 28, 59))
         data = dict(quota_gb=150, validity='1m', renewal='immediate')
         self.assertFalse(self.admin(key, data=data).json['ok'])
         data['revision'] = policy.admin_usage(t, str)['revision']
@@ -360,7 +391,7 @@ class TenantAccessTests(unittest.TestCase):
         policy, clock = self.limit['billing'], Mock()
         self.limit['_priv_reply'] = Mock(return_value={'ok': True})
         policy.time = self.main['billing'].time = clock
-        clock.time.return_value = datetime(2028, 1, 19, 18, 30, tzinfo=policy.BEIJING).timestamp()
+        clock.time.return_value = server_time.wall(datetime(2028, 1, 19, 18, 30))
         created = self.post('add', quota_gb=100, validity='1m')
         login = re.search(r'data-addr="([^"]+)"', created['html']).group(1)
         t, = self.limit['load_tenants']()
@@ -421,7 +452,7 @@ class TenantAccessTests(unittest.TestCase):
         policy.time = self.main['billing'].time = clock
 
         def at(year, month, day):
-            clock.time.return_value = datetime(year, month, day, 18, 30, 7, tzinfo=policy.BEIJING).timestamp()
+            clock.time.return_value = server_time.wall(datetime(year, month, day, 18, 30, 7))
 
         at(2028, 1, 31)
         created = self.post('add', quota_gb=100, validity='3m')

@@ -241,12 +241,16 @@ fi
 echo -e "${YELLOW}[*] Installing dependencies...${NC}"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq python3 python3-pip curl unzip ufw openssl socat iproute2 >/dev/null 2>&1
+apt-get install -y -qq python3 python3-pip curl unzip ufw openssl socat iproute2 ca-certificates tzdata >/dev/null 2>&1
+if ! /usr/bin/python3 -I -c 'from zoneinfo import ZoneInfo' 2>/dev/null; then
+    /usr/bin/python3 -I -c 'from backports.zoneinfo import ZoneInfo' 2>/dev/null || \
+        /usr/bin/python3 -m pip install 'backports.zoneinfo==0.2.1'
+fi
 # Optional offline databases. Never send visitor IPs to a network lookup service.
 apt-get install -y -qq --no-remove --no-install-recommends geoip-database python3-geoip >/dev/null 2>&1 || \
     echo '[!] 系统源未提供传统 GeoIP 库，仍可使用本地 GeoLite2 数据库。'
 apt-get install -y -qq --no-remove --no-install-recommends python3-maxminddb >/dev/null 2>&1 || \
-    echo '[!] 未能安装可选的 GeoLite2 读取模块，访问日志仍可使用。'
+    echo '[!] 未能安装 MMDB 读取模块，DB-IP 与 GeoLite2 城市库不可用，仍可读取访问日志。'
 apt-get install -y -qq --no-remove --no-install-recommends python3-babel iso-codes >/dev/null 2>&1 || \
     echo '[!] 未能安装可选的地区名翻译库，部分归属地可能缺少中文名称。'
 pip3 install flask gunicorn --break-system-packages >/dev/null 2>&1 || pip3 install flask gunicorn >/dev/null 2>&1
@@ -384,6 +388,7 @@ PYEOF
 install -m 0644 "$SCRIPT_DIR/mobile.css" "$SCRIPT_DIR/sidebar.js" "$SCRIPT_DIR/admin.js" "$SCRIPT_DIR/admin.html" \
     "$SCRIPT_DIR/subscriptions.js" "$SCRIPT_DIR/subscriptions.html" "$DEST/"
 install -m 0600 "$SCRIPT_DIR/limit/VERSION" "$SCRIPT_DIR/panel_update.py" "$DEST/"
+install -m 0600 "$SCRIPT_DIR/huilang_time.py" "$SCRIPT_DIR/timezone_admin.py" "$SCRIPT_DIR/geo_update.py" "$DEST/"
 install -m 0600 "$SCRIPT_DIR/cert_admin.py" "$DEST/"
 install -d -m 0700 "$DEST/tls"
 install -m 0700 "$SCRIPT_DIR/tls/setup.sh" "$SCRIPT_DIR/tls/apply-cert.sh" "$DEST/tls/"
@@ -402,6 +407,7 @@ billing.save(5)
 BILLING_INIT
 fi
 install -m 0644 "$SCRIPT_DIR/huilang-tasks.service" "$SCRIPT_DIR/huilang-tasks.timer" \
+    "$SCRIPT_DIR/huilang-geo.service" "$SCRIPT_DIR/huilang-geo.timer" \
     "$SCRIPT_DIR/huilang-update.service" /etc/systemd/system/
 # Keep certificate logs in a private directory even on hosts where syslog
 # owns /var/log. Never follow an existing symlink or take over someone else's files.
@@ -662,6 +668,8 @@ fi
 systemctl restart huilang-main >/dev/null 2>&1 || true
 systemctl enable --now huilang-tasks.timer
 systemctl enable --now huilang-maintenance.timer
+systemctl enable --now huilang-geo.timer && systemctl start --no-block huilang-geo.service || \
+    echo '[!] 离线城市库更新未能启动，不影响面板使用。'
 
 for i in 1 2 3 4 5 6 7 8; do
     if systemctl is-active --quiet xray && systemctl is-active --quiet huilang-main; then

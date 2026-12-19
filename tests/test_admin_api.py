@@ -74,6 +74,7 @@ class AdminAPITests(unittest.TestCase):
 
     def test_requires_admin_and_same_origin(self):
         paths = ['tasks/list','tasks/change','fail2ban/status','fail2ban/manage','firewall/list',
+                 'timezone/options','timezone/preview','timezone/change',
                  'firewall/enable/preview','firewall/enable','firewall/reconcile',
                  'update/check','update/seen','update/start','update/status',
                  'firewall/limit','firewall/limit/change','admin/limit_toggle','logs/access',
@@ -88,6 +89,50 @@ class AdminAPITests(unittest.TestCase):
             for headers in ({}, dict(HEADERS, Origin='https://other.example:15432'),
                             {**HEADERS, 'Sec-Fetch-Site': 'cross-site'}):
                 self.assertEqual(self.post(path, headers).status_code, 403)
+        self.run.assert_not_called()
+
+    def test_timezone_preview_confirmation_and_stale_forms(self):
+        self.login()
+        host = self.main['timezone_admin']
+        zone = ['UTC']
+        writes = []
+
+        def timedate(*args):
+            if args == ('list-timezones',):
+                return 'Asia/Shanghai\nAsia/Tokyo\n../path\n--help'
+            if args == ('show', '--property=NTPSynchronized', '--value'):
+                return 'yes'
+            if args == ('show', '--property=Timezone', '--value'):
+                return zone[0]
+            self.assertEqual(args, ('set-timezone', 'Asia/Shanghai'))
+            writes.append(args)
+            zone[0] = args[1]
+
+        with patch.object(host, '_timedate', side_effect=timedate), patch.object(host, '_sync_cache', (0, None)), \
+                patch.object(host.clock, 'zone', side_effect=lambda: host.clock.ZoneInfo(zone[0])), \
+                patch.object(self.main['disk_admin'], 'MAIN', self.main_dir), \
+                patch.object(self.tasks, 'refresh_timezone', wraps=self.tasks.refresh_timezone) as sync:
+            options = self.post('timezone/options').json
+            self.assertEqual(options['zones'], ['Asia/Shanghai', 'Asia/Tokyo', 'UTC'])
+            self.assertTrue(options['current']['synced'])
+            data = self.post('timezone/preview', json={'zone':'Asia/Shanghai'}).json
+            self.assertEqual(data['current']['zone'], 'UTC')
+            self.assertEqual(data['target']['label'], 'Asia/Shanghai（UTC+08:00）')
+            params = dict(zone='Asia/Shanghai', previous='UTC', confirm=True)
+            for bad in ({'zone':'../path'}, {'zone':'America/Chicago'}, {'zone':'--help'}, {'zone':1},
+                        {'previous':'Asia/Tokyo'}, {'confirm':False}, {'confirm':1}, {'command':'test'}):
+                self.assertEqual(self.post('timezone/change', json=dict(params, **bad)).status_code, 400)
+            self.assertEqual(writes, [])
+            sync.assert_not_called()
+            result = self.post('timezone/change', json=params).json
+            self.assertTrue(result['ok'], result)
+            self.assertEqual(result['current']['zone'], zone[0])
+            self.assertEqual(sync.call_count, 2)
+            self.assertEqual(self.post('timezone/change', json=params).status_code, 400)
+            self.assertEqual(len(writes), 1)
+            stale = dict(action='add', kind='firewall_save', schedule='daily', at='08:00', expected_zone='UTC')
+            self.assertIn('时区已变化', self.post('tasks/change', json=stale).json['msg'])
+            self.assertEqual(self.tasks.snapshot()['tasks'], [])
         self.run.assert_not_called()
 
     def test_online_update_requires_review_and_explicit_confirmation(self):

@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+import huilang_time as server_time
 from billing import used_bytes
 
 if __package__:
@@ -44,6 +45,9 @@ def usage(row):
 
 class TenantBillingTests(unittest.TestCase):
     def setUp(self):
+        zone = patch.object(server_time, 'zone', return_value=server_time.ZoneInfo('Asia/Shanghai'))
+        zone.start()
+        self.addCleanup(zone.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         base = Path(tmp.name)
@@ -287,7 +291,7 @@ class TenantBillingTests(unittest.TestCase):
         policy.time = Mock()
 
         def at(date):
-            stamp = int(datetime.fromisoformat(date + 'T09:10:11').replace(tzinfo=policy.BEIJING).timestamp())
+            stamp = server_time.wall(datetime.fromisoformat(date + 'T09:10:11'))
             policy.time.time.return_value = stamp
             return stamp
 
@@ -479,11 +483,11 @@ class TenantBillingTests(unittest.TestCase):
     def test_immediate_custom_renewal_changes_calendar_but_preserves_manual_stops_and_counters(self):
         policy = self.p['billing']
         policy.time = Mock()
-        policy.time.time.return_value = datetime(2028, 1, 4, tzinfo=policy.BEIJING).timestamp()
+        policy.time.time.return_value = server_time.wall(datetime(2028, 1, 4))
         a = tenant(enabled=False, used_down=500, hy2=[hy2(used_down=350, last_down=1234)])
         a['vless'][0].update(used_down=150, last_down=5678, clients=[dict(used_down=150)])
         policy.set_validity(a, '1m')
-        policy.time.time.return_value = datetime(2028, 1, 27, 18, 59, 47, tzinfo=policy.BEIJING).timestamp()
+        policy.time.time.return_value = server_time.wall(datetime(2028, 1, 27, 18, 59, 47))
         end = policy.validity('custom', '2028-04-02T09:45')
         policy.adjust_quota(a, 750, end, 'immediate', policy.admin_usage(a, str)['revision'])
         self.assertFalse(a['enabled'])

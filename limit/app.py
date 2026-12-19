@@ -1055,6 +1055,9 @@ DASH_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
         <div>已用流量<strong id="q-used">{{ used_h }}</strong></div>
         <div>剩余流量<strong id="q-left">{{ remaining_h }}</strong></div>
       </div>
+      <div class="quota-breakdown">
+        <span title="本期累计上传">↑ <span id="q-sent">{{ up_h }}</span></span> · <span title="本期累计下载">↓ <span id="q-received">{{ down_h }}</span></span>
+      </div>
       <div class="tenant-gauge"><span id="q-fill" style="width:{{ pct }}%"></span></div>
       <div id="q-expiry">{{ expiry_note }}</div>
       <div id="q-renewal" class="tenant-renewal" {% if not next_reset %}hidden{% endif %}>
@@ -1069,7 +1072,7 @@ DASH_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
   </div>
 
   {% macro subscription_button() -%}
-    <button type="button" class="btn-sm-reset" aria-haspopup="dialog" aria-controls="subscription-modal" onclick="openSubscription(this)">复制订阅</button>
+    <button type="button" class="btn-sm" aria-haspopup="dialog" aria-controls="subscription-modal" onclick="openSubscription(this)">复制订阅</button>
   {%- endmacro %}
   {% if not (allowed or t.vless or t.hy2) %}
   <div class="panel">
@@ -1380,7 +1383,8 @@ async function pollTraffic(){
     panel.dataset.level=d.level;
     const showReset=!!d.next_reset && d.next_quota_gb != null;
     document.getElementById('q-renewal').hidden=!showReset;
-    const fields={used:d.used_h,left:d.remaining_h,expiry:d.expiry_note,warning:d.warning,
+    const fields={used:d.used_h,left:d.remaining_h,sent:d.up_h,received:d.down_h,
+      expiry:d.expiry_note,warning:d.warning,
       'reset-time':showReset ? '下次重置：'+d.next_reset+'（北京时间）' : '',
       refill:showReset ? '重置后流量：'+d.next_quota_gb+' GB' : ''};
     for(const [key,value] of Object.entries(fields))document.getElementById('q-'+key).textContent=value;
@@ -1430,8 +1434,6 @@ def _page_login(pt, err=None):
 
 def _quota_view(t):
     view = billing.usage(t, human)
-    view.pop('up_h')
-    view.pop('down_h')
     view['interval'] = billing.interval()
     expiry_note = '有效期：不限时' if view['expiry'] == '不限时' else '到期时间：%s（北京时间）' % view['expiry']
     block = _tenant_block(t)

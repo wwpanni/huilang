@@ -214,6 +214,18 @@ def _unpack(release, directory):
     return src
 
 
+def panel_port(unit):
+    """Read the binding preserved by the deployer. Never invent a port for a login URL."""
+    path = UNITS / (unit + '.service')
+    text = path.read_text(encoding='utf-8') if path.is_file() else ''
+    ports = re.findall(r'-b 0\.0\.0\.0:([0-9]+)', text)
+    if (len(ports) != 1 or not re.fullmatch(r'[1-9][0-9]{0,4}', ports[0])
+            or int(ports[0]) > 65535 or not re.search(
+                r'^ExecStart=.* -b 0\.0\.0\.0:[0-9]+(?:\s|$)', text, re.M)):
+        raise RuntimeError(f'无法确认 {unit} 原端口，请通过 SSH 核对服务配置')
+    return int(ports[0])
+
+
 def _preflight():
     # Both deployers generate a new port when they can't recover the existing one.
     # An unattended update must stop instead: the admin may have no other way in.
@@ -221,13 +233,7 @@ def _preflight():
     if not all(path.is_file() and path.stat().st_size for path in files):
         raise RuntimeError('现有安装不完整，已取消更新，请先检查主面板和租户配置')
     for unit in ('huilang-main', 'huilang-limit'):
-        path = UNITS / (unit + '.service')
-        text = path.read_text(encoding='utf-8') if path.is_file() else ''
-        ports = re.findall(r'-b 0\.0\.0\.0:([0-9]+)', text)
-        if (len(ports) != 1 or not re.fullmatch(r'[1-9][0-9]{0,4}', ports[0])
-                or int(ports[0]) > 65535 or not re.search(
-                    r'^ExecStart=.* -b 0\.0\.0\.0:[0-9]+(?:\s|$)', text, re.M)):
-            raise RuntimeError(f'无法确认 {unit} 原端口，已取消更新，请通过 SSH 核对服务配置')
+        panel_port(unit)
 
 
 def _install(job):

@@ -26,6 +26,7 @@ import traffic_store
 import fail2ban_admin
 import panel_tasks
 import cert_admin
+import panel_auth
 import panel_update
 import access_log
 import limit_firewall
@@ -186,41 +187,20 @@ panel = Blueprint("panel", __name__, url_prefix=PANEL_PREFIX)
 
 AUTH_FILE = "/opt/huilang/main/panel_auth.json"
 
-# Panel credentials are stored salted+hashed in panel_auth.json (0600), never in
-# the source. There is deliberately no fallback to a default password: if the
-# file is missing, _auth() fails closed and the installer must regenerate it.
-# _auth() re-reads the file on every login so a password change takes effect
-# immediately.
-def _hash_pw(pw, salt=None):
-    if salt is None:
-        salt = secrets.token_hex(16)
-    dk = hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), 200000)
-    return "pbkdf2_sha256$200000$%s$%s" % (salt, dk.hex())
-
-def _verify_pw(pw, stored):
-    try:
-        _algo, iters, salt, h = stored.split("$")
-        dk = hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), int(iters))
-        return hmac.compare_digest(dk.hex(), h)
-    except Exception:
-        return False
+_verify_pw = panel_auth.verify_password
 
 def _auth():
-    try:
-        d = json.loads(Path(AUTH_FILE).read_text(encoding='utf-8'))
-        u = d.get("username"); h = d.get("password_hash")
-        if u and h:
-            return u, h
-    except Exception:
-        pass
-    return None, None
+    return panel_auth.read(AUTH_FILE)
 
-def _save_auth(username, password_hash):
-    tmp = AUTH_FILE + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump({"username": username, "password_hash": password_hash}, f)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, AUTH_FILE)
+def _auth_tag(user, stored, revision):
+    # Bind web sessions to the login that was verified, without disclosing its
+    # password hash in a cookie or rotating the key used for user subscriptions.
+    data = json.dumps(['admin-session-v1', PANEL_PREFIX, user, stored, revision]).encode()
+    return hmac.new(app.secret_key.encode(), data, hashlib.sha256).hexdigest()
+
+def _current_login():
+    account = _auth()
+    return bool(account[0] and hmac.compare_digest(session.get('auth_tag', ''), _auth_tag(*account)))
 
 CONFIG_PATH = "/usr/local/etc/xray/config.json"
 DISABLED_PATH = "/usr/local/etc/xray/disabled_clients.json"
@@ -244,7 +224,6 @@ EXCLUDED_PROTOCOLS = {"dokodemo-door"}
 
 LIMIT_DATA_DIR = "/opt/huilang/limit/data"
 LIMIT_TENANTS_PATH = LIMIT_DATA_DIR + "/tenants.json"
-LIMIT_LOCK_PATH = LIMIT_DATA_DIR + "/.tenants.lock"
 LIMIT_PAUSED_FILE = "/opt/huilang/limit/.paused"
 LIMIT_HELPER_SOCK = "/run/huilang-limit-helper.sock"
 
@@ -266,16 +245,8 @@ def _limit_sync_ports(ts):
         raise RuntimeError(result.get('err') or 'Limit port sync failed')
 
 
-@contextlib.contextmanager
 def _tenant_lock():
-    """Use the very same lock as Limit, including for main-node reservations."""
-    import fcntl
-    os.makedirs(LIMIT_DATA_DIR, exist_ok=True)
-    # The setgid data directory supplies the group even under UMask=0077.
-    with os.fdopen(os.open(LIMIT_LOCK_PATH, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o660), 'r+') as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
-        os.fchmod(lk.fileno(), 0o660)
-        yield
+    return panel_auth.tenant_lock(LIMIT_DATA_DIR)
 
 
 def _limit_update(mutator, *, sync_ports=False):
@@ -2447,7 +2418,7 @@ def login_required(f):
         if not session.get("logged_in"):
             return redirect(url_for("panel.login"))
         last = session.get("last_activity", 0)
-        if time.time() - last > 3600:
+        if time.time() - last > 3600 or not _current_login():
             _revoke_delegations()
             session.clear()
             return redirect(url_for("panel.login"))
@@ -3534,9 +3505,11 @@ def login():
             if left > 0:
                 error = "该 IP 的账号 %s 已锁定，剩余 %s 自动解锁" % (user, _fmt_lock_left(left))
             else:
-                au, ah = _auth()
-                if au and user == au and _verify_pw(pw, ah) and login_retention.clear(LOGIN_LOCK_PATH, key):
+                account = _auth()
+                if account[0] and user == account[0] and _verify_pw(pw, account[1]) and login_retention.clear(LOGIN_LOCK_PATH, key):
+                    session.clear()
                     session["logged_in"] = True
+                    session['auth_tag'] = _auth_tag(*account)
                     session['delegate_owner'] = secrets.token_hex(24)
                     session.permanent = True
                     session["last_activity"] = time.time()
@@ -3562,24 +3535,16 @@ def change_password():
         old = request.form.get("old") or ""
         new = request.form.get("new") or ""
         new_user = (request.form.get("username") or "").strip()
-        au, ah = _auth()
-        if not au or not _verify_pw(old, ah):
+        account = _auth()
+        au = account[0]
+        if not au or not _verify_pw(old, account[1]):
             raise RuntimeError("原密码错误")
         if not new_user:
             new_user = au
-        if len(new_user) > 64 or any(ch.isspace() or ord(ch) < 32 for ch in new_user):
-            raise RuntimeError("用户名不能超过 64 个字符，也不能包含空白或控制字符")
-        if not new and new_user == au:
-            raise RuntimeError("用户名和密码都没有变化")
-        if new:
-            if len(new) < 8:
-                raise RuntimeError("新密码至少 8 位")
-            new_hash = _hash_pw(new)
-        else:
-            new_hash = ah
         changed_user = new_user != au
         changed_pw = bool(new)
-        _save_auth(new_user, new_hash)
+        updated = panel_auth.change(AUTH_FILE, account, new_user, new)
+        session['auth_tag'] = _auth_tag(*updated)
         _revoke_delegations(all_sessions=True)
         if changed_user and changed_pw:
             msg = "用户名和密码已更新"
@@ -4872,23 +4837,17 @@ def _revoke_delegations(*, all_sessions=False):
     owner = session.get('delegate_owner')
     if not owner and not all_sessions:
         return
-    def revoke(ts):
-        for t in ts:
-            grants = t.get('admin_grants', {})
-            for key, grant in list(grants.items()):
-                if all_sessions or grant.get('owner') == owner:
-                    del grants[key]
-    if os.path.isfile(LIMIT_TENANTS_PATH):
-        ok, _ = _limit_update(revoke)
-        if not ok:
-            app.logger.error('Could not revoke tenant delegations; automatic expiry still applies')
+    try:
+        panel_auth.revoke_delegations(LIMIT_TENANTS_PATH, None if all_sessions else owner)
+    except (OSError, ValueError, TypeError, AttributeError):
+        app.logger.error('Could not revoke tenant delegations; automatic expiry still applies')
 
 
 @panel.route('/admin/view/<tid>', methods=['POST'])
 @admin_api
 def admin_view(tid):
     """Issue a single-use, tenant-bound handoff, never a tenant password or session."""
-    actor, _ = _auth()
+    actor = _auth()[0]
     if session.get('logged_in') is not True or not actor or not request.is_secure:
         return jsonify(ok=False, msg='请通过 HTTPS 重新登录管理面板'), 403
     if not _limit_on():
@@ -4898,6 +4857,8 @@ def admin_view(tid):
     ticket = secrets.token_hex(32)
     owner = session.setdefault('delegate_owner', secrets.token_hex(24))
     def issue(ts):
+        if not _current_login():  # A reset may have completed while waiting for the tenant lock.
+            raise ValueError('账号已变更，请重新登录')
         t = next((x for x in ts if x.get('id') == tid), None)
         if t is None:
             raise ValueError('租户不存在')

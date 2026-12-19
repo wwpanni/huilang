@@ -37,6 +37,7 @@ class AdminAPITests(unittest.TestCase):
         with patch.object(threading.Thread, 'start'), patch.object(sys, 'path', list(sys.path)):
             exec(compile(code, 'app.py', 'exec'), cls.main)
         cls.main['app'].testing = True
+        cls.main['_auth'] = lambda: ('admin', 'hash', '')
         cls.main['_def_panel_port']['v'] = 15432
 
     def setUp(self):
@@ -65,7 +66,7 @@ class AdminAPITests(unittest.TestCase):
 
     def login(self):
         with self.client.session_transaction(base_url=ORIGIN) as session:
-            session.update(logged_in=True, last_activity=time.time())
+            session.update(logged_in=True, last_activity=time.time(), auth_tag=self.main['_auth_tag'](*self.main['_auth']()))
 
     def post(self, endpoint, headers=HEADERS, **params):
         return self.client.post(self.main['PANEL_PREFIX'] + '/' + endpoint, base_url=ORIGIN,

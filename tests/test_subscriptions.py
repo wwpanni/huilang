@@ -27,6 +27,7 @@ class SubscriptionTests(unittest.TestCase):
         self.commands = commands.start()
         self.addCleanup(commands.stop)
         self.main = load_panel(ROOT / 'app.py', base)
+        self.main['_auth'] = lambda: ('admin', 'hash', '')
         self.main.update(USERS_PATH=str(base / 'users.json'), CONFIG_PATH=str(base / 'config.json'),
                          _xray_json_opts=lambda: (0o600, None), load_disabled_inbounds=lambda: [],
                          load_hy2_nodes=lambda: self.hy, traffic_store=Mock(user_key=lambda name: name),
@@ -48,7 +49,7 @@ class SubscriptionTests(unittest.TestCase):
         self.admin = self.main['app'].test_client()
         self.reader = self.main['app'].test_client()
         with self.admin.session_transaction(base_url=ORIGIN) as session:
-            session.update(logged_in=True, last_activity=time.time())
+            session.update(logged_in=True, last_activity=time.time(), auth_tag=self.main['_auth_tag'](*self.main['_auth']()))
         self.api = '/private-panel/user/subscription'
 
     def persist(self, users):

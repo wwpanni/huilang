@@ -259,9 +259,9 @@ class TenantProtocolTests(unittest.TestCase):
         self.assertEqual(self.read(), before)
         other = self.client.get('https://panel.example:41002/other/traffic')
         self.assertEqual(other.status_code, 403)
-        self.assertNotIn('rows', other.json)
+        self.assertFalse({'rows', 'up_h', 'down_h'} & other.json.keys())
 
-    def test_tenant_usage_only_shows_used_and_remaining(self):
+    def test_quota_breakdown_uses_tenant_totals_not_current_nodes(self):
         for kind in PORTS:
             self.add(kind)
         t = self.read()[0]
@@ -271,13 +271,15 @@ class TenantProtocolTests(unittest.TestCase):
         html = self.page()
         self.assertIn('已用流量<strong id="q-used">30.0B', html)
         self.assertIn('剩余流量<strong id="q-left">994.0B', html)
+        self.assertIn('↑ <span id="q-sent">10.0B', html)
+        self.assertIn('↓ <span id="q-received">20.0B', html)
         self.assertEqual(html.count('class="traffic-used">9.0B'), len(PORTS))
-        for label in ('累计上传', '累计下载', '合计', '剩余配额', '上传 + 下载'):
+        for label in ('合计', '剩余配额', '上传 + 下载'):
             self.assertNotIn(label, html)
         self.update(used_down=25)
         data = self.client.get(URL + 'traffic').json
         self.assertEqual((data['used_h'], data['remaining_h']), ('35.0B', '989.0B'))
-        self.assertFalse({'up_h', 'down_h'} & data.keys())
+        self.assertEqual((data['up_h'], data['down_h']), ('10.0B', '25.0B'))
         for kind in PORTS:
             self.assertEqual(list(data['rows'][kind].values()), ['9.0B'])
         self.update(quota_bytes=0)

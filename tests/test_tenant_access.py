@@ -49,7 +49,7 @@ class TenantAccessTests(unittest.TestCase):
         record = patch.object(self.limit['access_log'], 'record')
         self.record = record.start()
         self.addCleanup(record.stop)
-        self.main.update(CONFIG_PATH=str(base / 'config.json'), _auth=lambda: ('admin', ''),
+        self.main.update(CONFIG_PATH=str(base / 'config.json'), _auth=lambda: ('admin', 'hash', ''),
                          _limit_on=lambda: True, _xray_running=lambda: True, _xray_version=lambda: '',
                          load_disabled=lambda: [], load_disabled_inbounds=lambda: [],
                          load_hy2_nodes=lambda: [],
@@ -61,7 +61,7 @@ class TenantAccessTests(unittest.TestCase):
         self.client = self.main['app'].test_client()
         self.tenant = self.limit['app'].test_client()
         with self.client.session_transaction(base_url=ORIGIN) as session:
-            session.update(logged_in=True, last_activity=time.time())
+            session.update(logged_in=True, last_activity=time.time(), auth_tag=self.main['_auth_tag'](*self.main['_auth']()))
         self.replies = []
 
     def post(self, action, name='demo', fail=False, allowed=(), **fields):
@@ -169,6 +169,24 @@ class TenantAccessTests(unittest.TestCase):
             self.assertEqual(view['expiry'], expected)
             self.assertFalse(view['blocked'])
 
+    def test_transfer_totals_match_both_panels_before_and_after_reset(self):
+        created = self.post('add', quota_gb=100)
+        login = re.search(r'data-addr="([^"]+)"', created['html']).group(1)
+        t, = self.limit['load_tenants']()
+        self.tenant.post(login, data=dict(username=t['user'], password=t['pass']))
+        t.update(used_up=13 * 1024**2 // 2, used_down=13 * 1024**3 // 10)
+        self.limit['save_tenants']([t])
+        for expected in [('6.5MB', '1.3GB'), ('0.0B', '0.0B')]:
+            admin = self.admin('usage', json={'scope': 'tenants'}).json['rows'][t['id']]
+            tenant = self.tenant.get(login[:-5] + 'traffic').json
+            for item in (admin, tenant):
+                self.assertEqual((item['up_h'], item['down_h']), expected)
+            html = self.tenant.get(login[:-5]).get_data(as_text=True)
+            self.assertIn('id="q-sent">%s</span>' % admin['up_h'], html)
+            self.assertIn('id="q-received">%s</span>' % admin['down_h'], html)
+            if expected[0] != '0.0B':
+                self.assertTrue(self.admin('reset/' + t['id']).json['ok'])
+
     def test_monthly_quota_replaces_limit_without_adding_unused_balance(self):
         policy = self.limit['billing']
         clock = Mock()
@@ -239,6 +257,7 @@ class TenantAccessTests(unittest.TestCase):
             self.limit['_collect_once']()
             for item in (row(), view()):
                 self.assertEqual((item['quota_gb'], item['used_gb'], item['next_reset']), (new_quota, 0, following))
+                self.assertEqual((item['up_h'], item['down_h']), ('0.0B', '0.0B'))
                 self.assertFalse(item['expired'])
             current, = self.limit['load_tenants']()
             current['used_down'] = 7 * policy.GIB

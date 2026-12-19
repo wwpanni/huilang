@@ -161,6 +161,10 @@ else
             INPUT_PATH="$(trim "$INPUT_PATH")"
             if [ -z "$INPUT_PATH" ]; then break; fi
             INPUT_PATH="${INPUT_PATH#/}"
+            if [ "$INPUT_PATH" = sub ] || [ "$INPUT_PATH" = static ]; then
+                echo '路径已用于订阅或静态资源，请更换。'
+                continue
+            fi
             if [ -n "$INPUT_PATH" ] && [ "${#INPUT_PATH}" -le 64 ] && [[ "$INPUT_PATH" =~ ^[A-Za-z0-9._-]+$ ]] && [ "$INPUT_PATH" != "." ] && [ "$INPUT_PATH" != ".." ]; then
                 PANEL_PATH="/$INPUT_PATH"
                 break
@@ -353,9 +357,12 @@ chmod 640 /usr/local/etc/xray/*.json 2>/dev/null || true
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # Credentials live OUTSIDE the code, salted+hashed, in /opt/huilang/main/panel_auth.json.
-PANEL_USER="$PANEL_USER" PANEL_PASS="$PANEL_PASS" FRESH="$FRESH" python3 - <<'PYEOF'
-import os, json, hashlib, secrets
-auth = "/opt/huilang/main/panel_auth.json"
+install -m 0600 "$SCRIPT_DIR/panel_auth.py" "$SCRIPT_DIR/install.sh" "$DEST/"
+PANEL_USER="$PANEL_USER" PANEL_PASS="$PANEL_PASS" FRESH="$FRESH" python3 -I -B - "$DEST" <<'PYEOF'
+import os, secrets, sys
+sys.path.insert(0, sys.argv[1])
+import panel_auth
+auth = os.path.join(sys.argv[1], 'panel_auth.json')
 u = os.environ.get("PANEL_USER") or ""
 pw = os.environ.get("PANEL_PASS") or ""
 fresh = os.environ.get("FRESH") != "0"
@@ -364,14 +371,7 @@ if not os.path.exists(auth):
         u = "u" + secrets.token_hex(8)
     if not pw:
         pw = secrets.token_hex(16)
-    salt = secrets.token_hex(16)
-    dk = hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), 200000)
-    h = "pbkdf2_sha256$200000$%s$%s" % (salt, dk.hex())
-    tmp = auth + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump({"username": u, "password_hash": h}, f)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, auth)
+    panel_auth.change(auth, (None, None, None), u, pw)
     print("[*] Panel credentials written to panel_auth.json (hashed)")
     if not fresh:
         print("[!] panel_auth.json was missing; generated new panel credentials:")
@@ -426,7 +426,7 @@ cp "$SCRIPT_DIR/app.py" /opt/huilang/main/app.py
 cp "$SCRIPT_DIR/traffic_store.py" /opt/huilang/main/traffic_store.py
 chmod 600 /opt/huilang/main/panel_auth.json 2>/dev/null || true
 echo "${PANEL_PATH}" > /opt/huilang/main/url_prefix
-chmod 644 /opt/huilang/main/url_prefix
+chmod 600 /opt/huilang/main/url_prefix
 
 echo -e "${YELLOW}[*] Configuring systemd services...${NC}"
 
@@ -672,6 +672,7 @@ done
 
 echo "${SERVER_IP}" > /opt/huilang/main/server_ip
 chmod 644 /opt/huilang/main/server_ip
+install -m 0755 "$SCRIPT_DIR/panel_cli.py" /usr/local/bin/huilang
 
 # Maintenance is scoped to HuiLang. Leave existing host log limits, archived
 # journals, package caches and packages owned by other services untouched.

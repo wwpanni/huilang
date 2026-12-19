@@ -8,7 +8,7 @@
 - 多租户（Limit）面板 `huilang-limit`（非 root 用户 `limitpanel`）
 - 防火墙快照服务 `huilang-firewall.service`
 - 面板 HTTPS 证书：可选申请 Let's Encrypt IP 证书，成功后通过 `huilang-cert-renew.timer` 自动续期
-- 命令 `huilang`（更新/卸载入口）
+- 命令 `huilang`（本机 SSH 管理菜单）
 
 > 这是基于 Hive v1.1.3 改名而来的 HuiLang 分支。**请只在全新系统上安装**；如果机器上已有旧版 Hive，请先运行旧版的卸载命令或重置系统，避免旧单元继续占用端口。
 
@@ -76,17 +76,25 @@ bash tls/setup.sh || echo '请检查证书状态，继续配置防火墙快照'
 bash recovery/install.sh
 ```
 
-这种方式使用上传的本地代码，不会下载 GitHub 压缩包，也不会弹出证书选择提示。之后如果仓库已发布，可以补装 `huilang` 更新命令：
-
-```bash
-cat > /usr/local/bin/huilang <<'EOF'
-#!/bin/bash
-exec bash <(curl -fsSL https://raw.githubusercontent.com/wwpanni/huilang/main/install.sh) "$@"
-EOF
-chmod +x /usr/local/bin/huilang
-```
+这种方式使用上传的本地代码，不会下载 GitHub 压缩包，也不会弹出证书选择提示。`deploy.sh` 会安装 `huilang` 管理菜单，无需另行创建快捷命令。
 
 如果仓库暂时没有发布，后续更新就重新上传新源码并重复上面的步骤，注意将证书步骤替换为 `bash tls/setup.sh upgrade`。已有节点、用户、租户、面板端口、路径和凭据都会保留。
+
+### SSH 管理菜单
+
+安装包含菜单的版本后，在服务器上以 root 运行（非 root 使用 `sudo huilang`）：
+
+```bash
+huilang
+```
+
+无参数只打开菜单，`0` 退出。远程单条命令可用 `ssh -t root@服务器地址 huilang`。旧版本的同名命令可能直接更新，首次升级请先备份。
+
+1. **查看面板地址**：按安装时保存的主机地址、主面板服务端口和当前路径显示 HTTPS 登录地址。使用反向代理时请自行核对外部域名、端口和路径映射。
+2. **修改用户名和密码**：仅重设主面板管理员，不需要原密码。已有账号可以单独留空一项保留原值；新密码至少 8 位，需输入两遍，不回显。保存后请重新登录。不会修改租户自己的账号、订阅签名密钥或登录失败保护记录。
+3. **修改面板访问路径**：输入单段路径，如 `/my-panel`，不要附加域名、端口或 `/login`。允许 1–64 个英文字母、数字、点、下划线或短横线，不能使用 `.`、`..`、`sub` 或 `static`。确认后只重启主面板，并用本机 HTTPS 检查新登录页。失败时尝试恢复旧路径；如未恢复，执行 `systemctl status huilang-main` 核对。成功后请更新书签和反向代理配置，租户入口和订阅路径不变。
+4. **更新到最新正式版**：与管理端版本入口共用后台更新服务，显示更新说明，确认后才安装，不跟随 `main` 的未发布提交。
+5. **卸载 HuiLang**：使用本机卸载脚本，按提示输入大写 `UNINSTALL` 才会删除面板目录及租户数据。其他输入取消。
 
 ### 证书申请说明
 
@@ -202,23 +210,25 @@ openssl x509 -in /opt/huilang/main/tls.crt -noout -issuer -enddate
 
 此功能仅供管理员使用，不会自动安装。若版本号不可点击，先用下面的命令升级到包含此功能的版本。仅推送 `main` 或创建标签不会触发小黄点。
 
+**通过 SSH 更新到 GitHub 最新正式版**（已安装管理菜单）：运行 `huilang` 选择 `4`，或执行 `huilang update`。提交后可断开 SSH，稍后在主面板版本入口查看结果；也可执行 `systemctl status huilang-update.service`。
+
 **更新到 GitHub `main` 分支的最新代码**（先确认改动已推送到 `main`）：
 
 ```bash
-huilang
+bash <(curl -fsSL https://raw.githubusercontent.com/wwpanni/huilang/main/install.sh)
 ```
 
 **更新到指定版本**（仅在 GitHub 已创建对应标签时可用，修改页面版本号不会自动创建标签）：
 
 ```bash
-huilang v1.1.17
+huilang v1.1.18
 ```
 
 如果提示 `huilang: command not found`，可重新运行[一键安装命令](#2-方式-a发布到-github-后一键安装)更新到 `main`。更新完成后执行 `systemctl is-active huilang-main xray`，两项都应显示 `active`。如已开启 Limit，再检查 `systemctl is-active huilang-limit`。刷新原面板地址，确认版本号和用户、节点、流量数据。
 
 **验证流量统计**：主面板和租户面板须配套更新，不能只替换一个程序。新装和升级都按上传加下载统计，网卡流量不参与扣额。到「租户 → 调整配额」核对已用量和配额，无需重置历史流量。「流量统计」中的采集间隔保存在 `/opt/huilang/billing.json`，默认 5 秒。租户服务开机先核对持久化配额，再启动符合条件的实例；不要手动启用各租户实例的独立自启。
 
-**验证租户用量**：打开租户首页，通过启用的节点传输数据。后台完成采集后，确认该节点的已用流量、租户总用量和剩余配额自动刷新；切回页面时会立即请求最新数据。
+**验证租户用量**：打开租户首页，通过启用的节点传输数据。后台完成采集后，确认该节点的已用流量、租户总用量和剩余配额自动刷新；切回页面时会立即请求最新数据。停止传输并等待两端刷新，核对租户首页的 `↑` 累计上传和 `↓` 累计下载与管理端对应租户一致。用量重置后两项随已用量一同归零。
 
 **验证租户有效期**：先核对服务器时钟。未设置期限的旧租户保持不限时，无需重建。可为测试租户指定几分钟后的到期时间（北京时间 UTC+8），确认到期后仍能登录查看，不能新增或恢复节点，原订阅返回 404。节点在后台采集同步时停用，非秒级硬切断；服务异常可能延迟。选择「调整配额 → 不限时」或续期后，仅有剩余流量且原本启用的服务会恢复。租户总开关关闭期间，有效期仍按实际时间计算。
 
@@ -276,10 +286,10 @@ journalctl -u huilang-maintenance.service -n 30 --no-pager
 **卸载（会删除面板目录和租户数据，更新时请勿执行）**：
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/wwpanni/huilang/main/install.sh) uninstall
+huilang uninstall
 ```
 
-本地源码安装时也可以直接执行 `bash install.sh uninstall`。
+新版也可选择菜单 `5`，或在源码目录执行 `bash install.sh uninstall`。均需在交互终端中输入大写 `UNINSTALL` 确认。旧版命令可能没有确认步骤，请先核实备份。
 
 ## 6. 安全注意事项
 

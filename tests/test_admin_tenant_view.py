@@ -38,7 +38,7 @@ class DelegationTests(unittest.TestCase):
             self.addCleanup(guard.stop)
         self.main = load_panel(ROOT / 'app.py', root)
         self.limit = load_panel(ROOT / 'limit/app.py', root)
-        self.main.update(_auth=lambda: ('alice', 'hash'), _limit_on=lambda: True)
+        self.main.update(_auth=lambda: ('alice', 'hash', ''), _limit_on=lambda: True)
         self.limit.update(apply_all=Mock(), _port_free=Mock(return_value=True),
                           gen_reality_keys=Mock(return_value=('priv', 'pub')), sample_tenant=Mock(return_value=False))
         self.audit = []
@@ -53,7 +53,7 @@ class DelegationTests(unittest.TestCase):
                    dict(id='two', name='B', panel_port=41002, path='other', vless=[], hy2=[])])
         self.admin = self.main['app'].test_client()
         with self.admin.session_transaction(base_url=ORIGIN) as session:
-            session.update(logged_in=True, last_activity=time.time())
+            session.update(logged_in=True, last_activity=time.time(), auth_tag=self.main['_auth_tag'](*self.main['_auth']()))
         self.client = self.limit['app'].test_client()
         self.issue_url = ORIGIN + self.main['PANEL_PREFIX'] + '/admin/view/one'
 

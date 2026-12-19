@@ -190,6 +190,8 @@
 .quota-values { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 13px; }
 .quota-values > :last-child { text-align: right; }
 .quota-values strong { display: block; margin-top: 5px; font-size: clamp(15px,2vw,20px); }
+.quota-breakdown { margin-top: 6px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.quota-breakdown > span { white-space: nowrap; }
 .tenant-gauge { height: 5px; margin: 5px 0; background: var(--line); border-radius: 8px; overflow: hidden; }
 .tenant-gauge span { display: block; height: 100%; background: var(--meter, var(--accent)); transition: width .3s; }
 .quota-body .tenant-gauge { margin: 14px 0 0; height: 9px; }

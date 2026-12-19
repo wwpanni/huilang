@@ -1,7 +1,7 @@
 #!/bin/bash
 # HuiLang one-line installer / updater.
 # Downloads the repo, runs deploy.sh (main panel) and limit/deploy-limit.sh,
-# then installs the `huilang` shortcut. Re-running the same command updates in
+# including the local `huilang` SSH menu. Re-running the same command updates in
 # place (existing nodes/users/tenants/port/path/credentials are kept).
 # See README.md.
 set -e
@@ -19,6 +19,14 @@ echo -e "${GREEN}========================================${NC}"
 if [ "$(id -u)" -ne 0 ]; then
     echo -e "${RED}Error: must run as root (use: sudo -i)${NC}"
     exit 1
+fi
+
+if [ "$1" = uninstall ]; then
+    echo '警告：卸载会停止服务、删除主面板目录和租户数据，不可撤销。更新版本不需要卸载。'
+    if [ ! -t 0 ] || ! read -r -p '确认已备份并卸载 HuiLang？输入大写 UNINSTALL 继续，其他输入取消：' answer || [ "$answer" != UNINSTALL ]; then
+        echo '已取消卸载。'
+        exit 1
+    fi
 fi
 
 # Serialize CLI and panel installs, including uninstall. Never schedule an automatic upgrade.
@@ -108,6 +116,11 @@ if grep -q '^import panel_update$' "$SRC/app.py"; then
         [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
     done
 fi
+if grep -q '^import panel_auth$' "$SRC/app.py"; then
+    for file in panel_auth.py panel_cli.py install.sh; do
+        [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
+    done
+fi
 if grep -q '^import node_firewall$' "$SRC/app.py" && [ ! -s "$SRC/node_firewall.py" ]; then
     echo 'Incomplete release: node_firewall.py'; exit 1
 fi
@@ -181,16 +194,22 @@ elif [ "$CERT_MODE" = install ]; then
 fi
 bash "$SRC/recovery/install.sh"
 
-cat > /usr/local/bin/huilang <<EOF
+if [ ! -f "$SRC/panel_cli.py" ]; then
+    # Only legacy tags need the old shortcut. Current deploy.sh installs the menu.
+    cat > /usr/local/bin/huilang <<EOF
 #!/bin/bash
 exec bash <(curl -fsSL ${RAW}/install.sh) "\$@"
 EOF
-chmod +x /usr/local/bin/huilang
+    chmod +x /usr/local/bin/huilang
+fi
 
 echo ""
 echo -e "${GREEN}========================================${NC}"
 echo -e "${GREEN}  Done.${NC}"
 echo -e "${GREEN}========================================${NC}"
-echo -e "  Update anytime:  ${YELLOW}huilang${NC}"
-echo -e "  Uninstall:       ${YELLOW}bash <(curl -fsSL ${RAW}/install.sh) uninstall${NC}"
+if [ -f "$SRC/panel_cli.py" ]; then
+    echo -e "  SSH 管理菜单：${YELLOW}huilang${NC}（查看地址、修改账号或路径、更新、卸载）"
+else
+    echo -e "  旧版更新命令：${YELLOW}huilang${NC}"
+fi
 echo ""

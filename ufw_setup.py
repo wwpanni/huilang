@@ -1,4 +1,4 @@
-"""Install-time UFW activation. Never run from a node or tenant request."""
+"""UFW activation for the installer and explicit administrator confirmations only."""
 import ipaddress
 import os
 from pathlib import Path
@@ -36,8 +36,11 @@ def _active_property(unit, name):
         if exc.returncode == 4 or 'LoadState=not-found' in (exc.stdout or '').splitlines():
             return ''
         raise
-    props = dict(line.split('=', 1) for line in text.splitlines() if '=' in line)
-    return props.get(name, '') if props.get('ActiveState') == 'active' else ''
+    # Socket units can have more than one Listen= entry (e.g. two SSH ports).
+    lines = text.splitlines()
+    if 'ActiveState=active' not in lines:
+        return ''
+    return '\n'.join(line.partition('=')[2] for line in lines if line.startswith(name + '='))
 
 
 def _ssh_listeners():
@@ -75,6 +78,23 @@ def _ssh_listeners():
     return listeners
 
 
+def live_panel_port(server_port):
+    """Never open a browser-supplied port or the development fallback."""
+    pid = _active_property('huilang-main.service', 'MainPID')
+    ports = set()
+    if pid.isdecimal() and int(pid) > 1:
+        for row in _output('ss', '-H', '-lntp').splitlines():
+            fields = row.split(None, 5)
+            if len(fields) != 6 or fields[0] != 'LISTEN' or pid not in re.findall(r'\bpid=(\d+)', fields[5]):
+                continue
+            match = re.fullmatch(r'0\.0\.0\.0:(\d+)', fields[3])
+            if match:
+                ports.add(match[1])
+    if ports != {str(server_port)}:
+        raise RuntimeError('无法确认主面板实际监听端口，请直接访问主面板并检查 huilang-main 服务')
+    return int(server_port)
+
+
 def _tenant_policy():
     # Never infer the permitted source from a connection or a tenant-owned file.
     after = limit._root_file(limit.AFTER)[0]
@@ -84,7 +104,8 @@ def _tenant_policy():
         raise RuntimeError('租户共享端口与原放行策略不一致')
     if limit.UNIT.exists() and not policy and (not PAUSED.exists() or
             _active_property('huilang-limit.service', 'ActiveState')):
-        raise RuntimeError('租户服务已开启，尚未确认租户入口放行策略，不能直接开放共享端口')
+        raise RuntimeError('未确认租户入口放行策略。请先在「租户」暂停租户服务（将中断租户使用），'
+                           '启用 UFW 后设置租户入口放行策略，再恢复服务')
     return clean, policy
 
 
@@ -94,6 +115,8 @@ def _preflight():
     clean, policy = _tenant_policy()
     if _active_property('firewalld.service', 'ActiveState'):
         raise RuntimeError('firewalld 正在管理防火墙，未同时启用 UFW')
+    if _active_property('nftables.service', 'ActiveState'):
+        raise RuntimeError('nftables.service 正在管理防火墙，未同时启用 UFW')
     if re.findall(r'^ENABLED=(\w+)\s*$', (UFW / 'ufw.conf').read_text(), re.M) != ['no']:
         raise RuntimeError('UFW 启动配置和运行状态不一致')
     for hook in ('before.init', 'after.init'):
@@ -136,7 +159,10 @@ def _pending(required, policy):
             for port in check:
                 if dest and not fw.covers_port(dest[1], port, 'tcp'):
                     continue
-                if not re.fullmatch(rf'-A {chain} -p tcp --dport {port} -j ACCEPT', row):
+                # `ufw allow OpenSSH` adds only a profile marker to the TCP rule.
+                # Still require the actual port and an unrestricted, exact ACCEPT.
+                plain = f'-A {chain} -p tcp --dport {port} -j ACCEPT'
+                if row not in (plain, plain + " -m comment --comment 'dapp_OpenSSH'"):
                     raise RuntimeError(f'{port}/tcp 存在来源限制或其他规则，未扩大放行范围')
                 missing.discard((port, family))
     return missing
@@ -167,25 +193,55 @@ def _verify(required, policy):
         raise RuntimeError('启用后未检测到 UFW 运行')
     for port, family in sorted(required):
         suffix = ' (v6)' if family == 6 else ''
-        if not any(r['direction'] == 'IN' and r['action'] == 'ALLOW' and
-                   r['to'] == f'{port}/tcp{suffix}' and r['from'] == 'Anywhere' + suffix
-                   for r in rules):
-            raise RuntimeError(f'未确认 IPv{family} 的 {port}/tcp 放行结果')
-        # `ufw status` reads rule descriptions from disk, not the live targets.
+        targets = {r['to'] for r in rules if r['direction'] == 'IN' and r['action'] == 'ALLOW'
+                   and r['from'] == 'Anywhere' + suffix}
+        # A combined TCP/UDP allow displays just the number. A profile displays
+        # only its name. Neither is proof the live TCP rule covers this port.
         cmd, chain = ('iptables', 'ufw') if family == 4 else ('ip6tables', 'ufw6')
-        _output(cmd, '-w', '3', '-C', chain + '-user-input', '-p', 'tcp',
-                '--dport', str(port), '-j', 'ACCEPT')
+        check = (cmd, '-w', '3', '-C', chain + '-user-input', '-p', 'tcp', '--dport', str(port))
+        if {f'{port}/tcp{suffix}', f'{port}{suffix}'} & targets:
+            _output(*check, '-j', 'ACCEPT')
+        elif 'OpenSSH' + suffix in targets:
+            _output(*check, '-m', 'comment', '--comment', 'dapp_OpenSSH', '-j', 'ACCEPT')
+        else:
+            raise RuntimeError(f'未确认 IPv{family} 的 {port}/tcp 放行结果')
     if policy and not limit.status()['active']:
         raise RuntimeError('未确认租户入口策略生效')
 
 
-def configure(panel, fresh, reset=False):
+def _plan(panel, ssh, renewal):
+    """Read-only preflight. The browser never chooses which ports to allow."""
+    policy = _preflight()
+    required = ssh | {(panel, 4)}
+    if renewal:
+        required.add((80, 4))
+    if policy and (policy[0], 4) in required:
+        raise RuntimeError('租户共享端口与 SSH 或主面板冲突')
+    missing = _pending(required, policy)
+
+    def ports(items):
+        return '、'.join(f'{p}/tcp (IPv{v})' for p, v in sorted(items)) or '无'
+
+    lines = [f'SSH：{ports(ssh)}', f'主面板：{panel}/tcp (IPv4)']
+    if renewal:
+        lines.append('证书续期：80/tcp (IPv4)')
+    if policy:
+        lines.append(f'保留租户入口策略：{policy[0]}/tcp，来源 {policy[1]}')
+    lines.append('新增放行（对应地址族的所有来源）：' + ports(missing))
+    return policy, required, missing, '\n'.join(lines)
+
+
+def configure(panel, fresh, reset=False, *, preview=False, expected=None):
     if not 1024 <= panel <= 65535:
         raise ValueError('主面板端口无效')
+    if reset and (preview or expected is not None):
+        raise ValueError('不允许在面板重置 UFW')
     state, _ = fw.state()
     if state == 'missing':
-        raise RuntimeError('UFW 未安装')
+        raise RuntimeError('UFW 未安装，请先在服务器安装 ufw')
     if state == 'active' and not reset:
+        if preview:
+            raise RuntimeError('UFW 已启用，请刷新页面')
         if fresh:
             # Only the new panel needs a rule. Do not touch existing SSH ACLs.
             if (panel, 4) in _pending({(panel, 4)}, None):
@@ -201,13 +257,11 @@ def configure(panel, fresh, reset=False):
         if limit.UNIT.exists() and (not PAUSED.exists() or _active_property('huilang-limit.service', 'ActiveState')):
             raise RuntimeError('请先暂停租户服务再手动重置 UFW')
         fw._ufw('--force', 'reset')
-    policy = _preflight()
-    required = ssh | {(panel, 4)}
-    if renewal:
-        required.add((80, 4))
-    if policy and (policy[0], 4) in required:
-        raise RuntimeError('租户共享端口与 SSH 或主面板冲突')
-    missing = _pending(required, policy)
+    policy, required, missing, plan = _plan(panel, ssh, renewal)
+    if preview:
+        return plan
+    if expected is not None and expected != plan:
+        raise RuntimeError('管理端口或放行策略已变化，请重新检查并确认')
     added = []
     activating = False
     try:
@@ -235,7 +289,21 @@ def configure(panel, fresh, reset=False):
         raise
     ports = ', '.join(str(p) for p in sorted({p for p, _ in ssh}))
     extra = ' 已保留证书续期所需的 IPv4 80/tcp。' if renewal else ''
-    return f'UFW 已自动开启，已核对 SSH {ports} 和主面板 {panel}/tcp。' + extra
+    action = '已启用' if expected is not None else '已自动开启'
+    return f'UFW {action}，已核对 SSH {ports} 和主面板 {panel}/tcp。' + extra
+
+
+def failure_reason(exc):
+    if isinstance(exc, RuntimeError):
+        return str(exc)
+    if isinstance(exc, subprocess.SubprocessError):
+        command = getattr(exc, 'cmd', None)
+        if isinstance(command, (list, tuple)) and command:
+            reason = '超时' if isinstance(exc, subprocess.TimeoutExpired) else '失败'
+            return f'{command[0]} 检查或执行{reason}，请核对该服务及防火墙日志'
+    if isinstance(exc, OSError) and exc.filename:
+        return f'无法访问 {Path(exc.filename).name}，请检查安装和权限'
+    return '未能核对系统服务、SSH 或 UFW 配置'
 
 
 def main(panel, fresh, reset):
@@ -243,7 +311,7 @@ def main(panel, fresh, reset):
         with fw.lock():
             message = configure(int(panel), fresh, reset)
     except ERRORS as exc:
-        reason = str(exc) if isinstance(exc, RuntimeError) else '未能核对系统服务、SSH 或 UFW 配置'
+        reason = failure_reason(exc)
         warning = f'UFW 自动配置未完成：{reason}。请保留 SSH 会话并手动核对。'
         print('[!] ' + warning, file=sys.stderr)
         NOTICE.write_text(warning, encoding='utf-8')

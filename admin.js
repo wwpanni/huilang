@@ -707,7 +707,8 @@ function showSharedPort(box, info, currentIp) {
   copy.append(element('strong',`租户共享端口 · ${info.base}/TCP`));
   let label, detail;
   if (info.ufw !== 'active') {
-    label = 'UFW 未启用'; detail = '无法确认访问范围，请检查系统防火墙。';
+    label = info.ufw === 'missing' ? 'UFW 未安装' : 'UFW 未启用';
+    detail = '当前无法通过 UFW 确认租户访问范围。';
   } else if (info.active) {
     label = '仅租户入口转发';
     detail = `允许来源：${info.source === 'any' ? '全部 IPv4' : info.source}。阻止直接访问共享端口，已有拒绝规则仍生效。`;
@@ -721,7 +722,13 @@ function showSharedPort(box, info, currentIp) {
   copy.append(element('span',label,'tag ' + (info.ufw === 'active' && (info.active || (!info.enabled && info.allowed.length)) ? 'status-run':'status-pause')));
   copy.append(element('p', [detail,info.warning].filter(Boolean).join(' ')));
   box.append(copy);
-  if (box.id === 'tenant-access') box.append(actionButton('重新检查',loadTenantAccess));
+  if (box.id === 'tenant-access') {
+    box.append(actionButton('重新检查',loadTenantAccess));
+    if (info.ufw === 'inactive') {
+      const link = element('a','前往启用 UFW →');
+      link.href = '#firewall'; box.append(link);
+    }
+  }
   if (info.ufw === 'active' || info.enabled) {
     box.append(actionButton('设置放行策略', () => openPolicy(info,currentIp)));
   }
@@ -781,8 +788,43 @@ $('limit-form').onsubmit = e => {
   },question);
 };
 
-let fwTab = 'ports', fwRequest = 0;
+let fwTab = 'ports', fwRequest = 0, fwEnabling = false;
+function activationResult(text) {
+  const result = $('fw-activation-result');
+  result.textContent = text;
+  result.hidden = !text;
+}
+async function enableFirewall() {
+  if (fwEnabling || $('fw-activation').hidden) return;
+  fwEnabling = true;
+  const button = $('fw-enable');
+  button.disabled = true;
+  button.textContent = '正在检查…';
+  activationResult('');
+  let submitted = false, result = '';
+  try {
+    const {plan} = await adminRequest('firewall/enable/preview', {});
+    if (!button.isConnected || $('fw-panel').hidden || $('fw-activation').hidden) return;
+    if (!confirm(`确认启用 UFW？\n\n${plan}\n\n已保存的规则将生效，其他未放行的入站连接可能中断。请确认以上 SSH 端口正确，已核对其他业务并保留当前 SSH 会话。`)) return;
+    submitted = true;
+    button.textContent = '正在启用…';
+    const {msg} = await adminRequest('firewall/enable', {confirm:true, plan});
+    fwTab = 'ports';
+    result = msg;
+    showToast('UFW 已启用');
+  } catch (error) {
+    result = (submitted ? '启用结果未确认：' : '未通过启用检查：') + error.message +
+      (submitted ? ' 请保留 SSH 会话，核对实际状态后再操作。' : '');
+  } finally {
+    fwEnabling = false;
+    $('fw-enable').disabled = false;
+    setT('fw-enable','启用 UFW');
+    if (!$('fw-panel').hidden) await loadFirewall(result);
+    else if (result) showToast(result);
+  }
+}
 document.addEventListener('click', e => {
+  if (e.target.id === 'fw-enable') return enableFirewall();
   if (e.target.id === 'fw-reconcile') return changeHost(e.target,'firewall/reconcile',{},loadFirewall,
     '按运行状态核对节点端口：恢复缺失的托管放行规则，清理已停用节点的托管规则。不会启用 UFW 或覆盖手动规则。继续？');
   const button = e.target.closest('#fw-tabs button');
@@ -796,36 +838,40 @@ document.addEventListener('submit', e => {
     e.target.reset(); return loadFirewall();
   }, `在 UFW 顶部添加规则，拒绝 ${payload.get('ip')} 访问全部端口？`);
 });
-async function loadFirewall() {
+async function loadFirewall(result = '') {
   const number = ++fwRequest;
   const tab = fwTab;
+  activationResult(result);
   selectTab('fw-tabs',tab);
   const add = document.querySelector('#fw-panel .fw-add');
-  const allow = document.querySelector('#fw-panel .panel-head .btn-sm');
-  add.hidden = allow.disabled = $('fw-block').hidden = $('fw-limit').hidden = true;
+  const allow = $('fw-allow-me');
+  add.hidden = allow.hidden = $('fw-reconcile').hidden = $('fw-block').hidden = $('fw-limit').hidden = true;
+  $('fw-activation').hidden = true;
   setT('fw-count',''); setT('fw-summary','正在刷新…'); $('fw-body').replaceChildren();
   try {
-    if (tab === 'listen') {
-      const d = await adminRequest('firewall/listeners');
-      if (fwRequest !== number) return;
-      setT('fw-summary','本机 TCP / UDP 监听地址，包含本地回环。监听不代表防火墙或云安全组已放行。');
-      setT('fw-count', d.listeners.length);
-      opsTable('fw-body',['端口','协议','本机地址'],d.listeners.map(l => [l.port,l.proto.toUpperCase(),l.address]),'没有检测到监听端口');
-      return;
-    }
-    const [ufw,guard] = await Promise.allSettled([adminRequest('firewall/list'),
-      tab === 'blocked' ? adminRequest('fail2ban/status') : null]);
+    const [ufw,guard,sockets] = await Promise.allSettled([adminRequest('firewall/list'),
+      tab === 'blocked' ? adminRequest('fail2ban/status') : null,
+      tab === 'listen' ? adminRequest('firewall/listeners') : null]);
     if (fwRequest !== number) return;
     const d = ufw.value;
-    if (d?.limit && tab !== 'blocked') showSharedPort($('fw-limit'),d.limit,d.current_ip);
+    if (d?.limit && (tab === 'ports' || tab === 'rules')) showSharedPort($('fw-limit'),d.limit,d.current_ip);
     const messages = [];
-    FW.rules = d?.rules || []; FW.off = !d || d.ufw_off; FW.ip = d?.current_ip || ''; FW.port = d?.panel_port || 0;
+    FW.rules = d?.rules || []; FW.off = d?.state !== 'active'; FW.ip = d?.current_ip || ''; FW.port = d?.panel_port || 0;
     if (!d) messages.push('UFW 读取失败：' + ufw.reason.message);
-    else if (FW.off) messages.push(d.state === 'inactive' ? 'UFW 未启用' : 'UFW 未安装');
+    else if (FW.off) messages.push(d.state === 'inactive' ? 'UFW 未启用' : 'UFW 未安装，请先在服务器安装 ufw，再刷新页面。');
     else messages.push(`UFW 已启用 · 当前 IP：${FW.ip} · 面板端口：${FW.port}`);
     if (d?.setup_warning) messages.push('上次安装或升级：' + d.setup_warning);
-    allow.disabled = FW.off;
-    if (tab === 'blocked') {
+    $('fw-activation').hidden = d?.state !== 'inactive';
+    $('fw-enable').disabled = fwEnabling;
+    allow.hidden = $('fw-reconcile').hidden = FW.off;
+    if (tab === 'listen') {
+      messages.push('本机 TCP / UDP 监听地址，包含本地回环。监听不代表防火墙或云安全组已放行。');
+      if (sockets.value) {
+        const rows = sockets.value.listeners.map(l => [l.port,l.proto.toUpperCase(),l.address]);
+        setT('fw-count', rows.length);
+        opsTable('fw-body',['端口','协议','本机地址'],rows,'没有检测到监听端口');
+      } else messages.push('监听读取失败：' + sockets.reason.message);
+    } else if (tab === 'blocked') {
       $('fw-block').hidden = FW.off;
       const rows = FW.rules.filter(r => r.direction === 'IN' && ['DENY','REJECT'].includes(r.action)).map(r => {
         const btn = actionButton('解封', () => fwDelete(r.num), 'resume');

@@ -1,4 +1,4 @@
-"""Exercise install-time UFW activation with temporary files and no host commands."""
+"""Exercise installer and panel UFW activation with temporary files and no host commands."""
 import contextlib
 import io
 import os
@@ -39,6 +39,8 @@ class FirewallSetup(unittest.TestCase):
         self.active = False
         self.actions = []
         self.rules = set()
+        self.targets = {}
+        self.checked = []
         self.failure = ''
         for file in ('before.rules', 'before6.rules', 'after.rules', 'after6.rules'):
             for directory in (root, stock):
@@ -73,7 +75,10 @@ class FirewallSetup(unittest.TestCase):
             out = self.listeners
         elif exe in ('iptables', 'ip6tables'):
             self.assertEqual(args[2], '-C')
-            self.assertIn((int(args[-3]), 4 if exe == 'iptables' else 6), self.rules)
+            key = int(args[args.index('--dport') + 1]), 4 if exe == 'iptables' else 6
+            self.assertIn(key, self.rules)
+            self.assertEqual('dapp_OpenSSH' in args, self.targets.get(key) == 'OpenSSH')
+            self.checked.append(key)
             if self.failure == 'kernel':
                 raise subprocess.CalledProcessError(1, argv)
         elif exe == 'ufw' and args == ['status', 'numbered']:
@@ -82,7 +87,8 @@ class FirewallSetup(unittest.TestCase):
                 out = 'Status: active\n'
                 for n, (port, family) in enumerate(sorted(self.rules), 1):
                     suffix = ' (v6)' if family == 6 else ''
-                    out += f'[{n:2}] {port}/tcp{suffix}   ALLOW IN    Anywhere{suffix}\n'
+                    target = self.targets.get((port, family), f'{port}/tcp')
+                    out += f'[{n:2}] {target}{suffix}   ALLOW IN    Anywhere{suffix}\n'
         elif exe == 'ufw':
             self.actions.append(tuple(args))
             if args == ['--force', 'enable']:
@@ -119,10 +125,65 @@ class FirewallSetup(unittest.TestCase):
         self.assertEqual(self.actions, [])
 
     def test_socket_activation_with_another_systemd_socket(self):
-        self.units = {'ssh.socket': 'Listen=[::]:2222 (Stream)'}
+        self.units = {'ssh.socket': 'Listen=[::]:2222 (Stream)\nListen=0.0.0.0:2323 (Stream)'}
         self.listeners = ('LISTEN 0 4096 *:2222 *:* users:(("systemd",pid=1,fd=1))\n'
+                          'LISTEN 0 4096 0.0.0.0:2323 0.0.0.0:* users:(("systemd",pid=1,fd=3))\n'
                           'LISTEN 0 4096 *:4400 *:* users:(("systemd",pid=1,fd=2))\n')
-        self.assertEqual(setup._ssh_listeners(), {(2222, 4), (2222, 6)})
+        self.assertEqual(setup._ssh_listeners(), {(2222, 4), (2222, 6), (2323, 4)})
+
+    def test_panel_port_only_from_confirmed_main_pid_and_local_socket(self):
+        self.units['huilang-main.service'] = 'MainPID=531'
+        self.assertRaisesRegex(RuntimeError, '主面板', setup.live_panel_port, '15432')
+        self.listeners += 'LISTEN 0 2048 0.0.0.0:15432 0.0.0.0:* users:(("gunicorn",pid=532,fd=5),("gunicorn",pid=531,fd=5))\n'
+        self.assertEqual(setup.live_panel_port('15432'), 15432)
+        for value in (None, '14325', '2222', '40999'):
+            self.assertRaisesRegex(RuntimeError, '主面板', setup.live_panel_port, value)
+        self.units['huilang-main.service'] = 'MainPID=53'
+        self.assertRaisesRegex(RuntimeError, '主面板', setup.live_panel_port, '15432')
+        self.assertEqual(self.actions, [])
+
+    def test_preview_is_read_only_and_apply_rechecks_before_writing(self):
+        plan = setup.configure(15432, False, preview=True)
+        self.assertIn('2222/tcp (IPv6)', plan)
+        self.assertIn('15432/tcp (IPv4)', plan)
+        self.assertNotIn('15432/tcp (IPv6)', plan)
+        self.assertNotIn('40999', plan)
+        self.assertRaises(ValueError, setup.configure, 15432, False, True, preview=True)
+        self.assertRaises(ValueError, setup.configure, 15432, False, True, expected=plan)
+        self.assertRaisesRegex(RuntimeError, '变化', setup.configure, 15433, False, expected=plan)
+        self.rules.add((2222, 4))
+        self.persist()
+        self.assertRaisesRegex(RuntimeError, '变化', setup.configure, 15432, False, expected=plan)
+        self.assertEqual(self.actions, [])
+        updated = setup.configure(15432, False, preview=True)
+        self.assertIn('已启用', setup.configure(15432, False, expected=updated))
+        self.assertEqual(self.actions, [setup._allow(2222, 6), setup._allow(15432, 4), ('--force', 'enable')])
+        self.assertRaisesRegex(RuntimeError, '已启用', setup.configure, 15432, False, preview=True)
+
+    def test_reinstall_with_saved_openssh_and_combined_allow_checks_real_tcp(self):
+        self.targets = {(2222, 4): 'OpenSSH', (2222, 6): 'OpenSSH', (15432, 4): '15432'}
+        self.rules = set(self.targets)
+        self.persist()
+        for suffix in ('', '6'):
+            path = setup.UFW / f'user{suffix}.rules'
+            row = '--dport 2222 -j ACCEPT'
+            path.write_text(path.read_text().replace(row, row + " -m comment --comment 'dapp_OpenSSH'"))
+        plan = setup.configure(15432, False, preview=True)
+        self.assertTrue(plan.endswith('：无'))
+        setup.configure(15432, False, expected=plan)
+        self.assertEqual(self.checked, sorted(self.rules))
+        self.assertEqual(self.actions, [('--force', 'enable')])
+
+    def test_explicit_activation_preserves_existing_acl_and_aborts_on_kernel_error(self):
+        self.rules = {(2222, 4)}
+        self.persist()
+        plan = setup.configure(15432, False, preview=True)
+        self.failure = 'kernel'
+        with self.assertRaises(subprocess.CalledProcessError):
+            setup.configure(15432, False, expected=plan)
+        self.assertFalse(self.active)
+        self.assertEqual(self.rules, {(2222, 4)})
+        self.assertNotIn(('--force', 'reset'), self.actions)
 
     def test_unattended_upgrade_ipv4_only_and_no_implicit_22(self):
         del os.environ['SSH_CONNECTION']
@@ -165,9 +226,10 @@ class FirewallSetup(unittest.TestCase):
         self.assertEqual(self.actions, [])
 
     def test_custom_filters_or_other_firewall_owners_prevent_activation(self):
-        self.units['firewalld.service'] = ''
-        self.assertRaisesRegex(RuntimeError, 'firewalld', setup.configure, 15432, False)
-        del self.units['firewalld.service']
+        for other in ('firewalld.service', 'nftables.service'):
+            self.units[other] = ''
+            self.assertRaisesRegex(RuntimeError, other.split('.')[0], setup.configure, 15432, False)
+            del self.units[other]
         (setup.UFW / 'before.rules').write_text('custom')
         self.assertRaisesRegex(RuntimeError, 'before.rules', setup.configure, 15432, False)
         self.assertEqual(self.actions, [])
@@ -220,5 +282,6 @@ class FirewallSetup(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         deploy = (root / 'deploy.sh').read_text()
         self.assertIn('python3 -I -B "$SCRIPT_DIR/ufw_setup.py" "$PANEL_PORT" "$FRESH" "$RESET_FW"', deploy)
+        self.assertIn('"$SCRIPT_DIR/node_firewall.py" "$SCRIPT_DIR/ufw_setup.py"', deploy)
         self.assertNotIn('ufw --force enable', deploy)
         self.assertIn('Incomplete release: ufw_setup.py', (root / 'install.sh').read_text())

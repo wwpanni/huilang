@@ -46,6 +46,9 @@ class AdminAPITests(unittest.TestCase):
         self.tasks = self.main['panel_tasks']
         self.guard = self.main['fail2ban_admin']
         self.policy = self.main['limit_firewall']
+        switch = patch.dict(self.main, LIMIT_SWITCH_LOCK=str(Path(tmp.name) / 'switch.lock'))
+        switch.start()
+        self.addCleanup(switch.stop)
         lock_path = patch.object(self.main['node_firewall'], '_LOCK', str(Path(tmp.name) / 'ufw.lock'))
         lock_path.start()
         self.addCleanup(lock_path.stop)
@@ -70,6 +73,7 @@ class AdminAPITests(unittest.TestCase):
 
     def test_requires_admin_and_same_origin(self):
         paths = ['tasks/list','tasks/change','fail2ban/status','fail2ban/manage','firewall/list',
+                 'firewall/enable/preview','firewall/enable','firewall/reconcile',
                  'update/check','update/seen','update/start','update/status',
                  'firewall/limit','firewall/limit/change','admin/limit_toggle','logs/access',
                  'admin/add','admin/protocols/demo','inbound/add','hy2node/add',
@@ -241,6 +245,43 @@ class AdminAPITests(unittest.TestCase):
         self.assertEqual(self.post('firewall/list').json['setup_warning'], '')
         notice.write_text('未能确认 SSH 端口')
         self.assertEqual(self.post('firewall/list').json['setup_warning'], '未能确认 SSH 端口')
+        self.run.return_value.stdout = RULES
+        self.assertEqual(self.post('firewall/list').json['setup_warning'], '')
+
+    def test_ufw_enable_rejects_custom_port_reset_and_implicit_confirmation(self):
+        self.login()
+        self.assertEqual(self.post('firewall/enable/preview', json={'port': 12345}).status_code, 400)
+        invalid = [{}, {'plan': 'text'}, {'confirm': True}]
+        for bad in ({'port': 12345}, {'reset': 1}, {'confirm': False}, {'confirm': 1}, {'plan': ''}, {'plan': 22}):
+            invalid.append({'plan': 'text', 'confirm': True, **bad})
+        for data in invalid:
+            self.assertEqual(self.post('firewall/enable', json=data).status_code, 400)
+        self.run.assert_not_called()
+
+    def test_ufw_enable_rechecks_live_panel_and_only_saves_after_success(self):
+        self.login()
+        setup = self.main['ufw_setup']
+        notice = self.main['UFW_NOTICE']
+        notice.write_text('原有提示')
+        self.addCleanup(notice.unlink, missing_ok=True)
+        plan = 'SSH：2222/tcp\n主面板：15432/tcp'
+        with patch.object(setup, 'live_panel_port', return_value=15432) as live, \
+                patch.object(setup, 'configure', side_effect=[plan, RuntimeError('SSH 已变化'), '已启用']) as configure:
+            self.assertEqual(self.post('firewall/enable/preview', json={}).json, dict(ok=True, plan=plan))
+            configure.assert_called_once_with(15432, fresh=False, preview=True, expected=None)
+            live.assert_called_once_with('15432')
+            data = dict(plan=plan, confirm=True)
+            error = self.post('firewall/enable', json=data)
+            self.assertEqual(error.status_code, 400)
+            self.assertIn('SSH 已变化', error.json['msg'])
+            self.assertTrue(notice.exists())
+            self.run.assert_not_called()
+            result = self.post('firewall/enable', json=data).json
+            self.assertTrue(result['ok'])
+            self.assertEqual(live.call_count, 3)
+            configure.assert_called_with(15432, fresh=False, preview=False, expected=plan)
+            self.assertFalse(notice.exists())
+            self.assertIn('huilang-firewall-save.service', self.run.call_args.args[0])
 
     @patch('shutil.which',return_value='/usr/sbin/ufw')
     def test_ufw_rules_and_delete_guards(self, which):

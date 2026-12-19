@@ -30,6 +30,7 @@ import panel_update
 import access_log
 import limit_firewall
 import node_firewall
+import ufw_setup
 import subscriptions
 import disk_admin
 import login_retention
@@ -1247,10 +1248,18 @@ PANEL_HTML = METER_HTML + r"""
     <div class="panel-head">
       <span>防火墙</span><span class="count" id="fw-count"></span>
       <span style="flex:1;"></span>
-      <button type="button" class="btn-sm-reset" id="fw-reconcile">同步节点端口</button>
+      <button type="button" class="btn-sm-reset" id="fw-reconcile" hidden>同步节点端口</button>
       <button type="button" class="btn-sm-reset" onclick="loadFirewall()">刷新</button>
-      <button type="button" class="btn-sm" onclick="allowMyIp()" title="放行当前访问 IP 访问面板端口，避免误删规则把面板锁掉">放行当前 IP</button>
+      <button type="button" class="btn-sm" id="fw-allow-me" hidden onclick="allowMyIp()" title="放行当前访问 IP 访问面板端口，避免误删规则把面板锁掉">放行当前 IP</button>
     </div>
+    <div class="ops-bar limit-access" id="fw-activation" hidden>
+      <div class="ops-copy">
+        <strong>UFW 未启用</strong>
+        <p>先检查 SSH、主面板和租户入口，确认放行范围后才会启用。请保留当前 SSH 会话，并核对其他业务端口。</p>
+      </div>
+      <button type="button" class="btn-sm" id="fw-enable">启用 UFW</button>
+    </div>
+    <div id="fw-activation-result" class="ops-note" role="status" hidden></div>
     <div class="tab-strip" id="fw-tabs">
       <button type="button" data-tab="ports">开放端口</button>
       <button type="button" data-tab="listen">本机监听</button>
@@ -3260,7 +3269,7 @@ def _ufw_reconcile():
         with node_firewall.lock():
             state, rules = _ufw_state()
             if state != 'active':
-                return 'UFW 未安装或未启用，节点端口未同步。请在「安全 → 防火墙」核对安装提示。'
+                return 'UFW 未安装或未启用，节点端口未同步。请到「安全 → 防火墙」检查并启用 UFW。'
             if paused:
                 node_firewall.withdraw_paused(tenant_tracker, rules, protected)
             node_firewall.reconcile(UFW_TRACK_PATH, desired, node_firewall.change,
@@ -4392,17 +4401,65 @@ def limit_access_change():
     return jsonify(ok=True, msg=msg)
 
 
+UFW_NOTICE = Path('/opt/huilang/main/ufw-setup-warning')
+LIMIT_SWITCH_LOCK = '/run/huilang-limit-switch.lock'
+
+
 @panel.route("/firewall/list", methods=["POST"])
 @admin_api
 def firewall_list():
     state, rules = _ufw_state()
     limit = _limit_access(state, rules)
     try:
-        warning = Path('/opt/huilang/main/ufw-setup-warning').read_text(encoding='utf-8')[:500]
+        warning = UFW_NOTICE.read_text(encoding='utf-8')[:500] if state != 'active' else ''
     except OSError:
         warning = ''
     return jsonify(ok=True, state=state, ufw_off=state != 'active', rules=rules, limit=limit,
                    setup_warning=warning, current_ip=request.remote_addr or '', panel_port=_panel_port())
+
+
+def _panel_ufw_setup(*, preview, expected=None):
+    import fcntl
+    # Use the same outer lock as _switch_limit. Starting a tenant can itself
+    # trigger a node sync, so never take the UFW lock first.
+    with open(LIMIT_SWITCH_LOCK, 'a') as switch:
+        fcntl.flock(switch, fcntl.LOCK_EX)
+        with node_firewall.lock():
+            try:
+                port = ufw_setup.live_panel_port(request.environ.get('SERVER_PORT'))
+                result = ufw_setup.configure(port, fresh=False, preview=preview, expected=expected)
+            except ufw_setup.ERRORS as exc:
+                raise RuntimeError(ufw_setup.failure_reason(exc)) from exc
+            if not preview:
+                try:
+                    UFW_NOTICE.unlink(missing_ok=True)
+                except OSError:
+                    app.logger.warning('Cannot remove previous UFW notice')
+            return result
+
+
+@panel.route('/firewall/enable/preview', methods=['POST'])
+@admin_api
+def firewall_enable_preview():
+    if _admin_data():
+        raise ValueError('启用检查不接受自定义参数')
+    return jsonify(ok=True, plan=_panel_ufw_setup(preview=True))
+
+
+@panel.route('/firewall/enable', methods=['POST'])
+@admin_api
+def firewall_enable():
+    data = _admin_data(flags=('confirm',))
+    plan = data.get('plan')
+    if (set(data) != {'confirm', 'plan'} or data['confirm'] is not True or
+            not isinstance(plan, str) or not plan or len(plan) > 4096):
+        raise ValueError('请先检查并确认 UFW 放行范围')
+    msg = _panel_ufw_setup(preview=False, expected=plan)
+    try:
+        _request_firewall_save()
+    except (OSError, subprocess.SubprocessError):
+        msg += ' 即时快照未能启动，请检查防火墙快照服务。'
+    return jsonify(ok=True, msg=msg + ' 请另开 SSH 会话验证连接，并核对节点端口。')
 
 
 @panel.route('/firewall/reconcile', methods=['POST'])

@@ -390,7 +390,7 @@ install -m 0700 "$SCRIPT_DIR/tls/setup.sh" "$SCRIPT_DIR/tls/apply-cert.sh" "$DES
 install -m 0600 "$SCRIPT_DIR/tls/huilang-cert-renew.service" "$SCRIPT_DIR/tls/huilang-cert-renew.timer" "$DEST/tls/"
 install -m 0600 "$SCRIPT_DIR/fail2ban_admin.py" "$SCRIPT_DIR/panel_tasks.py" \
     "$SCRIPT_DIR/disk_admin.py" "$SCRIPT_DIR/login_retention.py" \
-    "$SCRIPT_DIR/access_log.py" "$SCRIPT_DIR/limit_firewall.py" "$SCRIPT_DIR/node_firewall.py" \
+    "$SCRIPT_DIR/access_log.py" "$SCRIPT_DIR/limit_firewall.py" "$SCRIPT_DIR/node_firewall.py" "$SCRIPT_DIR/ufw_setup.py" \
     "$SCRIPT_DIR/subscriptions.py" "$SCRIPT_DIR/billing.py" "$DEST/"
 # Both panels share only the collection interval. Preserve it on upgrades.
 if [ ! -e /opt/huilang/billing.json ]; then

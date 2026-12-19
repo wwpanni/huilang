@@ -11,12 +11,12 @@ const renderSection = (() => {
     security: 'M12 2 3 6v5c0 5 4 9 9 11 5-2 9-6 9-11V6zM8 12l3 3 5-6'
   };
   const menu = [
-    ['home', '概览', 'sys-status'],
+    ['home', '运行概览', 'sys-status'],
     ['nodes', '节点管理', [['vless','VLESS-REALITY','vless-panel'], ['hy2','Hysteria2','hy2-panel']]],
-    ['users','用户管理','clients-panel'], ['tenants','租户','admin-panel'],
+    ['users','用户管理','clients-panel'], ['tenants','租户管理','admin-panel'],
     ['billing','流量统计','billing-panel'],
     ['tasks','计划任务','tasks-panel'],
-    ['security','安全', [['firewall','防火墙','fw-panel'], ['fail2ban','Fail2ban','guard-panel'],
+    ['security','安全中心', [['firewall','防火墙','fw-panel'], ['fail2ban','Fail2ban','guard-panel'],
       ['logs','访问日志','access-panel']]],
     ['system','系统管理', [['disk','磁盘清理','disk-panel'], ['retention','日志设置','retention-panel']]]
   ];
@@ -24,41 +24,74 @@ const renderSection = (() => {
   const icon = key => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[key]}"/></svg>`;
   const link = ([key, title, id], group) => {
     pages.set(key, {title, id, group});
-    return `<a href="#${key}">${group ? '' : icon(key)}${title}</a>`;
+    return `<a href="#${key}" aria-label="${title}" title="${title}">${group ? '' : icon(key)}<span>${title}</span></a>`;
   };
-  const links = menu.map(([key, title, target]) => Array.isArray(target)
-    ? `<details open><summary>${icon(key)}${title}</summary>${target.map(p => link(p, title)).join('')}</details>`
-    : link([key,title,target])).join('');
-  document.body.insertAdjacentHTML('afterbegin', `
-    <aside id="sidebar" aria-label="侧边栏">
-      <a class="side-brand" href="#home"><span>H</span>HuiLang</a>
-      <nav aria-label="功能导航">${links}</nav>
-      <div class="side-footer">管理面板 <button type="button" class="version-entry" aria-haspopup="dialog" aria-controls="update-dialog" title="查看版本与更新日志"></button></div>
-    </aside><button id="menu-shade" aria-label="关闭导航" tabindex="-1"></button>`);
   const side = document.getElementById('sidebar');
+  side.querySelector('nav').innerHTML = menu.map(([key, title, target]) => {
+    const label = {home:'工作台',tasks:'运维'}[key];
+    const heading = label ? `<div class="nav-group">${label}</div>` : '';
+    return heading + (Array.isArray(target)
+      ? `<details><summary title="${title}" aria-label="${title}">${icon(key)}<span>${title}</span></summary>${target.map(p => link(p, title)).join('')}</details>`
+      : link([key,title,target]));
+  }).join('');
   const toggle = document.querySelector('.menu-toggle');
   const narrow = matchMedia('(max-width: 960px)');
-  const version = side.querySelector('.version-entry');
-  version.textContent = document.getElementById('panel-version').textContent;
-  version.onclick = () => {
-    drawer(false);
-    if (narrow.matches) toggle.focus();
-    document.getElementById('panel-version').click();
-  };
+  const collapse = document.getElementById('collapse-nav');
+  const account = document.getElementById('account-menu');
+  const version = document.getElementById('panel-version');
+  account.querySelector('.version-entry').onclick = () => version.click();
+  function mini(on) {
+    document.body.classList.toggle('nav-mini', on);
+    collapse.title = on ? '展开导航' : '收起导航';
+    collapse.setAttribute('aria-label',collapse.title);
+    collapse.setAttribute('aria-expanded',String(!on));
+    if (!narrow.matches) for (const group of side.querySelectorAll('details')) {
+      if (on) group.open = false;
+      else if (group.classList.contains('current')) group.open = true;
+    }
+  }
+  function saveMini(on) {
+    mini(on);
+    try { localStorage.setItem('huilang.nav', on ? 'mini' : 'full'); } catch (_) {}
+  }
+  try { mini(localStorage.getItem('huilang.nav') === 'mini'); } catch (_) { mini(false); }
+  collapse.onclick = () => saveMini(!document.body.classList.contains('nav-mini'));
   function drawer(open) {
     document.body.classList.toggle('drawer-open', open);
     toggle.setAttribute('aria-expanded', String(open));
-    if (open) side.querySelector('a[aria-current]')?.focus();
+    if (open) {
+      const active = side.querySelector('a[aria-current]');
+      if (active?.closest('details')) active.closest('details').open = true;
+      active?.focus();
+    } else if (narrow.matches && side.contains(document.activeElement)) toggle.focus();
   }
   toggle.onclick = () => drawer(true);
-  document.getElementById('menu-shade').onclick = () => drawer(false);
-  side.addEventListener('click', e => { if (e.target.closest('a')) drawer(false); });
+  document.getElementById('menu-shade').onclick = () => { drawer(false); toggle.focus(); };
+  side.addEventListener('click', e => {
+    if (e.target.closest('summary') && !narrow.matches && document.body.classList.contains('nav-mini')) {
+      e.preventDefault();
+      saveMini(false);
+      e.target.closest('details').open = true;
+    }
+    if (e.target.closest('a,button')) drawer(false);
+  }, true);
+  document.addEventListener('click', e => {
+    if (!e.target.closest('#account-menu summary')) account.open = false;
+  });
+  document.addEventListener('focusin', e => { if (!account.contains(e.target)) account.open = false; });
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && document.body.classList.contains('drawer-open')) {
-      drawer(false); toggle.focus();
+    if (e.key === 'Escape' && account.open) {
+      account.open = false; account.querySelector('summary').focus();
+    }
+    if (!document.body.classList.contains('drawer-open')) return;
+    if (e.key === 'Escape') { drawer(false); toggle.focus(); }
+    if (e.key === 'Tab') {
+      const first = side.querySelector('a');
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); version.focus(); }
+      else if (!e.shiftKey && document.activeElement === version) { e.preventDefault(); first.focus(); }
     }
   });
-  narrow.addListener(() => drawer(false));
+  narrow.addListener(() => { drawer(false); mini(document.body.classList.contains('nav-mini')); });
 
   function render() {
     const hash = location.hash.slice(1);
@@ -68,19 +101,27 @@ const renderSection = (() => {
       const el = document.getElementById(page.id);
       if (el) el.hidden = code !== key;
       const item = side.querySelector(`nav a[href="#${code}"]`);
+      if (page.group) {
+        const group = item.closest('details');
+        const active = current.group === page.group;
+        group.classList.toggle('current', active);
+        if (active && (narrow.matches || !document.body.classList.contains('nav-mini'))) group.open = true;
+      }
       if (code === key) {
         item.setAttribute('aria-current','page');
-        if (page.group) item.closest('details').open = true;
       } else item.removeAttribute('aria-current');
     }
-    document.getElementById('page-title').textContent = (current.group ? current.group + ' / ' : '') + current.title;
+    document.getElementById('page-title').textContent = key === 'home' ? '工作台' : (current.group ? current.group + ' / ' : '') + current.title;
     document.title = current.title + ' · HuiLang';
     const hint = document.getElementById('allowlist-hint');
     if (hint) hint.hidden = key !== 'home';
     const error = document.getElementById('config-error');
     if (error) error.hidden = key !== 'home' && !!document.getElementById(current.id);
-    document.querySelector('.footer-note').hidden = key !== 'home';
-    if (key === 'home') pollStatus();
+    const monitoring = key === 'home' || key === 'billing';
+    document.getElementById('zone-open').hidden = !monitoring;
+    enhanceLists();
+    refreshOverview();
+    if (monitoring) pollStatus();
     pollUsage();
     if (key === 'tenants') loadTenantAccess();
     if (key === 'firewall') loadFirewall();

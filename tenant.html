@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<script>/*THEME_JS*/</script>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HuiLang 租户面板</title>
+<style>{{ css|safe }}</style>
+<script>{{ qrlib|safe }}</script>
+</head>
+<body class="console tenant-console">
+{% macro icon(name, size=18) -%}
+  <svg class="tenant-icon" aria-hidden="true" width="{{ size }}" height="{{ size }}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><use href="#ti-{{ name }}"/></svg>
+{%- endmacro %}
+<svg aria-hidden="true" width="0" height="0" style="position:absolute">
+  <defs>
+    <path id="ti-vless" d="M12 2 2.5 7.3v9.4L12 22l9.5-5.3V7.3ZM2.5 7.3 12 13l9.5-5.7M12 13v9"/>
+    <path id="ti-hy2" d="M14 2 4 14h7l-1 8 10-12h-7z"/>
+    <path id="ti-calendar" d="M4 5h16v16H4zM8 3v4m8-4v4M4 10h16M8 14h2m4 0h2M8 17h2"/>
+    <path id="ti-copy" d="M10 8h9q2 0 2 2v9q0 2-2 2h-9q-2 0-2-2v-9q0-2 2-2ZM4 16q-1 0-1-2V5q0-2 2-2h9q2 0 2 1"/>
+    <path id="ti-plus" d="M12 4v16M4 12h16"/>
+    <path id="ti-link" d="M10 14l4-4m-5 1L6 14a4.2 4.2 0 1 0 6 6l3-3m0-4 3-3a4.2 4.2 0 1 0-6-6L9 7"/>
+    <path id="ti-qr" d="M3 3h6v6H3zM15 3h6v6h-6zM3 15h6v6H3zM15 15v2h2v4m4 0h-1m1-6v1m-9 5v-1m0-8h2m-11 0h2"/>
+    <path id="ti-more" d="M4.5 12H5m6.8 0h.4m6.8 0h.5" stroke-width="3.1"/>
+    <path id="ti-chevron" d="m6 9 6 6 6-6"/>
+  </defs>
+</svg>
+{% set tenant_name = t.name or t.user or '租户' %}
+<header class="tenant-header">
+  <div class="tenant-brand"><!--BRAND--><span id="page-title">HuiLang</span></div>
+  <button type="button" class="theme-btn" id="themeBtn" aria-label="切换主题" title="切换主题"></button>
+  <details class="tenant-account">
+    <summary aria-label="{{ tenant_name }} · 账号与退出登录">
+      <span class="tenant-face">{{ tenant_name[0] }}</span><span class="tenant-user">{{ tenant_name }}</span>{{ icon('chevron',15) }}
+    </summary>
+    <div class="account-menu">
+      <strong>{{ tenant_name }}</strong><span>租户面板 · {{ version }}</span>
+      <a class="logout-link" href="{{ P }}/logout">退出登录</a>
+    </div>
+  </details>
+</header>
+<main class="wrap" id="tenant-content">
+  <span hidden id="op-result" data-ok="{{ 1 if flash_ok else 0 }}">{{ flash_msg or '' }}</span>
+  <section id="quota-panel" aria-label="流量配额" data-level="{{ level }}" data-blocked="{{ 1 if blocked else 0 }}">
+    <svg class="tenant-waves" aria-hidden="true" viewBox="0 0 360 185" preserveAspectRatio="none" fill="none">
+      {% for i in range(29) %}
+        <path stroke="{{ '#56faed' if i % 6 == 0 else '#16d6bd' }}" opacity="{{ (25+i)/100 }}" stroke-width=".85" d="M-30 {{ 109+i*3.2 }}C65 {{ 36+i*4 }} 96 {{ 199-i*0.8 }} 190 {{ 119+i*1.52 }}S293 {{ 24+i*5 }} 394 {{ 54-i*3.6 }}"/>
+      {% endfor %}
+    </svg>
+    <div class="quota-body">
+      <div class="quota-balance">
+        <div>剩余流量<strong id="q-left">{{ remaining_h }}</strong></div>
+        <span id="q-state">{{ '使用中' if status=='正常' else status }}</span>
+      </div>
+      <div class="tenant-gauge" aria-hidden="true" {% if quota_h=='不限' %}hidden{% endif %}><span id="q-fill" style="width:{{ pct }}%"></span></div>
+      <div class="quota-stats">
+        <span>已用流量<strong id="q-used">{{ used_h }}</strong> / <span id="q-total">{{ quota_h }}</span></span>
+        <span id="q-percent">{% if quota_h!='不限' %}已用 {{ pct }}%{% endif %}</span>
+      </div>
+      <div class="quota-breakdown">
+        <span title="本期累计上传">↑ <span id="q-sent">{{ up_h }}</span></span> · <span title="本期累计下载">↓ <span id="q-received">{{ down_h }}</span></span>
+      </div>
+      <div class="quota-dates">{{ icon('calendar',16) }}<span id="q-expiry">{{ expiry_note }}</span><strong id="q-term">{{ remaining_term }}</strong></div>
+      <div id="q-renewal" class="tenant-renewal" {% if not next_reset %}hidden{% endif %}>
+        <span id="q-reset-time">{% if next_reset %}下次重置：{{ next_reset }}（{{ zone }}）{% endif %}</span>
+        <strong id="q-refill">{% if next_reset %}重置后流量：{{ next_quota_gb }} GB{% endif %}</strong>
+      </div>
+      <div id="q-warning" role="status">{{ warning }}</div>
+    </div>
+  </section>
+  {% if not blocked and not allowed %}
+    <div class="tenant-note" role="status">暂未获得新增节点的权限。如需开通，请联系管理员。</div>
+  {% endif %}
+  {% macro subscription_button() -%}
+    <button type="button" class="btn-sm tenant-subscribe" aria-haspopup="dialog" aria-controls="subscription-modal" onclick="openSubscription(this)">{{ icon('copy') }}复制订阅</button>
+  {%- endmacro %}
+  {% macro node_card(kind, title, n) %}
+    {% set vless = kind=='vless' %}
+    {% set key = n.port if vless else n.id %}
+    {% set name = (n.remark if vless else n.name) or (title ~ ' ' ~ n.port) %}
+    {% set active = n.enabled|default(true) and not blocked %}
+    <article data-node="{{ key }}" class="node-card{{ '' if active else ' paused' }}">
+      <div class="node-header">
+        <span class="protocol-icon">{{ icon(kind,22) }}</span>
+        <div class="node-identity">
+          <h3>{{ name }}</h3>
+          <div>{{ title }} · {{ 'TCP' if vless else 'UDP' }} {{ n.port }}</div>
+        </div>
+        <div class="row-state">{% if active %}<span class="tag status-run">运行中</span>{% else %}<span class="tag status-pause">已暂停</span>{% endif %}</div>
+      </div>
+      <div class="node-usage" data-label="已用流量">本期已用<strong class="traffic-used">{{ human(used_bytes(n)) }}</strong></div>
+      <div class="node-tools">
+        <button type="button" data-l="{{ n.link }}" onclick="copyText(this.dataset.l,'已复制链接')">{{ icon('link',16) }}复制链接</button>
+        <button type="button" data-l="{{ n.link }}" data-name="{{ name }}" onclick="showQR(this.dataset.l,this.dataset.name)">{{ icon('qr',16) }}二维码</button>
+        <button type="button" class="node-more" aria-label="更多操作 · {{ name }}" aria-expanded="false" aria-controls="tools-{{ kind }}-{{ key }}" onclick="toggleTools(this)">{{ icon('more',21) }}</button>
+      </div>
+      <div class="node-extra" id="tools-{{ kind }}-{{ key }}" hidden>
+        <div class="node-parameters">
+          <span>安全 · 网络</span><span>{% if vless %}{{ 'REALITY' if n.security=='reality' else ('TLS' if n.security=='tls' else '无') }} · {{ n.network|default('tcp',true)|upper }}{% else %}TLS · UDP{% endif %}</span>
+          <span>SNI</span><span>{{ n.sni or '—' }}</span>
+        </div>
+        <div class="node-commands">
+          <button type="button" class="btn-sm-reset" data-key="{{ key }}" onclick="copyYaml('{{ kind }}',this.dataset.key)">导出 YAML</button>
+          <button type="button" class="btn-sm-reset" data-key="{{ key }}" data-secret="{{ n.uuid if vless else n.password }}" onclick="openSetSecret('{{ kind }}',this.dataset.key,this.dataset.secret)">修改{{ ' UUID' if vless else '密码' }}</button>
+          <button type="button" class="btn-sm{{ '-warn' if active else '-resume' }}" data-enabled="{{ 1 if active else 0 }}" data-toggle="{{ P }}/toggle/{{ kind }}/{{ key }}" onclick="postToggle(this,this.dataset.toggle)"{% if blocked %} disabled{% endif %}>{{ '暂停' if active else '恢复' }}</button>
+          <form method="post" action="{{ P }}/del/{{ kind }}/{{ key }}" data-confirm="确定删除节点「{{ name }}」？"><button type="submit" class="btn-sm-danger">删除</button></form>
+        </div>
+      </div>
+    </article>
+  {% endmacro %}
+  <div class="tenant-nodes">
+    {% for kind, title, modal in [('vless','VLESS-REALITY','addVlessModal'), ('hy2','Hysteria2','addHy2Modal')] if kind in allowed or t[kind] %}
+      {% set count = t[kind]|length %}
+      <section class="protocol-group" id="{{ kind }}-panel">
+        <div class="protocol-header">
+          <h2 class="node-heading">{{ title }}<span class="count" title="已有节点 / 数量上限">{{ count }} / {{ limits[kind] }}</span></h2>
+          <div class="node-actions">
+            {{ subscription_button() }}
+            {% if kind in installable %}<button type="button" class="node-add" onclick="openAdd('{{ modal }}')">{{ icon('plus',17) }}添加节点</button>
+            {% elif kind in allowed %}<span class="node-limit">{{ '已超上限' if count > limits[kind] else ('已达上限' if limits[kind] else '禁止新增') }}</span>
+            {% elif not blocked %}<span class="node-limit">仅管理已有节点</span>{% endif %}
+          </div>
+        </div>
+        <div class="node-list">
+          {% for n in t[kind] %}{{ node_card(kind, title, n) }}
+          {% else %}<div class="empty-state">暂无 {{ title }} 节点</div>{% endfor %}
+        </div>
+      </section>
+    {% else %}
+      <section class="protocol-group">{{ subscription_button() }}<h2>我的节点</h2><div class="empty-state">暂无节点</div></section>
+    {% endfor %}
+  </div>
+  <footer class="tenant-footer">{{ tenant_name }} · 租户面板 · {{ version }}</footer>
+{% macro port_field(kind, id, label) %}
+  {% set lo, hi = ports[kind] %}
+  <div class="full"><label for="{{ id }}">{{ label }}（21000–21999 或 30000–30999）</label><input type="number" inputmode="numeric" name="port" id="{{ id }}" min="21000" max="30999" data-lo="{{ lo }}" data-hi="{{ hi }}" required></div>
+{% endmacro %}
+{% if 'vless' in installable %}
+<div class="modal-backdrop" id="addVlessModal" role="dialog" aria-modal="true" aria-label="添加 VLESS-REALITY 节点"><div class="modal-box" style="width:520px;">
+  <h3>添加 VLESS-REALITY 节点</h3>
+  <form method="post" action="{{ P }}/add/vless">
+    <div class="form-grid">
+      <div class="full"><label for="avl-remark">节点名称</label><input type="text" name="remark" id="avl-remark" required autocomplete="off" placeholder="VLESS-REALITY 1"></div>
+      {{ port_field('vless', 'avl-port', 'TCP 端口') }}
+      <div class="full"><label for="avl-sni">域名 / SNI</label>
+        <div style="display:flex;gap:8px;">
+          <input type="text" name="sni" id="avl-sni" autocomplete="off" placeholder="www.amazon.com" style="flex:1;min-width:0;">
+          <button type="button" class="btn-sm-reset" onclick="document.getElementById('avl-sni').value=rndSite()" style="flex-shrink:0;margin-top:0;">换</button>
+        </div>
+      </div>
+    </div>
+    <div class="hint" style="margin-top:10px;">添加时自动生成 REALITY 密钥和 UUID。</div>
+    <div class="modal-actions" style="margin-top:16px;"><button type="button" class="btn-cancel" onclick="closeModal('addVlessModal')">取消</button><button type="submit" class="btn-sm">添加节点</button></div>
+  </form>
+</div></div>
+{% endif %}
+
+{% if 'hy2' in installable %}
+<div class="modal-backdrop" id="addHy2Modal" role="dialog" aria-modal="true" aria-label="添加 Hysteria2 节点"><div class="modal-box" style="width:520px;">
+  <h3>添加 Hysteria2 节点</h3>
+  <form method="post" action="{{ P }}/add/hy2">
+    <div class="form-grid">
+      <div class="full"><label for="ahy-name">节点名称</label><input type="text" name="name" id="ahy-name" required autocomplete="off" placeholder="hy21"></div>
+      {{ port_field('hy2', 'ahy-port', 'UDP 端口') }}
+      <div class="full"><label for="ahy-sni">域名 / SNI</label>
+        <div style="display:flex;gap:8px;">
+          <input type="text" name="sni" id="ahy-sni" autocomplete="off" placeholder="www.amazon.com" style="flex:1;min-width:0;">
+          <button type="button" class="btn-sm-reset" onclick="document.getElementById('ahy-sni').value=rndSite()" style="flex-shrink:0;margin-top:0;">换</button>
+        </div>
+      </div>
+    </div>
+    <div class="hint" style="margin-top:10px;">节点使用自签证书。</div>
+    <div class="modal-actions" style="margin-top:16px;"><button type="button" class="btn-cancel" onclick="closeModal('addHy2Modal')">取消</button><button type="submit" class="btn-sm">添加节点</button></div>
+  </form>
+</div></div>
+{% endif %}
+
+</main>
+
+<!--SUBSCRIPTION_DIALOG-->
+
+<div class="modal-backdrop" id="secretModal" role="dialog" aria-modal="true" aria-labelledby="ssTitle"><div class="modal-box" style="width:480px;">
+  <h3 id="ssTitle">修改 UUID / 密码</h3>
+  <form method="post" id="ssForm">
+    <div class="form-grid">
+      <div class="full"><label for="ss-pass">新 UUID / 密码</label>
+        <div style="display:flex;gap:8px;">
+          <input type="text" name="newpass" id="ss-pass" required autocomplete="off" spellcheck="false" style="flex:1;min-width:0;font-family:'SFMono-Regular',Consolas,monospace;">
+          <button type="button" class="btn-sm-reset" onclick="genSecret()" style="flex-shrink:0;margin-top:0;">生成</button>
+        </div>
+      </div>
+    </div>
+    <div class="hint" style="margin-top:10px;" id="ssHint"></div>
+    <div class="modal-actions" style="margin-top:16px;"><button type="button" class="btn-cancel" onclick="closeModal('secretModal')">取消</button><button type="submit" class="btn-sm">确认修改</button></div>
+  </form>
+</div></div>
+
+<div class="modal-backdrop" id="qrModal" role="dialog" aria-modal="true" aria-labelledby="qrTitle"><div class="modal-box" style="width:380px;text-align:center;">
+  <h3 id="qrTitle" style="text-align:left;">节点二维码</h3>
+  <div id="qrBox" style="display:flex;justify-content:center;align-items:center;padding:8px 0;min-height:220px;"></div>
+  <div class="mono" id="qrLink"></div>
+  <div class="modal-actions" style="margin-top:16px;"><button type="button" class="btn-cancel" onclick="closeModal('qrModal')">关闭</button></div>
+</div></div>
+
+<script>
+const P = {{ P|tojson }};
+const SITES = {{ sites|tojson }};
+let trafficInterval = {{ interval|tojson }};
+</script>
+<script>/*TENANT_JS*/</script>
+<script>/*SUBSCRIPTION_JS*/</script>
+</body></html>

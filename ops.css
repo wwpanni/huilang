@@ -1,0 +1,196 @@
+/* Authenticated operations views. The firewall lives inside .wrap, the rest beside it. */
+:is(.ops-panel,#fw-panel) {
+  --ops-pad:21px;
+  --ops-ok:#087967;
+  --ops-warn-bg:#fff5e5;
+  --ops-ok-bg:#e3f8f1;
+  overflow-wrap:anywhere;
+}
+html.dark :is(.ops-panel,#fw-panel) {
+  --ops-ok:#64e0c4;
+  --ops-warn-bg:#422f1f;
+  --ops-ok-bg:#153e37;
+}
+:is(.ops-panel,#fw-panel) .panel-head { justify-content:flex-start; gap:10px; }
+:is(.ops-panel,#fw-panel) .panel-head .count:empty { display:none; }
+:is(.ops-panel,#fw-panel) :is(.ops-note,.ops-bar) { padding-inline:var(--ops-pad); }
+:is(.ops-panel,#fw-panel) .ops-note { font-size:12.5px; line-height:1.7; padding-block:11px; }
+:is(.ops-panel,#fw-panel) .ops-warning { color:var(--warn); background:var(--ops-warn-bg); }
+:is(.ops-panel,#fw-panel) .ops-note:empty { display:none; }
+:is(.ops-panel,#fw-panel) .tab-strip {
+  padding:9px var(--ops-pad); gap:5px; border-color:var(--line); background:var(--surface);
+}
+:is(.ops-panel,#fw-panel) .tab-strip button {
+  padding:7px 14px; border:0; border-radius:9px; min-height:36px; font-weight:540;
+}
+:is(.ops-panel,#fw-panel) .tab-strip button:hover { background:var(--wash); color:var(--ink); }
+:is(.ops-panel,#fw-panel) .tab-strip button[aria-pressed=true] {
+  background:var(--tint); color:var(--accent); font-weight:620;
+}
+:is(.ops-panel,#fw-panel) .empty-state { padding:34px 20px; line-height:1.75; text-align:center; }
+:is(.ops-panel,#fw-panel) :is(.ops-bar,.ops-actions) > * { min-width:0; max-width:100%; }
+:is(.ops-panel,#fw-panel) .ops-bar a { font-weight:530; font-size:13px; }
+:is(.ops-panel,#fw-panel) .ops-bar a:hover { text-decoration:underline; }
+
+/* Counters describe the complete response, before local text/category filtering. */
+.ops-metrics {
+  display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px;
+  padding:18px var(--ops-pad); background:var(--surface);
+}
+.ops-metric {
+  display:flex; flex-direction:column; align-items:flex-start; gap:7px;
+  padding:15px 17px; background:var(--surface); border:1px solid var(--line);
+  border-radius:12px; box-shadow:var(--shadow); font-size:13px;
+}
+.ops-metric span { color:var(--muted); font-weight:500; }
+.ops-metric strong { font-size:clamp(19px,1.6vw,24px); line-height:1.35; font-weight:660; }
+.ops-badge {
+  display:inline-flex; align-items:center; gap:6px; padding:4px 10px; line-height:1.5;
+  border-radius:17px; background:var(--wash); color:var(--muted); font-size:12px;
+  white-space:nowrap; font-weight:550;
+}
+.ops-badge::before { content:''; width:6px; height:6px; border-radius:50%; background:currentColor; }
+:is(.ops-metric,.ops-badge)[data-tone=ok] { color:var(--ops-ok); }
+:is(.ops-metric,.ops-badge)[data-tone=active] { color:var(--accent); }
+:is(.ops-metric,.ops-badge)[data-tone=danger] { color:var(--danger); }
+:is(.ops-metric,.ops-badge)[data-tone=warn] { color:var(--warn); }
+.ops-badge[data-tone=ok] { background:var(--ops-ok-bg); }
+.ops-badge[data-tone=active] { background:var(--tint); }
+.ops-badge[data-tone=danger] { background:var(--danger-bg); }
+.ops-badge[data-tone=warn] { background:var(--ops-warn-bg); }
+.ops-filter {
+  display:flex; gap:10px; flex-wrap:wrap; align-items:center;
+  padding:14px var(--ops-pad); border-bottom:1px solid var(--line);
+}
+.ops-filter :is(input,select) {
+  padding:8px 11px; min-height:38px; min-width:0; max-width:100%;
+  background:var(--surface); border:1px solid var(--edge); color:var(--ink); border-radius:9px;
+}
+.ops-filter input { flex:1 1 230px; max-width:340px; }
+.ops-filter select { flex:0 1 160px; }
+.ops-filter :is(input,select):focus { border-color:var(--accent); box-shadow:0 0 0 3px var(--glow); }
+.ops-matches { margin-left:auto; font-size:12px; line-height:1.6; color:var(--muted); }
+.ops-table :is(th,td) { line-height:1.55; overflow-wrap:anywhere; }
+.ops-table .ops-actions { gap:7px; }
+#access-results td:first-child, #guard-bans td:first-child, #fw-body .ops-table td:first-child {
+  letter-spacing:.02em; font-variant-numeric:tabular-nums;
+}
+
+/* Quick operations are separate from scheduled jobs and their history. */
+.ops-quick {
+  display:grid; align-items:start; grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);
+  gap:15px; padding:18px var(--ops-pad); border-bottom:1px solid var(--line);
+}
+.ops-quick .install-card {
+  min-width:0; display:grid; grid-template-columns:minmax(0,1fr); gap:15px;
+  padding:17px; border:1px solid var(--line); border-radius:13px; height:100%;
+  align-content:space-between;
+}
+.ops-service { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:9px; }
+.ops-service strong { font-size:15px; font-weight:630; }
+.ops-service .tag { margin:0; }
+.ops-quick #cert-actions button { flex:1 0 auto; white-space:normal; }
+.ops-quick details { margin-top:8px; font-size:13px; }
+.ops-quick summary { width:fit-content; cursor:pointer; color:var(--accent); }
+.ops-quick p { overflow-wrap:anywhere; }
+#cert-log { background:var(--wash); border:1px solid var(--line); }
+#cert-log p { font:12px/1.6 ui-monospace,monospace; }
+#cert-message.cert-error { color:var(--danger); }
+#guard-controls a { margin-left:auto; }
+#guard-controls .ops-install-link {
+  margin:0; padding:10px 15px; color:var(--accent); background:var(--tint); border-radius:9px;
+}
+#guard-ban, #fw-block { background:var(--wash); }
+#fw-activation { background:var(--ops-warn-bg); }
+#fw-activation .ops-copy strong { color:var(--warn); }
+#fw-panel .fw-add { padding:16px var(--ops-pad); background:var(--wash); border-color:var(--line); }
+#fw-panel .fw-cmt-input::placeholder { color:var(--muted); }
+#fw-panel .fw-cmt-input:is(:focus,:hover) { color:var(--ink); background:var(--surface); border-color:var(--accent); }
+#fw-panel .fw-table .mono { color:var(--ink); }
+#fw-panel .fw-cmt-cell { min-width:0; }
+#fw-panel .fw-cmt-wrap { vertical-align:middle; }
+#fw-panel .fw-cmt-acts button { padding:0; }
+#fw-panel .fw-add .hint { flex-basis:100%; margin-inline:0; }
+#disk-volumes { padding:18px var(--ops-pad); }
+#disk-panel .disk-volume { border:1px solid var(--line); border-radius:12px; background:var(--surface); }
+#disk-panel .disk-volume .tenant-gauge { background:var(--line); border-radius:6px; }
+#disk-panel .disk-volume .tenant-gauge span { background:var(--meter); }
+#disk-panel .disk-volume b { font-size:18px; }
+#disk-panel .disk-volume[data-level] > strong { color:var(--warn); }
+#disk-panel .disk-volume[data-level='0'] b { color:var(--ops-ok); }
+#disk-panel :is([data-level='1'],[data-level='2']) b { color:var(--warn); }
+#disk-panel :is([data-level='3'],[data-level='4']) b { color:var(--danger); }
+#disk-panel .disk-check:has(:disabled) { color:var(--muted); cursor:not-allowed; }
+#disk-panel .install-card { background:var(--wash); border-bottom:0; }
+#disk-estimate { font-size:15px; }
+:is(#disk-policy,#config-form) .settings-card { padding:14px 18px 18px; border-radius:12px; }
+:is(#disk-policy,#config-form) .settings-preview { color:var(--accent); background:var(--tint); border-radius:9px; }
+:is(#disk-policy,#config-form) legend { padding-inline:8px; }
+
+@media (min-width:961px) {
+  .ops-table :is(th,td):first-child { padding-left:var(--ops-pad); }
+  .ops-table :is(th,td):last-child { padding-right:var(--ops-pad); }
+  .ops-table td { font-size:13.5px; padding-block:14px; }
+  #task-results td:first-child { min-width:135px; }
+  #task-results td[data-label='状态'] { min-width:118px; }
+  #task-results .ops-actions { min-width:136px; }
+  #fw-body, #task-results, #access-results { overflow-x:auto; }
+  #fw-panel .fw-cmt-cell { min-width:162px; }
+  #fw-panel .fw-table th:last-child { min-width:94px; }
+}
+@media (max-width:1100px) {
+  .ops-metrics { gap:9px; }
+  .ops-metric { padding:13px; }
+  .ops-quick { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@media (max-width:960px) {
+  :is(.ops-panel,#fw-panel) { --ops-pad:14px; }
+  :is(.ops-panel,#fw-panel) .tab-strip { justify-content:flex-start; gap:4px; }
+  :is(.ops-panel,#fw-panel) .tab-strip button { flex:1 1 auto; padding:8px; min-height:42px; }
+  .ops-filter :is(select,input) { min-height:44px; font-size:16px; }
+  .ops-filter input { max-width:none; }
+  .ops-metrics, #disk-volumes, .ops-quick { padding-block:14px; }
+  :is(.ops-panel,#fw-panel) :is(.ops-table,.fw-table) tbody {
+    padding:12px; grid-template-columns:repeat(auto-fit,minmax(min(328px,100%),1fr)); gap:11px;
+    background:var(--wash);
+  }
+  :is(.ops-panel,#fw-panel) :is(.ops-table,.fw-table) tbody tr {
+    border:1px solid var(--line); background:var(--surface); border-radius:12px;
+    box-shadow:var(--shadow); padding:13px; row-gap:9px;
+  }
+  .ops-table td[data-label]::before { font-size:12px; }
+  .ops-table td .ops-actions { border-top:1px solid var(--line); padding-top:10px; }
+  #access-results .ops-table td:first-child { font-size:14px; }
+  #fw-panel .fw-table tr td:nth-child(3) { max-width:7em; }
+  #guard-controls a { margin-left:0; }
+}
+@media (max-width:680px) {
+  .ops-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .ops-metric { gap:4px; font-size:12px; }
+  .ops-metric strong { font-size:18px; }
+  .ops-quick { grid-template-columns:minmax(0,1fr); }
+  .ops-quick .install-card { height:auto; padding:14px; gap:10px; }
+  .ops-quick .ops-actions { gap:8px; }
+  #guard-controls button { flex:auto; }
+  #guard-ban :is(input,select), #fw-block input { flex:1 1 100%; width:100%; }
+  #guard-ban button { flex:1; }
+  #fw-tabs.tab-strip { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); padding-inline:9px; }
+  #fw-tabs.tab-strip button { padding-inline:2px; font-size:13px; }
+  .ops-filter { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; }
+  .ops-filter input { grid-column:1 / -1; width:100%; }
+  .ops-filter select { width:100%; }
+  .ops-matches { grid-column:2; }
+  :is(#disk-policy,#config-form) .settings-card { padding-inline:13px; }
+}
+@media (max-width:400px) {
+  :is(.ops-panel,#fw-panel) { --ops-pad:11px; }
+  :is(.ops-panel,#fw-panel) .panel-head { gap:7px; }
+  :is(#tasks-panel,#disk-panel) .panel-head .ph-actions { flex-basis:100%; }
+  :is(#tasks-panel,#disk-panel) .ph-actions button { flex:1; }
+  .ops-metric { padding:11px; }
+  .ops-metric strong { font-size:17px; }
+  #fw-panel .fw-table tbody tr { padding:10px; }
+  #fw-panel .fw-table tr td:nth-child(3) { max-width:5.5em; }
+  .ops-quick .ops-actions button, .ops-quick #cert-actions button { flex:1 1 42%; }
+  :is(.ops-panel,#fw-panel) .tab-strip button { padding-inline:4px; }
+}

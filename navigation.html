@@ -1,0 +1,40 @@
+<aside id="sidebar" aria-label="侧边栏">
+  <a class="side-brand" href="#home" aria-label="HuiLang 首页"><!--BRAND--><span>HuiLang</span></a>
+  <nav aria-label="功能导航"></nav>
+  <svg class="side-tide" viewBox="0 0 218 124" preserveAspectRatio="none" aria-hidden="true">
+    {% for i in range(18) %}<path d="M-14 {{ 66+3*i }} C 62 {{ 12+4*i }} 86 {{ 136-i }} 149 {{ 70+2*i }} S 206 {{ 14+5*i }} 252 {{ 34-i*3 }}"/>{% endfor %}
+  </svg>
+  <div class="side-footer">
+    <button type="button" class="version-entry" id="panel-version" title="查看版本与更新日志" aria-haspopup="dialog" aria-controls="update-dialog">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10"/></svg>
+      <span>{{ version }}</span>
+    </button>
+  </div>
+</aside>
+<button type="button" id="menu-shade" aria-label="关闭导航" tabindex="-1"></button>
+<header class="topbar">
+  <button type="button" class="menu-toggle" aria-label="打开导航" aria-controls="sidebar" aria-expanded="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg>
+  </button>
+  <button id="collapse-nav" type="button" title="收起导航" aria-label="收起导航" aria-expanded="true" aria-controls="sidebar">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 19h18M11 12h10M7 9l-3 3 3 3"/></svg>
+  </button>
+  <div class="brand" id="page-title">工作台</div>
+  <button type="button" id="zone-open" class="header-time" title="服务器时间和时间同步 · 修改时区" aria-haspopup="dialog" aria-controls="zone-dialog" onclick="openZoneDialog()">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+    <span id="sv-time">{{ last_update or '—' }}</span><span id="sv-zone">{{ server_zone }}</span>
+    <span id="sv-sync">读取中…</span><span class="zone-link">修改时区</span>
+  </button>
+  <div class="top-actions">
+    <button type="button" id="themeBtn" aria-label="外观"></button>
+    <details id="account-menu">
+      <summary aria-label="管理员账号菜单"><b aria-hidden="true">{{ (panel_username or 'A')[0]|upper }}</b><span>{{ panel_username or '管理员' }}</span></summary>
+      <div class="account-options">
+        <strong>{{ panel_username or '管理员' }}</strong>
+        <button type="button" onclick="openPwModal()">修改账号</button>
+        <button type="button" class="version-entry" aria-haspopup="dialog" aria-controls="update-dialog">版本与更新 · {{ version }}</button>
+        <a class="logout-link" href="{{ url_for('panel.logout') }}">退出登录</a>
+      </div>
+    </details>
+  </div>
+</header>

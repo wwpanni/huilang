@@ -530,379 +530,28 @@ LOGIN_LOCK_PATH = "/usr/local/etc/xray/login_lock.json"
 LOGIN_LOCK_FAIL_LIMIT = 3
 LOGIN_LOCK_SECONDS = 6 * 3600
 
-BASE_CSS = """
-* { box-sizing: border-box; }
-body {
-  font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  background: #f0f2f5;
-  color: #1f2329;
-  margin: 0;
-}
-a { color: #2f6fed; text-decoration: none; }
-.topbar {
-  background: #fff;
-  border-bottom: 1px solid #e5e8ec;
-  padding: 14px 28px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.topbar .brand {
-  font-size: 16px;
-  font-weight: 600;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.brand .logo {
-  width: 26px; height: 26px;
-  border-radius: 6px;
-  background: linear-gradient(135deg,#2f6fed,#5b8def);
-  display: inline-block;
-}
-.logout-link { font-size: 13px; color: #8a929e; }
-.logout-link:hover { color: #2f6fed; }
-
-.wrap { max-width: 1320px; margin: 24px auto; padding: 0 20px 40px; }
-
-.panel {
-  background: #fff; border-radius: 10px; border: 1px solid #eceff2;
-  margin-bottom: 20px; overflow: hidden;
-}
-.panel-head {
-  padding: 14px 20px; border-bottom: 1px solid #eceff2;
-  font-size: 14px; font-weight: 600; color: #1f2329;
-  display: flex; align-items: center; justify-content: space-between;
-  gap: 8px; flex-wrap: wrap;
-}
-.panel-head .count {
-  font-size: 12px; font-weight: 500; color: #2f6fed;
-  background: #eaf1fe; padding: 2px 9px; border-radius: 10px;
-}
-.ph-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
-#allowlist-hint .hint { padding: 0 20px 14px; font-size: 13px; color: #5a6472; }
-.fw-add {
-  padding: 14px 20px; border-top: 1px solid #eceff2;
-  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-}
-.fw-add input, .fw-add select { padding: 7px 10px; border: 1px solid #dfe3e8; border-radius: 6px; }
-#fw-port { width: 120px; }
-#fw-ip { width: 150px; }
-.btn-sm {
-  font-size: 12.5px; padding: 6px 14px; border-radius: 6px;
-  background: #2f6fed; color: #fff; border: none; cursor: pointer; font-weight: 500;
-}
-.btn-sm:hover { background: #2760d6; }
-.btn-sm-warn {
-  font-size: 12px; padding: 5px 10px; border-radius: 6px;
-  background: #fff3e0; color: #c67c00; border: 1px solid #f6dfb8; cursor: pointer; font-weight: 500;
-}
-.btn-sm-warn:hover { background: #fbe6c4; }
-.btn-sm-resume {
-  font-size: 12px; padding: 5px 10px; border-radius: 6px;
-  background: #e8f7ee; color: #1a9d55; border: 1px solid #c8ecd6; cursor: pointer; font-weight: 500;
-}
-.btn-sm-resume:hover { background: #d3f0de; }
-.btn-sm-danger {
-  font-size: 12px; padding: 5px 10px; border-radius: 6px;
-  background: #fdecec; color: #d9414a; border: 1px solid #f7cfd2; cursor: pointer; font-weight: 500;
-}
-.btn-sm-danger:hover { background: #fbdadb; }
-.btn-sm-reset {
-  font-size: 12px; padding: 5px 10px; border-radius: 6px;
-  background: #eef1f5; color: #4a5361; border: 1px solid #dde2e8; cursor: pointer; font-weight: 500;
-}
-.btn-sm-reset:hover { background: #e2e6eb; }
-.row-actions { display: flex; gap: 6px; flex-wrap: wrap; }
-
-/* ufw 备注列：紧凑的行内输入框，聚焦后右侧浮出 ✓ / × */
-.fw-src-cell { white-space: nowrap; }
-.fw-cmt-cell { padding: 8px 12px 8px 10px; }
-.fw-cmt-wrap { display: inline-flex; align-items: center; gap: 4px; width: 100%; max-width: 210px; }
-.fw-cmt-input {
-  flex: 1 1 auto; min-width: 0; height: 24px; padding: 0 6px;
-  font-size: 12px; line-height: 22px; box-sizing: border-box;
-  border: 1px solid transparent; border-radius: 4px; background: transparent;
-  color: #4a5361; font-family: inherit;
-}
-.fw-cmt-input::placeholder { color: #cbd1d8; }
-.fw-cmt-input:hover { border-color: #e4e8ec; background: #fafbfc; }
-.fw-cmt-input:focus {
-  outline: none; border-color: #2f6fed; background: #fff;
-  box-shadow: 0 0 0 2px rgba(47,111,237,0.12);
-}
-.fw-cmt-acts { display: none; gap: 3px; flex: none; }
-.fw-cmt-wrap.editing .fw-cmt-acts { display: inline-flex; }
-.fw-cmt-ok, .fw-cmt-cancel {
-  width: 18px; height: 18px; border-radius: 4px; border: 1px solid #dde2e8;
-  background: #fff; cursor: pointer; font-size: 11px; line-height: 1; padding: 0;
-  display: inline-flex; align-items: center; justify-content: center;
-  font-family: inherit;
-}
-.fw-cmt-ok { color: #1a9d55; border-color: #c8ecd6; background: #e8f7ee; }
-.fw-cmt-ok:hover { background: #d3f0de; }
-.fw-cmt-cancel { color: #d9414a; border-color: #f7cfd2; background: #fdecec; }
-.fw-cmt-cancel:hover { background: #fbdadb; }
-.fw-cmt-na { color: var(--muted); font-size: 12px; }
-.fw-node-label { display: block; white-space: normal; overflow-wrap: anywhere; font-size: 12px; line-height: 1.55; }
-.fw-node-label strong { display: block; color: var(--muted); font-weight: 500; }
-.fw-cmt-wrap.has-node:not(.editing) { position: relative; }
-.fw-cmt-wrap.has-node:not(.editing) input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: text; }
-.fw-cmt-wrap.editing .fw-node-label { display: none; }
-html.dark .fw-cmt-input { color: #c9d1db; }
-html.dark .fw-cmt-input:hover { background: #1f242b; border-color: #2a2f37; }
-html.dark .fw-cmt-input:focus { background: #111417; border-color: #2f6fed; }
-html.dark .fw-cmt-ok { background: #1e3328; color: #5fd08c; border-color: #2c4a39; }
-html.dark .fw-cmt-cancel { background: #382126; color: #ef7d84; border-color: #503036; }
-
-table { width: 100%; border-collapse: collapse; }
-th {
-  text-align: left; font-size: 12px; color: #8a929e; font-weight: 500;
-  padding: 10px 20px; background: #fafbfc; border-bottom: 1px solid #eceff2;
-}
-td {
-  padding: 12px 20px; font-size: 13px; border-bottom: 1px solid #f2f4f6;
-  color: #1f2329;
-}
-tr:last-child td { border-bottom: none; }
-tr:hover td { background: #fafbfc; }
-tr.paused td { opacity: 0.55; }
-
-.mono { font-family: "SFMono-Regular", Consolas, monospace; font-size: 12.5px; color: #4a5361; }
-.tag {
-  display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 4px;
-  background: #eaf1fe; color: #2f6fed; font-weight: 500; margin: 2px 3px 2px 0;
-}
-.tag.status-run { background: #e8f7ee; color: #1a9d55; }
-.tag.status-pause { background: #fdecec; color: #d9414a; }
-.tag-vless { background: #eaf1fe; color: #2f6fed; }
-.tag-hy2 { background: #f6ecfe; color: #8b3dd4; }
-.node-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.node-chip {
-  display: inline-flex; align-items: center; gap: 4px;
-  background: #f3f5f7; border: 1px solid #e4e8ec; border-radius: 999px;
-  padding: 2px 8px; font-size: 11.5px; color: #3c434c; white-space: nowrap;
-}
-.node-chip.chip-protected { background: #fdf6e3; border-color: #f1e2b6; color: #9a7b1f; }
-.chip-x {
-  border: 0; background: transparent; color: #98a1ab; cursor: pointer;
-  font-size: 13px; line-height: 1; padding: 0 1px;
-}
-.chip-x:hover:not(:disabled) { color: #d9414a; }
-.chip-x:disabled { color: #c8cdd3; cursor: not-allowed; }
-.modal-sub-label { font-size: 12px; color: #8a929e; margin-bottom: 6px; }
-.badge-flow { font-size: 11px; color: #6b7280; }
-.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
-.form-grid .full { grid-column: 1 / -1; }
-.form-grid label { font-size: 12px; color: #8a929e; display: block; margin-bottom: 4px; }
-.form-grid input, .form-grid select {
-  width: 100%; padding: 7px 10px; font-size: 13px;
-  border: 1px solid #dfe3e8; border-radius: 6px; background: #fff; color: #1f2329;
-}
-.form-grid input:focus, .form-grid select:focus { outline: none; border-color: #2f6fed; }
-.form-grid .hint { font-size: 11px; color: #b0b6bd; margin-top: 3px; }
-.hidden { display: none !important; }
-pre.raw-json { white-space: pre-wrap; word-break: break-all; }
-.traffic-up { color: #1a9d55; font-size: 12px; }
-.traffic-down { color: #2f6fed; font-size: 12px; }
-
-.kv-grid { display: grid; grid-template-columns: 1fr 1fr; }
-.kv-grid .kv { padding: 12px 20px; border-bottom: 1px solid #f2f4f6; font-size: 13px; }
-.kv .k { color: #8a929e; font-size: 12px; margin-bottom: 3px; }
-.kv .v { color: #1f2329; font-weight: 500; }
-
-.footer-note { text-align: center; font-size: 12px; color: #b0b6bd; margin-top: 8px; }
-
-.login-shell {
-  min-height: 100vh; display: flex; align-items: center; justify-content: center;
-  background: #f0f2f5;
-}
-.login-card {
-  background: #fff; border-radius: 12px; padding: 36px 32px;
-  width: 320px; border: 1px solid #eceff2;
-  box-shadow: 0 4px 24px rgba(20,30,50,0.06);
-}
-.login-card .logo { width: 40px; height: 40px; border-radius: 9px;
-  background: linear-gradient(135deg,#2f6fed,#5b8def); margin: 0 auto 14px; }
-.login-card h2 { text-align: center; font-size: 17px; margin: 0 0 22px; color: #1f2329; }
-.field-label { font-size: 12px; color: #8a929e; margin-bottom: 6px; display: block; }
-.field { margin-bottom: 16px; }
-input[type=text], input[type=password] {
-  width: 100%; padding: 9px 12px; font-size: 14px;
-  border: 1px solid #dfe3e8; border-radius: 7px; background: #fff; color: #1f2329;
-}
-input[type=text]:focus, input[type=password]:focus {
-  outline: none; border-color: #2f6fed; box-shadow: 0 0 0 3px rgba(47,111,237,0.12);
-}
-.btn-primary {
-  width: 100%; padding: 10px; border: none; border-radius: 7px;
-  background: #2f6fed; color: #fff; font-size: 14px; font-weight: 500; cursor: pointer;
-  margin-top: 4px;
-}
-.btn-primary:hover { background: #2760d6; }
-.login-err {
-  background: #fdecec; color: #d9414a; font-size: 12.5px;
-  padding: 8px 12px; border-radius: 6px; margin-bottom: 16px; text-align: center;
-}
-.empty-state { padding: 32px 20px; text-align: center; color: #8a929e; font-size: 13px; }
-.flash-msg {
-  padding: 12px 16px; border-radius: 8px; font-size: 13px; margin-bottom: 16px;
-  line-height: 1.7;
-}
-.flash-msg.ok { background: #e8f7ee; color: #1a9d55; }
-.flash-msg.err { background: #fdecec; color: #d9414a; }
-.flash-msg .mono { color: inherit; }
-#async-toast {
-  position: fixed; bottom: 28px; left: 50%; transform: translateX(-50%);
-  max-width: 640px; padding: 12px 18px; border-radius: 8px; font-size: 13px; white-space: pre-line;
-  line-height: 1.6; color: #1a9d55; background: #e8f7ee;
-  box-shadow: 0 6px 24px rgba(0,0,0,0.15); display: none; z-index: 90;
-}
-#async-toast.show { display: block; }
-#async-toast.err { color: #d9414a; background: #fdecec; }
-#async-toast .mono { color: inherit; }
-form.async-form.busy button { opacity: 0.5; pointer-events: none; }
-
-.modal-backdrop {
-  display: none; position: fixed; inset: 0; background: rgba(20,25,35,0.35);
-  align-items: center; justify-content: center; z-index: 50;
-}
-.modal-backdrop.open { display: flex; }
-.modal-box {
-  background: #fff; border-radius: 12px; padding: 24px 26px; width: 360px;
-  box-shadow: 0 8px 32px rgba(20,30,50,0.18);
-}
-.modal-box h3 { margin: 0 0 16px; font-size: 15px; color: #1f2329; }
-.an-sec-head { font-size: 12px; color: #8a929e; font-weight: 600; margin-bottom: 8px; }
-.node-check-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 20px; max-height: 260px; overflow-y: auto; }
-.node-check-item {
-  display: flex; align-items: center; gap: 10px; font-size: 13px;
-  padding: 8px 10px; border: 1px solid #eceff2; border-radius: 7px;
-}
-.node-check-item input { width: 15px; height: 15px; }
-.an-bound-item {
-  display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  font-size: 13px; padding: 8px 10px; border: 1px solid #eceff2; border-radius: 7px;
-}
-.an-bound-item .lbl { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.an-empty { font-size: 12px; color: #8a929e; padding: 6px 2px; }
-.unbind-btn {
-  font-size: 12px; padding: 3px 10px; border-radius: 5px; flex-shrink: 0; cursor: pointer;
-  background: #fdecec; color: #d33; border: 1px solid #f5c6c6; font-weight: 500;
-}
-.unbind-btn:disabled { background: #f5f6f7; color: #b9bfc7; border-color: #e4e6e8; cursor: not-allowed; }
-.modal-actions { display: flex; gap: 8px; justify-content: flex-end; }
-.btn-cancel {
-  font-size: 13px; padding: 8px 16px; border-radius: 6px;
-  background: #f1f2f4; color: #4a5361; border: none; cursor: pointer; font-weight: 500;
-}
-.btn-cancel:hover { background: #e2e6eb; }
-
-.sv-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px 24px; padding: 20px; }
-.sv-grid-lines { grid-template-columns: 1fr 1fr 1fr 1fr; padding: 0; }
-.sv-grid-lines .kv { padding: 14px 20px; border-bottom: 1px solid #f2f4f6; border-right: 1px solid #f2f4f6; margin: 0; }
-.sv-grid-lines .kv:nth-child(4n) { border-right: none; }
-.sv-grid-lines .kv:nth-last-child(-n+4) { border-bottom: none; }
-.sv-gauge-cell { text-align: center; }
-.gauge {
-  --p: 0; --c: #67C23A;
-  width: 108px; height: 108px; border-radius: 50%;
-  background: conic-gradient(var(--c) calc(var(--p) * 1%), #eef1f5 0);
-  display: flex; align-items: center; justify-content: center;
-  margin: 4px auto 12px; position: relative;
-}
-.gauge::before { content: ""; position: absolute; inset: 10px; background: #fff; border-radius: 50%; }
-.gauge span { position: relative; z-index: 1; font-size: 16px; font-weight: 600; color: #1f2329; }
-.gauge-label { font-size: 13px; color: #4a5361; }
-.gauge-label b { color: #1f2329; font-weight: 600; }
-.stat-inline { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
-.k .note { color: #b0b6bd; font-size: 11px; font-weight: 400; margin-left: 4px; }
-/* ===== Dark theme ===== */
-.theme-btn {
-  font-size: 13px; padding: 5px 10px; border-radius: 6px;
-  background: #eef1f5; color: #4a5361; border: 1px solid #dde2e8;
-  cursor: pointer; font-weight: 500; line-height: 1.4;
-}
-.theme-btn:hover { background: #e2e6eb; }
-html.dark body { background: #111417; color: #e6e9ee; }
-html.dark a { color: #6ea8ff; }
-html.dark .topbar { background: #1a1e24; border-bottom: 1px solid #2a2f37; }
-html.dark .brand .logo { filter: brightness(1.1); }
-html.dark .logout-link { color: #8b93a0; }
-html.dark .logout-link:hover { color: #6ea8ff; }
-html.dark .panel { background: #1a1e24; border: 1px solid #2a2f37; }
-html.dark .panel-head { border-bottom: 1px solid #2a2f37; color: #e6e9ee; }
-html.dark .panel-head .count { background: #23314a; color: #7faeff; }
-html.dark .btn-sm { background: #2f6fed; }
-html.dark .btn-sm:hover { background: #2760d6; }
-html.dark .btn-sm-warn { background: #3a3020; color: #e3b36a; border-color: #4d4028; }
-html.dark .btn-sm-resume { background: #1e3328; color: #5fd08c; border-color: #2c4a39; }
-html.dark .btn-sm-danger { background: #382126; color: #ef7d84; border-color: #503036; }
-html.dark .btn-sm-reset { background: #23272e; color: #b9c0ca; border-color: #343a44; }
-html.dark th {
-  background: #171a1f; color: #8b93a0; border-bottom: 1px solid #2a2f37;
-}
-html.dark td { color: #e6e9ee; border-bottom: 1px solid #24282f; }
-html.dark tr:hover td { background: #1f242b; }
-html.dark .mono { color: #9aa3af; }
-html.dark .tag { background: #23314a; color: #7faeff; }
-html.dark .tag.status-run { background: #1e3328; color: #5fd08c; }
-html.dark .tag.status-pause { background: #382126; color: #ef7d84; }
-html.dark .tag-vless { background: #23314a; color: #7faeff; }
-html.dark .tag-hy2 { background: #2c2440; color: #c08af0; }
-html.dark .node-chip { background: #20252c; border-color: #2e343d; color: #cdd4dd; }
-html.dark .node-chip.chip-protected { background: #332c19; border-color: #50421e; color: #d6b85a; }
-html.dark .chip-x { color: #78818d; }
-html.dark .modal-sub-label { color: #8b93a0; }
-html.dark .badge-flow { color: #8b93a0; }
-html.dark .form-grid label { color: #8b93a0; }
-html.dark .form-grid input, html.dark .form-grid select {
-  border-color: #343a44; background: #20252c; color: #e6e9ee;
-}
-html.dark .theme-btn { background: #23272e; color: #b9c0ca; border-color: #343a44; }
-html.dark .theme-btn:hover { background: #2c313a; }
-html.dark .empty-state { color: #8b93a0; }
-html.dark .gauge::before { background: #1a1e24; }
-html.dark .gauge span { color: #e6e9ee; }
-html.dark .gauge-label { color: #9aa3af; }
-html.dark .gauge-label b { color: #e6e9ee; }
-html.dark .k .note { color: #7a828d; }
-"""
-
 APP_DIR = Path(__file__).resolve().parent
-BASE_CSS += (APP_DIR / 'mobile.css').read_text(encoding='utf-8')
-SIDEBAR_JS = (APP_DIR / 'sidebar.js').read_text(encoding='utf-8')
-ADMIN_JS = (APP_DIR / 'admin.js').read_text(encoding='utf-8')
-SUBSCRIPTION_JS = (APP_DIR / 'subscriptions.js').read_text(encoding='utf-8')
-SUBSCRIPTION_DIALOG = (APP_DIR / 'subscriptions.html').read_text(encoding='utf-8')
-ADMIN_PAGES = (APP_DIR / 'admin.html').read_text(encoding='utf-8')
 
-LOGIN_HTML = """
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>HuiLang</title>
-<style>""" + BASE_CSS + r"""</style></head>
-<body>
-<div class="login-shell">
-  <div class="login-card">
-    <div class="logo"></div>
-    <h2>HuiLang 登录</h2>
-    {% if error %}<div class="login-err">{{ error }}</div>{% endif %}
-    <form method="post">
-      <div class="field">
-        <label class="field-label">用户名</label>
-        <input type="text" name="username" autocomplete="username">
-      </div>
-      <div class="field">
-        <label class="field-label">密码</label>
-        <input type="password" name="password" autocomplete="current-password">
-      </div>
-      <button class="btn-primary" type="submit">登 录</button>
-    </form>
-  </div>
-</div>
-</body></html>
-"""
+
+def _asset(name):
+    return (APP_DIR / name).read_text(encoding='utf-8')
+
+
+UI_CSS = _asset('ui.css')
+THEME_JS = _asset('theme.js')
+BRAND = _asset('brand.svg')
+BASE_CSS = (_asset('console.css') + _asset('mobile.css') + UI_CSS + _asset('navigation.css')
+            + _asset('overview.css') + _asset('lists.css') + _asset('ops.css'))
+LOGIN_HTML = _asset('login.html').replace('/*THEME_JS*/', THEME_JS).replace('<!--BRAND-->', BRAND)
+NAVIGATION = _asset('navigation.html').replace('<!--BRAND-->', BRAND)
+SIDEBAR_JS = _asset('sidebar.js')
+ADMIN_JS = _asset('admin.js')
+OVERVIEW_JS = _asset('overview.js')
+OVERVIEW = _asset('overview.html')
+LISTS_JS = _asset('lists.js')
+SUBSCRIPTION_JS = _asset('subscriptions.js')
+SUBSCRIPTION_DIALOG = _asset('subscriptions.html')
+ADMIN_PAGES = _asset('admin.html')
 
 QRLIB = r'''/**
  * Minified by jsDelivr using Terser v5.37.0.
@@ -915,7 +564,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
 
 METER_HTML = r"""
 {% macro meter(row, kind, key) -%}
-<td data-label="流量" class="usage-cell" data-meter="{{ kind }}" data-key="{{ key }}">
+<td data-label="流量" class="usage-cell" data-meter="{{ kind }}" data-key="{{ key }}" data-bytes="{{ row.total_bytes }}">
   <div><span class="traffic-up">↑ {{ row.up }}</span> <span class="traffic-down">↓ {{ row.down }}</span></div>
   <strong>合计 <span class="traffic-total">{{ row.total }}</span></strong>
 </td>
@@ -990,20 +639,11 @@ PANEL_HTML = METER_HTML + r"""
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>HuiLang</title>
+<script>""" + THEME_JS + r"""</script>
 <style>""" + BASE_CSS + r"""</style>
 <script>""" + QRLIB + r"""</script></head>
 <body class="console admin-console">
-<div class="topbar">
-  <button type="button" class="menu-toggle" aria-label="打开导航" aria-controls="sidebar" aria-expanded="false">☰</button>
-  <div class="brand" id="page-title">概览</div>
-  <div class="top-actions">
-    <button type="button" class="theme-btn" id="themeBtn" onclick="toggleTheme()" title="切换日夜主题">☾</button>
-    <button type="button" class="tag mono version-entry" id="panel-version" title="查看版本与更新日志" aria-haspopup="dialog" aria-controls="update-dialog">""" + panel_update.CURRENT + r"""</button>
-    <a class="logout-link" href="javascript:void(0)" onclick="openPwModal()" aria-label="修改账号"><span>修改</span>账号</a>
-    <a class="logout-link" href="{{ url_for('panel.logout') }}" aria-label="退出登录">退出<span>登录</span></a>
-  </div>
-</div>
-
+""" + NAVIGATION + r"""
 <div class="wrap">
   {% if flash_msg %}
     <script>var INIT_FLASH = {{ ({"m": flash_msg, "t": flash_type}) | tojson }};</script>
@@ -1024,63 +664,7 @@ PANEL_HTML = METER_HTML + r"""
   </div>
   {% endif %}
 
-  <div class="panel" id="sys-status">
-    <div class="panel-head">
-      <span>系统状态</span>
-      <div class="ph-actions">
-        <button type="button" class="btn-sm" onclick="restartXray()">重启 Xray</button>
-        <button type="button" class="btn-sm" onclick="restartHy2()">重启 hysteria2</button>
-      </div>
-    </div>
-    <div id="restart-msg" class="flash-msg" style="display:none;"></div>
-    <div class="ops-bar disk-alert" id="disk-alert" role="status" hidden><span></span><a href="#disk">查看磁盘占用 →</a></div>
-    <div class="server-clock">
-      <div><span>服务器时间</span><strong id="sv-time">{{ last_update or '—' }}</strong></div>
-      <div><span>系统时区</span><strong id="sv-zone">{{ server_zone }}</strong></div>
-      <div><span>时间同步</span><strong id="sv-sync">读取中…</strong></div>
-      <button type="button" class="btn-sm-reset" id="zone-open" aria-haspopup="dialog" aria-controls="zone-dialog" onclick="openZoneDialog()">修改时区</button>
-    </div>
-    <div class="sv-grid">
-      <div class="sv-gauge-cell">
-        <div class="gauge" id="g-cpu" style="--p:0;"><span id="g-cpu-t">0%</span></div>
-        <div class="gauge-label">CPU · <b id="g-cpu-sub">0 core</b></div>
-      </div>
-      <div class="sv-gauge-cell">
-        <div class="gauge" id="g-mem" style="--p:0;"><span id="g-mem-t">0%</span></div>
-        <div class="gauge-label">内存 · <b id="g-mem-sub">-</b></div>
-      </div>
-      <div class="sv-gauge-cell">
-        <div class="gauge" id="g-swap" style="--p:0;"><span id="g-swap-t">0%</span></div>
-        <div class="gauge-label">Swap · <b id="g-swap-sub">-</b></div>
-      </div>
-      <div class="sv-gauge-cell">
-        <div class="gauge" id="g-disk" style="--p:0;"><span id="g-disk-t">0%</span></div>
-        <div class="gauge-label">磁盘 · <b id="g-disk-sub">-</b></div>
-      </div>
-    </div>
-    <div class="sv-grid sv-grid-lines">
-      <div class="kv"><div class="k">xray 状态</div><div class="v" id="sv-xray">—</div></div>
-      <div class="kv"><div class="k">系统运行时间 <span class="note">自开机</span></div><div class="v" id="sv-uptime">—</div></div>
-      <div class="kv"><div class="k">系统负载</div><div class="v" id="sv-load">—</div></div>
-      <div class="kv"><div class="k">连接数</div><div class="v"><span id="sv-tcp">0</span> tcp · <span id="sv-udp">0</span> udp</div></div>
-      <div class="kv"><div class="k">实时速度</div><div class="v stat-inline"><span class="traffic-up">↑ <span id="sv-net-up">0 B/s</span></span><span class="traffic-down">↓ <span id="sv-net-down">0 B/s</span></span></div></div>
-      <div class="kv"><div class="k">主面板流量 <span class="note">用户合计</span></div><div class="v stat-inline"><span class="traffic-up">↑ <span id="sv-tot-up">0</span></span><span class="traffic-down">↓ <span id="sv-tot-down">0</span></span></div></div>
-      <div class="kv"><div class="k">网卡总流量 <span class="note">自开机</span></div><div class="v stat-inline"><span class="traffic-up">↑ <span id="sv-nic-up">0</span></span><span class="traffic-down">↓ <span id="sv-nic-down">0</span></span></div></div>
-      <div class="kv"><div class="k">最后刷新</div><div class="v" id="sv-tick">—</div></div>
-    </div>
-    <div class="ops-bar usage-summary"><span>主面板流量合计 <b id="sv-total">—</b></span><a class="rate-link" href="#billing">流量统计设置</a></div>
-  </div>
-
-  <div class="panel" id="billing-panel" hidden>
-    <div class="panel-head">流量统计设置</div>
-    <form class="async-form" id="billingForm" method="post" action="{{ url_for('panel.admin_billing') }}">
-      <label for="billing-interval">主面板和租户采集间隔（秒）</label>
-      <input type="number" id="billing-interval" min="1" max="30" name="interval" value="{{ interval }}" required>
-      <p>每轮采集结束后等待 1–30 秒，建议 5 秒。采集越频繁，服务器负担越大。超额停用存在采集延迟。</p>
-      <div class="billing-note">流量合计 = 上传 + 下载。租户的所有节点共用一个配额，网卡流量不计入配额。<br>可在「<a href="#tenants">租户 → 调整配额</a>」修改上限和有效期。</div>
-      <button type="submit" class="btn-sm">保存设置</button>
-    </form>
-  </div>
+""" + OVERVIEW + r"""
 
 {% if error %}
   <div class="panel" id="config-error"><div class="empty-state">读取配置失败：{{ error }}</div></div>
@@ -1100,7 +684,7 @@ PANEL_HTML = METER_HTML + r"""
       <thead><tr><th>名称</th><th>端口</th><th>安全 · 网络</th><th>SNI</th><th>流量</th><th>状态</th><th>操作</th></tr></thead>
       <tbody>
       {% for n in nodes %}
-      <tr class="{{ 'paused' if n.status == 'paused' else '' }}">
+      <tr data-protected="{{ 1 if n.protected else 0 }}" class="{{ 'paused' if n.status == 'paused' else '' }}">
         <td><span class="mono" style="font-weight:600;">{{ n.seq_name }}</span></td>
         <td class="mono" data-label="端口">{{ n.port }}</td>
         <td data-label="安全 · 网络">{{ n.security }} · {{ n.network }}</td>
@@ -1150,7 +734,7 @@ PANEL_HTML = METER_HTML + r"""
       <thead><tr><th>名称</th><th>端口</th><th>安全 · 网络</th><th>SNI</th><th>流量</th><th>状态</th><th>操作</th></tr></thead>
       <tbody>
       {% for h in hy2_nodes %}
-      <tr data-hy2-id="{{ h.id }}" class="{{ 'paused' if not h.enabled else '' }}">
+      <tr data-hy2-id="{{ h.id }}" data-protected="{{ 1 if h.protected else 0 }}" class="{{ 'paused' if not h.enabled else '' }}">
         <td><span class="mono" style="font-weight:600;">{{ h.seq_name }}</span></td>
         <td class="mono" data-label="端口">{{ h.port }}</td>
         <td data-label="安全 · 网络">{{ h.security }} · {{ h.network }}</td>
@@ -1199,7 +783,8 @@ PANEL_HTML = METER_HTML + r"""
       .limit-switch input{opacity:0;width:0;height:0;}
       .limit-slider{position:absolute;cursor:pointer;inset:0;background:#cfd6df;border-radius:24px;transition:.2s;}
       .limit-slider:before{content:"";position:absolute;height:18px;width:18px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.2s;}
-      .limit-switch input:checked + .limit-slider{background:#2f6fed;}
+      .limit-switch input:checked + .limit-slider{background:var(--primary);}
+      .limit-switch input:focus-visible + .limit-slider{outline:2px solid var(--accent);outline-offset:3px;}
       .limit-switch input:checked + .limit-slider:before{transform:translateX(20px);}
     </style>
     <div class="panel-head">
@@ -1274,6 +859,7 @@ PANEL_HTML = METER_HTML + r"""
       <button type="button" class="btn-sm-reset" onclick="loadFirewall()">刷新</button>
       <button type="button" class="btn-sm" id="fw-allow-me" hidden onclick="allowMyIp()" title="放行当前访问 IP 访问面板端口，避免误删规则把面板锁掉">放行当前 IP</button>
     </div>
+    <div id="fw-metrics" class="ops-metrics" hidden></div>
     <div class="ops-bar limit-access" id="fw-activation" hidden>
       <div class="ops-copy">
         <strong>UFW 未启用</strong>
@@ -1282,19 +868,20 @@ PANEL_HTML = METER_HTML + r"""
       <button type="button" class="btn-sm" id="fw-enable">启用 UFW</button>
     </div>
     <div id="fw-activation-result" class="ops-note" role="status" hidden></div>
-    <div class="tab-strip" id="fw-tabs">
+    <div class="tab-strip" id="fw-tabs" role="group" aria-label="防火墙分类">
       <button type="button" data-tab="ports">开放端口</button>
       <button type="button" data-tab="listen">本机监听</button>
       <button type="button" data-tab="blocked">黑名单</button>
       <button type="button" data-tab="rules">全部规则</button>
     </div>
-    <div id="fw-summary" class="ops-note"></div>
+    <div id="fw-summary" class="ops-note" role="status"></div>
     <div id="fw-limit" class="ops-bar limit-access" hidden></div>
     <form id="fw-block" class="ops-bar" hidden>
       <input required type="text" name="ip" placeholder="IPv4 或 IPv6 地址" aria-label="封禁 IP" maxlength="45" autocomplete="off">
       <button class="btn-sm-danger">UFW 封禁 IP</button>
       <a href="#fail2ban">管理 Fail2ban →</a>
     </form>
+    <div id="fw-filter" class="ops-filter" hidden></div>
     <div id="fw-body">
       <div class="empty-state">正在读取 ufw 规则…</div>
     </div>
@@ -1314,7 +901,6 @@ PANEL_HTML = METER_HTML + r"""
     </div>
   </div>
 
-  <div class="footer-note">{% if last_update %}最后更新：{{ last_update }}（流量每 5 秒后台同步）{% endif %}</div>
 </div>
 """ + ADMIN_PAGES + r"""
 
@@ -1596,28 +1182,10 @@ PANEL_HTML = METER_HTML + r"""
 </div>
 
 <script>
-(function() {
-  function applyTheme(theme) {
-    var root = document.documentElement;
-    if (theme === 'dark') { root.classList.add('dark'); }
-    else { root.classList.remove('dark'); }
-    var btn = document.getElementById('themeBtn');
-    if (btn) { btn.textContent = theme === 'dark' ? '☀' : '☾'; }
-  }
-  window.toggleTheme = function() {
-    var root = document.documentElement;
-    var next = root.classList.contains('dark') ? 'light' : 'dark';
-    try { localStorage.setItem('panel_theme', next); } catch (e) {}
-    applyTheme(next);
-  };
-  var saved = null;
-  try { saved = localStorage.getItem('panel_theme'); } catch (e) {}
-  if (saved) { applyTheme(saved); }
-})();
 let NODES = JSON.parse({{ nodes_json|tojson }});
 let HY2 = JSON.parse({{ hy2_json|tojson }});
 const APIBASE = '{{ url_for("panel.index") }}';
-var svXrayWasRunning = Date.now();
+var svXrayWasRunning = 0;
 // Masquerade / REALITY target pool - keep in sync with SITES (app.py) and deploy.sh.
 // v1.0.5: 50 targets, all TLS1.3+h2 and reachable from mainland China.
 const REALITY_SITES = ["www.microsoft.com","www.bing.com","www.cloudflare.com","www.adobe.com","www.oracle.com","www.ibm.com","www.cisco.com","www.salesforce.com","www.sap.com","www.atlassian.com","www.jetbrains.com","www.autodesk.com","www.intel.com","www.nvidia.com","www.amd.com","www.samsung.com","www.sony.com","www.lg.com","www.lenovo.com","www.dell.com","www.hp.com","www.tesla.com","www.toyota.com","www.honda.com","www.bmw.com","www.mercedes-benz.com","www.volkswagen.com","www.walmart.com","www.target.com","www.costco.com","www.homedepot.com","www.bestbuy.com","www.ikea.com","www.nike.com","www.adidas.com","www.booking.com","www.airbnb.com","www.expedia.com","www.siemens.com","www.bosch.com","www.philips.com","www.zoom.us","www.mongodb.com","www.elastic.co","www.gitlab.com","www.docker.com","www.paypal.com","www.ebay.com","www.stripe.com","www.xbox.com"];
@@ -2053,6 +1621,7 @@ function showToast(msg){
   if (!_toastEl) {
     _toastEl = document.createElement('div');
     _toastEl.id = 'async-toast';
+    _toastEl.setAttribute('role','status');
     document.body.appendChild(_toastEl);
   }
   _toastEl.textContent = msg;
@@ -2088,6 +1657,8 @@ function updatePanel(d){
         tag.className = empty ? 'tag status-pause' : 'tag status-run';
       });
     }
+    enhanceLists();
+    refreshOverview();
     return;
   }
   if (!d || !d.html) return;
@@ -2335,47 +1906,6 @@ function fmtB(n){
 }
 function $(id){ return document.getElementById(id); }
 function setT(id, txt){ const el = $(id); if (el && txt != null) el.textContent = txt; }
-function setGauge(id, pct, txt){
-  const el = $(id);
-  if (!el) return;
-  pct = Math.max(0, Math.min(100, Number(pct) || 0));
-  el.style.setProperty('--p', pct.toFixed(2));
-  el.style.setProperty('--c', pct < 80 ? '#67C23A' : (pct < 90 ? '#E6A23C' : '#F56C6C'));
-  const s = el.querySelector('span');
-  if (s && txt != null) s.textContent = txt;
-}
-async function pollStatus(){
-  try {
-    const r = await fetch(APIBASE + 'status', { method: 'POST' });
-    const d = await r.json();
-    if (d.clock) renderServerClock(d.clock);
-    setGauge('g-cpu', d.cpu, (Number(d.cpu) || 0).toFixed(1) + '%');
-    setT('g-cpu-sub', (d.cpuNum || 0) + ' core');
-    function pct(o){ return o && o.total ? (o.used / o.total * 100) : 0; }
-    function comb(o){ return fmtB(o.used) + ' / ' + fmtB(o.total); }
-    setGauge('g-mem', pct(d.mem), pct(d.mem).toFixed(1) + '%');   setT('g-mem-sub', comb(d.mem));
-    setGauge('g-swap', pct(d.swap), pct(d.swap).toFixed(1) + '%'); setT('g-swap-sub', comb(d.swap));
-    const diskPct = d.disk.percent ?? pct(d.disk);
-    setGauge('g-disk', diskPct, diskPct.toFixed(1) + '%'); setT('g-disk-sub', comb(d.disk));
-    const alert = $('disk-alert');
-    alert.hidden = !d.disk_warning;
-    alert.querySelector('span').textContent = d.disk_warning || '';
-    const vs = d.xray || {};
-    var xst = vs.running ? 'Running' : 'Stopped';
-    if (!vs.running && svXrayWasRunning && Date.now() - svXrayWasRunning < 12000) xst = '重启中…';
-    if (vs.running) svXrayWasRunning = Date.now();
-    setT('sv-xray', xst + (vs.version ? ' · v' + vs.version : ''));
-    const up = Number(d.uptime) || 0;
-    const day = Math.floor(up / 86400), hr = Math.floor(up % 86400 / 3600), mi = Math.floor(up % 3600 / 60);
-    setT('sv-uptime', (day ? day + ' 天 ' : '') + (hr ? hr + ' 小时 ' : '') + mi + ' 分');
-    setT('sv-load', (d.loads || []).map(x => Number(x).toFixed(2)).join(' | '));
-    setT('sv-tcp', d.tcpCount); setT('sv-udp', d.udpCount);
-    setT('sv-net-up', fmtB(d.netIO.up) + '/s'); setT('sv-net-down', fmtB(d.netIO.down) + '/s');
-    setT('sv-tot-up', fmtB(d.totTraffic.up));  setT('sv-tot-down', fmtB(d.totTraffic.down));
-    setT('sv-total', fmtB(d.totTraffic.up + d.totTraffic.down));
-    setT('sv-nic-up', fmtB(d.netTraffic.sent)); setT('sv-nic-down', fmtB(d.netTraffic.recv));
-  } catch (e) {}
-}
 async function restartXray(){
   if (!confirm('确定重启 Xray？将短暂影响 VLESS-REALITY 节点。')) return;
   await doRestart('restart_xray', 'Xray');
@@ -2404,10 +1934,12 @@ function openSubscription(button) {
   const name = button.closest('tr').dataset.cid;
   subscriptionDialog(button, name, fields => adminRequest('user/subscription', {name,...fields}), showToastErr);
 }
-setInterval(() => { if (!document.hidden && !$('sys-status').hidden) pollStatus(); }, 5000);
+setInterval(() => { if (!document.hidden && (!$('sys-status').hidden || !$('billing-panel').hidden)) pollStatus(); }, 5000);
 </script>
 <script>""" + ADMIN_JS + r"""</script>
 <script>""" + SUBSCRIPTION_JS + r"""</script>
+<script>""" + LISTS_JS + r"""</script>
+<script>""" + OVERVIEW_JS + r"""</script>
 <script>""" + SIDEBAR_JS + r"""</script>
 
 </body></html>
@@ -2641,6 +2173,8 @@ def access_logs():
 _prev_status = {"t": None, "busy": 0, "total": 0, "net": None}
 _xray_ver_cache = {"t": 0, "v": None}
 _xray_run_cache = {"t": 0, "v": None}
+_service_cache = {"until": 0, "values": {}}
+_service_lock = threading.Lock()
 
 def _sys_uptime():
     try:
@@ -2688,9 +2222,10 @@ def _xray_running():
     try:
         r = subprocess.run(["systemctl", "is-active", XRAY_SERVICE_NAME],
                            capture_output=True, text=True, timeout=3)
-        running = r.stdout.strip() == "active"
-    except Exception:
-        running = False
+        state = r.stdout.strip()
+        running = state == 'active' if state in ('active', 'inactive', 'failed') else None
+    except (OSError, subprocess.SubprocessError):
+        running = None
     _xray_run_cache["t"] = now
     _xray_run_cache["v"] = running
     return running
@@ -2712,11 +2247,56 @@ def _xray_version():
     _xray_ver_cache["v"] = ver
     return ver
 
+def _service_states():
+    """Shared, bounded read-only probes; no service configuration or log data."""
+    with _service_lock:
+        if time.monotonic() < _service_cache['until']:
+            return _service_cache['values']
+        states = dict(hy2='unknown', fail2ban='unknown', ufw='unknown')
+        options = dict(capture_output=True, text=True, errors='replace', timeout=2,
+                       env=dict(os.environ, LC_ALL='C', SYSTEMD_COLORS='0'))
+        try:
+            result = subprocess.run(['systemctl', 'list-units', '--all', '--plain', '--no-legend',
+                                     '--no-pager', '--full', 'huilang-hysteria@*.service',
+                                     'fail2ban.service'], **options)
+            if result.returncode == 0:
+                units = {'hy2': set(), 'fail2ban': set()}
+                for line in result.stdout.splitlines():
+                    fields = line.split()
+                    if len(fields) < 3:
+                        continue
+                    if fields[0] == 'fail2ban.service':
+                        units['fail2ban'].add(fields[2])
+                    elif fields[0].startswith('huilang-hysteria@') and fields[0].endswith('.service'):
+                        units['hy2'].add(fields[2])
+                for key, binary in [('hy2', '/usr/local/bin/hysteria'), ('fail2ban', 'fail2ban-client')]:
+                    # Stopped, unused instances are normal. A failed unit takes priority.
+                    if 'failed' in units[key]:
+                        states[key] = 'failed'
+                    elif 'active' in units[key]:
+                        states[key] = 'active'
+                    elif not units[key] or units[key] == {'inactive'}:
+                        states[key] = 'inactive' if shutil.which(binary) else 'missing'
+        except (OSError, subprocess.SubprocessError):
+            pass
+        try:
+            result = subprocess.run(['ufw', 'status'], **options)
+            if result.returncode == 0:
+                match = re.match(r'^Status: (active|inactive)\s*$', result.stdout, re.MULTILINE)
+                if match:
+                    states['ufw'] = match.group(1)
+        except FileNotFoundError:
+            states['ufw'] = 'missing'
+        except (OSError, subprocess.SubprocessError):
+            pass
+        _service_cache.update(until=time.monotonic() + 10, values=states)
+        return states
+
+
 def gather_status():
-    """一次只读采样：CPU/内存/Swap/磁盘/负载/运行时长/连接数/速率/双口径总流量 + xray 真实状态。"""
-    now = time.time()
+    """只读采样：服务器资源、连接、速率、双口径总流量及服务状态。"""
     st = {
-        "cpu": 0.0,
+        "cpu": None,
         "cpuNum": os.cpu_count() or 1,
         "mem": {"used": 0, "total": 0},
         "swap": {"used": 0, "total": 0},
@@ -2725,10 +2305,11 @@ def gather_status():
         "uptime": 0.0,
         "tcpCount": 0,
         "udpCount": 0,
-        "netIO": {"up": 0.0, "down": 0.0},
+        "netIO": {"up": None, "down": None},
         "netTraffic": {"sent": 0, "recv": 0},
         "totTraffic": {"up": 0, "down": 0},
         "xray": {"running": _xray_running(), "version": _xray_version()},
+        "services": _service_states(),
     }
 
     try:
@@ -2760,6 +2341,7 @@ def gather_status():
     st["tcpCount"] = _proc_count("/proc/net/tcp") + _proc_count("/proc/net/tcp6")
     st["udpCount"] = _proc_count("/proc/net/udp") + _proc_count("/proc/net/udp6")
 
+    now = time.monotonic()
     total, idle = _cpu_jiffies()
     busy = total - idle
     if _prev_status["t"] is not None:
@@ -2795,9 +2377,12 @@ def human_bytes(n):
         n /= 1024
     return f"{n:.1f}PB"
 
-def _traffic_view(row):
+def _traffic_view(row, *, include_bytes=False):
     up, down = row.get('up', 0), row.get('down', 0)
-    return dict(up=human_bytes(up), down=human_bytes(down), total=human_bytes(up + down))
+    result = dict(up=human_bytes(up), down=human_bytes(down), total=human_bytes(up + down))
+    if include_bytes:
+        result['total_bytes'] = up + down
+    return result
 
 
 def _usage_of(traffic, name):
@@ -3547,7 +3132,7 @@ def login():
         user = (request.form.get("username") or "").strip()
         pw = request.form.get("password") or ""
         if len(user) > 64:
-            return render_template_string(LOGIN_HTML, error="用户名或密码错误")
+            return render_template_string(LOGIN_HTML, css=UI_CSS, error="用户名或密码错误")
         key = "%s|%s" % (ip, user)
         try:
             left = login_retention.left(LOGIN_LOCK_PATH, key)
@@ -3567,8 +3152,8 @@ def login():
                 error = ("密码错误已达 %d 次，该 IP 的账号 %s 已锁定 6 小时，到时自动解锁" %
                          (LOGIN_LOCK_FAIL_LIMIT, user)) if left else "用户名或密码错误"
         except (OSError, ValueError):
-            return render_template_string(LOGIN_HTML, error="登录保护数据暂不可用，请联系管理员"), 503
-    return render_template_string(LOGIN_HTML, error=error)
+            return render_template_string(LOGIN_HTML, css=UI_CSS, error="登录保护数据暂不可用，请联系管理员"), 503
+    return render_template_string(LOGIN_HTML, css=UI_CSS, error=error)
 
 @panel.route("/logout")
 def logout():
@@ -4697,8 +4282,6 @@ def index():
     return html
 
 def _render_panel(flash_msg, flash_type, patch_name=None):
-    xray_running = _xray_running()
-    xray_ver = _xray_version()
     panel_username = (_auth()[0] or "")
     interval = billing.interval()
     try:
@@ -4812,7 +4395,7 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
             t = _usage_of(traffic, uname)
             row = {
                 "type": "user", "id": uname, "label": uname,
-                **_traffic_view(t),
+                **_traffic_view(t, include_bytes=True),
                 "status": "paused" if u.get("disabled") else "running",
                 "has_hy2": False,
                 "has_vless": False,
@@ -4867,8 +4450,7 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
             limit_on=_limit_on(),
             allowlist_hint=(not os.path.exists(ALLOWLIST_HINT_FILE)),
             last_update=clock.stamp(time.time()), server_zone=clock.zone_name(),
-            xray_running=xray_running, xray_ver=xray_ver,
-            panel_username=panel_username,
+            panel_username=panel_username, version=panel_update.CURRENT,
         )
         return html, {"nodes": nodes_json, "hy2": hy2_json}
     except Exception as e:
@@ -4878,8 +4460,7 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
                                       flash_msg=flash_msg, flash_type=flash_type,
                                       nodes=[], hy2_nodes=[], protocol_labels=TENANT_PROTOCOLS,
                                       nodes_json="[]", hy2_json="[]", clients=[], tenants=[],
-                                      xray_running=xray_running, xray_ver=xray_ver,
-                                      panel_username=panel_username)
+                                      panel_username=panel_username, version=panel_update.CURRENT)
         return html, {"nodes": [], "hy2": []}
 
 def _revoke_delegations(*, all_sessions=False):
@@ -4936,7 +4517,8 @@ def admin_view(tid):
 @panel.route('/admin/usage', methods=['POST'])
 @admin_api
 def admin_usage():
-    scope = _admin_data().get('scope')
+    data = _admin_data(flags=('include_bytes',))
+    scope = data.get('scope')
     if scope == 'tenants':
         rows = {t['id']: billing.admin_usage(t, human_bytes) for t in _limit_load()}
         return jsonify(ok=True, rows=rows, zone=clock.zone_name())
@@ -4946,7 +4528,8 @@ def admin_usage():
         rows = {key[len(prefix):]: _traffic_view(row) for key, row in values.items() if key.startswith(prefix)}
     elif scope == 'users':
         values = traffic_store.read_totals()
-        rows = {u['name']: _traffic_view(_usage_of(values, u['name'])) for u in get_users()['users']}
+        rows = {u['name']: _traffic_view(_usage_of(values, u['name']), include_bytes=data.get('include_bytes') is True)
+                for u in get_users()['users']}
     else:
         raise ValueError('无效的流量视图')
     return jsonify(ok=True, rows=rows)

@@ -66,6 +66,7 @@ fi
 echo "[*] app files"
 install -m 0644 "$SCRIPT_DIR/VERSION" "$BASE/VERSION"
 install -m 0644 "$SCRIPT_DIR/../mobile.css" "$BASE/mobile.css"
+install -m 0644 "$SCRIPT_DIR/../"{login.html,theme.js,brand.svg,ui.css,tenant.css,tenant.html,tenant.js} "$BASE/"
 install -m 0644 "$SCRIPT_DIR/../node_firewall.py" "$BASE/node_firewall.py"
 install -m 0644 "$SCRIPT_DIR/../huilang_time.py" "$BASE/huilang_time.py"
 install -m 0644 "$SCRIPT_DIR/../access_log.py" "$BASE/access_log.py"

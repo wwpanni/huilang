@@ -62,6 +62,18 @@ class TenantProtocolTests(unittest.TestCase):
         return self.client.post(URL + 'add/' + kind, data=data, headers={'X-Limit-Panel': '1'},
                                 follow_redirects=True)
 
+    def test_tenant_login_branding_and_form_stay_separate(self):
+        response = self.panel['app'].test_client().get(URL + 'login')
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn('租户登录', html)
+        self.assertIn('action="/tenant/login"', html)
+        self.assertIn('autocomplete="current-password"', html)
+        self.assertIn('id="reveal"', html)
+        self.assertNotIn('管理员登录', html)
+        self.assertNotIn('X-HuiLang-Admin', html)
+        self.assertNotIn('id="quota-panel"', html)
+
     def test_legacy_dashboard_and_all_grant_combinations(self):
         html = self.page()
         self.assertIn('class="console tenant-console"', html)

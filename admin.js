@@ -16,8 +16,9 @@ async function adminRequest(path, payload) {
 
 // Tick from the server's wall time using elapsed time, not the browser's clock.
 let clockSample;
+const clockVisible = () => !$('sys-status').hidden || !$('billing-panel').hidden;
 function tickServerClock() {
-  if (!clockSample || document.hidden || $('sys-status').hidden) return;
+  if (!clockSample || document.hidden || !clockVisible()) return;
   const elapsed = performance.now() - clockSample.received;
   setT('sv-time', elapsed > 20000 ? '等待同步…' :
     new Date(clockSample.wall + elapsed).toISOString().slice(0,19).replace('T',' '));
@@ -32,7 +33,7 @@ function renderServerClock(data) {
 }
 setInterval(tickServerClock, 1000);
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && !$('sys-status').hidden) pollStatus();
+  if (!document.hidden && clockVisible()) pollStatus();
 });
 
 const openZoneDialog = (() => {
@@ -118,14 +119,16 @@ const openZoneDialog = (() => {
 
 let usageRequest = 0;
 async function pollUsage() {
-  const scope = location.hash.slice(1);
+  const page = location.hash.slice(1) || 'home';
+  const scope = page === 'home' ? 'tenants' : page === 'billing' ? 'users' : page;
   if (document.hidden || !['users','tenants','vless','hy2'].includes(scope)) return;
   const panel = $(({users:'clients',tenants:'admin'}[scope] || scope) + '-panel');
-  if (!panel || panel.hidden || !panel.querySelector('[data-meter], [data-tenant]')) return;
+  const view = page === 'home' ? $('sys-status') : page === 'billing' ? $('billing-panel') : panel;
+  if (!panel || view.hidden || !panel.querySelector('[data-meter], [data-tenant]')) return;
   const request = ++usageRequest;
   try {
-    const {rows, zone} = await adminRequest('admin/usage', {scope});
-    if (request !== usageRequest || !panel.isConnected || panel.hidden) return;
+    const {rows, zone} = await adminRequest('admin/usage', {scope, include_bytes:scope === 'users'});
+    if (request !== usageRequest || !panel.isConnected || view.hidden || page !== (location.hash.slice(1) || 'home')) return;
     if (zone && zone !== panelZone) {
       if (!panel.dataset.staleZone) showToastErr('服务器时区已变为 ' + zone + '，请刷新页面后查看租户时间');
       panel.dataset.staleZone = '1';
@@ -134,6 +137,7 @@ async function pollUsage() {
     for (const cell of panel.querySelectorAll('[data-meter]')) {
       const values = rows[cell.dataset.key];
       if (!values || !values.up) continue;
+      if (values.total_bytes != null) cell.dataset.bytes = values.total_bytes;
       for (const [field, prefix] of [['up','↑ '],['down','↓ '],['total','']]) {
         cell.querySelector('.traffic-'+field).textContent = prefix + values[field];
       }
@@ -157,6 +161,7 @@ async function pollUsage() {
         lastReset:t.last_reset || '', nextReset:t.next_reset || '', nextQuotaGb:t.next_quota_gb ?? '',
         renewalDates:JSON.stringify(t.renewal_dates || {}), renewalGb:t.renewal_gb || ''});
     }
+    window.refreshOverview?.();
   } catch (_) { /* Keep the last successful sample during transient failures. */ }
 }
 setInterval(pollUsage, 5000);
@@ -372,6 +377,67 @@ function opsTable(id, headers, rows, empty) {
   }
   box.replaceChildren(table);
 }
+
+// All summary values use the same response as the table. Never turn a missing reading into zero.
+function opsMetrics(id, items) {
+  const box = $(id);
+  box.replaceChildren(...items.map(([label,value,tone]) => {
+    const metric = element('div',undefined,'ops-metric');
+    if (tone) metric.dataset.tone = tone;
+    metric.append(element('span',label),element('strong',value ?? '—'));
+    return metric;
+  }));
+  box.hidden = false;
+}
+
+function opsBadge(text, tone) {
+  const badge = element('span',text,'ops-badge');
+  if (tone) badge.dataset.tone = tone;
+  return badge;
+}
+
+// Filter the rendered rows, preserving the original rule numbers, forms and event handlers.
+// Refreshing data keeps the current search and focus; changing tabs starts a new search.
+function opsFilter(id, target, view, placeholder, categories) {
+  const bar = $(id), box = $(target);
+  const rows = [...box.querySelectorAll('tbody tr')];
+  bar.hidden = !rows.length;
+  if (bar.hidden) { bar.replaceChildren(); return; }
+  const fresh = bar.dataset.view !== view || !bar.firstChild;
+  if (fresh) {
+    bar.dataset.view = view;
+    const search = element('input'), select = element('select');
+    search.type = 'search'; search.placeholder = placeholder; search.autocomplete = 'off';
+    search.setAttribute('aria-label',placeholder);
+    select.setAttribute('aria-label','在当前列表筛选分类');
+    const count = element('span',undefined,'ops-matches'); count.setAttribute('role','status');
+    bar.replaceChildren(search,select,count);
+  }
+  const [search,select,count] = bar.children;
+  const options = [...new Set(categories.filter(Boolean))];
+  const chosen = select.value;
+  select.replaceChildren(new Option('全部分类',''), ...options.map(name => new Option(name,name)));
+  if (options.includes(chosen)) select.value = chosen;
+  select.hidden = options.length < 2;
+  const empty = element('div','未找到匹配项，请尝试其他关键词或分类。','empty-state');
+  const table = box.querySelector('table');
+  box.append(empty);
+  function apply() {
+    const query = search.value.trim().toLowerCase();
+    let matches = 0;
+    rows.forEach((row,i) => {
+      const hit = !query || [...row.cells].some(cell => cell.textContent.toLowerCase().includes(query) ||
+        cell.querySelector('.fw-cmt-input')?.value.toLowerCase().includes(query));
+      row.hidden = !hit || !!(select.value && categories[i] !== select.value);
+      if (!row.hidden) matches++;
+    });
+    count.textContent = `显示 ${matches} / ${rows.length} 条`;
+    table.hidden = !matches;
+    empty.hidden = !!matches;
+  }
+  search.oninput = select.onchange = apply;
+  apply();
+}
 function selectTab(id, tab) {
   for (const btn of $(id).querySelectorAll('[data-tab]')) {
     btn.setAttribute('aria-pressed', String(btn.dataset.tab === tab));
@@ -427,6 +493,8 @@ async function loadCertificate() {
   } catch (e) {
     if (generation !== certNumber) return;
     setT('cert-state','读取失败'); setT('cert-message',e.message);
+    $('cert-state').className = 'tag status-pause';
+    $('cert-message').classList.add('cert-error');
     for (const id of ['cert-issue','cert-renew','cert-enable']) $(id).disabled = true;
     for (const id of ['cert-auto','cert-expiry','cert-details','cert-log']) setT(id,'');
   }
@@ -457,12 +525,14 @@ function taskSchedule(t) {
   if (t.schedule === 'daily') return '每天 ' + t.at;
   return t.schedule === 'once' ? t.at.replace('T', ' ') : '立即执行一次';
 }
+const taskStates = {waiting:'等待执行',running:'执行中',failed:'执行失败',success:'执行成功',paused:'已暂停'};
+function taskState(t) {
+  const paused = t.enabled === false && (t.status === 'waiting' || ['daily','weekly'].includes(t.schedule));
+  return paused ? 'paused' : t.status;
+}
 function taskResult(t) {
-  const state = {waiting:'等待执行',running:'执行中',failed:'执行失败',success:'执行成功'};
-  const badge = element('span', state[t.status] || t.status, 'tag');
-  if (t.status === 'success') badge.classList.add('status-run');
-  if (t.status === 'failed') badge.classList.add('status-pause');
-  return badge;
+  const key = taskState(t);
+  return opsBadge(taskStates[key] || key, {success:'ok',failed:'danger',running:'active',paused:'warn'}[key]);
 }
 function taskButtons(t) {
   if (t.status === 'running') return [element('span', '执行中…')];
@@ -490,29 +560,41 @@ function renderTasks() {
   const {tasks, logs, installed} = taskData;
   const pending = tasks.find(t => packageTasks.includes(t.kind) && (t.enabled || t.status === 'running'));
   setT('task-count', tasks.length);
+  const running = tasks.filter(t => t.status === 'running').length;
+  const failed = tasks.filter(t => t.status === 'failed').length;
+  opsMetrics('task-metrics',[
+    ['调度器', taskData.timer_active ? '运行中' : '未运行',taskData.timer_active ? 'ok' : 'danger'],
+    ['执行中',running,running ? 'active' : ''],
+    ['已暂停',tasks.filter(t => taskState(t) === 'paused').length],
+    ['上次执行失败',failed,failed ? 'danger' : '']
+  ]);
+  $('task-clock').classList.toggle('ops-warning', !taskData.timer_active);
   setT('task-clock', (taskData.timer_active ? '调度器运行中' : '调度器未运行，请检查 huilang-tasks.timer') +
     ' · 服务器时间 ' + taskData.now + ' ' + taskData.timezone);
+  setT('install-state',pending ? '任务处理中' : installed ? '已安装' : '未安装');
+  $('install-state').className = installed && !pending ? 'tag status-run' : 'tag';
   setT('install-info', pending ? `「${taskNames[pending.kind]}」任务已创建，进度和结果见下方记录。` : installed ?
     '已安装，可管理防护配置和封禁。卸载会停止防护并保留配置。' : '通过系统软件源安装并启动服务。保护范围以启用的防护规则组为准。');
   $('install-btn').hidden = $('install-btn').disabled = installed || !!pending;
   $('uninstall-btn').hidden = !installed || !!pending;
   $('guard-link').hidden = !installed || pending?.status === 'running';
+  const records = taskTab === 'logs' ? logs : tasks;
   if (taskTab === 'logs') {
     opsTable('task-results', ['任务名称','执行时间','状态','执行结果'],
       logs.map(log => [log.name,log.time,taskResult(log),log.message]), '暂无执行记录');
   } else {
     const rows = tasks.map(t => {
-      const paused = !t.enabled && (t.status === 'waiting' || ['daily','weekly'].includes(t.schedule));
       const name = element('div',t.name);
       if (taskNames[t.kind] && t.name !== taskNames[t.kind]) name.append(element('small',taskNames[t.kind]));
       if (t.kind === 'disk_cleanup') name.append(element('small',t.items.map(k => cleanupNames[k]).join('、')));
       const status = element('div');
-      status.append(paused ? element('span','已暂停','tag') : taskResult(t));
+      status.append(taskResult(t));
       if (t.message) status.append(element('small',t.message));
       return [name,taskSchedule(t),t.last_run,t.next_run,status,taskButtons(t)];
     });
     opsTable('task-results',['任务名称','执行周期','上次执行','下次执行','状态','操作'],rows,'暂无任务，点击「创建任务」添加定时操作');
   }
+  opsFilter('task-filter','task-results',taskTab,'搜索任务名称、时间或结果',records.map(t => taskStates[taskState(t)]));
 }
 async function loadTasks() {
   clearTimeout(taskTimer);
@@ -524,6 +606,15 @@ async function loadTasks() {
     renderTasks();
   } catch (e) {
     if (taskRequest !== number) return;
+    taskData = null;
+    $('task-clock').classList.add('ops-warning');
+    $('task-filter').hidden = $('task-metrics').hidden = true;
+    $('task-results').replaceChildren();
+    $('install-btn').disabled = true;
+    $('uninstall-btn').hidden = true;
+    setT('task-count',''); setT('install-state','无法确认');
+    $('install-state').className = 'tag';
+    setT('install-info','请刷新以确认安装与任务状态。');
     setT('task-clock', '刷新失败：' + e.message);
   }
   loadCertificate();
@@ -602,6 +693,8 @@ let guardRequest = 0;
 async function loadGuard() {
   const number = ++guardRequest;
   setT('guard-info','正在读取服务状态…');
+  $('guard-metrics').hidden = $('guard-filter').hidden = true;
+  $('guard-info').classList.remove('ops-warning');
   $('guard-controls').replaceChildren(); $('guard-ban').hidden = true;
   $('guard-jails').replaceChildren(); $('guard-bans').replaceChildren();
   try {
@@ -610,15 +703,23 @@ async function loadGuard() {
     setT('guard-state', d.running ? '运行中' : d.installed ? '已停止' : '未安装');
     $('guard-state').className = 'tag ' + (d.running ? 'status-run' : 'status-pause');
     const controls = $('guard-controls');
+    $('guard-info').classList.toggle('ops-warning',!!d.warning);
     $('guard-tabs').hidden = !d.installed;
     if (!d.installed) {
       ++configRequest; guardConfig = null; guardPage('overview');
       setT('guard-info',d.warning || '安装后可按防护规则查看和管理封禁。');
-      const a = element('a','前往计划任务安装 Fail2ban →'); a.href = '#tasks';
+      const a = element('a','前往计划任务安装 Fail2ban →','ops-install-link'); a.href = '#tasks';
       controls.append(a); return;
     }
+    const jails = d.running ? d.jails : [];
+    const total = key => jails.length ? jails.reduce((n,j) => n + j[key],0) : null;
+    const banned = jails.length ? jails.reduce((n,j) => n + j.banned.length,0) : null;
+    opsMetrics('guard-metrics',[
+      ['防护规则组', d.running ? jails.length : null],
+      ['当前失败',total('failed')],['当前封禁',banned,banned ? 'warn' : ''],['累计封禁',total('total_banned')]
+    ]);
     setT('guard-info', [d.version && '版本 ' + d.version, d.enabled?'已设置开机自启':'未设置开机自启',
-      d.running && `${d.jails.length} 个防护规则组（Jail）`, d.warning].filter(Boolean).join(' · '));
+      d.running ? '仅统计已读取的规则组，同一 IP 在不同组分别计数。' : '服务已停止，无法读取当前防护数据。',d.warning].filter(Boolean).join(' · '));
     function control(action,label,style) {
       controls.append(actionButton(label, btn => changeHost(btn,'fail2ban/manage',{action},loadGuard,
         `确认${label}？` + (['stop','restart'].includes(action) ? '停止服务可能解除当前动态封禁。' : '')),style));
@@ -634,9 +735,17 @@ async function loadGuard() {
     select.replaceChildren(...d.jails.map(j => new Option(j.name, j.name)));
     if (d.jails.some(j => j.name === selection)) select.value = selection;
     $('guard-ban').hidden = !d.jails.length;
-    if (d.jails.length) opsTable('guard-bans',['封禁 IP','来源','防护规则组','操作'],guardBans(d,loadGuard),'当前没有 Fail2ban 封禁');
+    if (d.jails.length) {
+      const rows = guardBans(d,loadGuard);
+      opsTable('guard-bans',['封禁 IP','来源','防护规则组','操作'],rows,'当前没有 Fail2ban 封禁');
+      opsFilter('guard-filter','guard-bans','bans','搜索封禁 IP 或规则组',rows.map(row => row[2]));
+    }
   } catch (e) {
-    if (number === guardRequest) { setT('guard-state','未知'); setT('guard-info',e.message); }
+    if (number === guardRequest) {
+      $('guard-info').classList.add('ops-warning');
+      $('guard-state').className = 'tag';
+      setT('guard-state','未知'); setT('guard-info',e.message);
+    }
   }
 }
 $('guard-ban').onsubmit = e => {
@@ -790,18 +899,37 @@ async function loadAccessLogs() {
   filter.group = logGroup;
   filter.limit = Number(filter.limit); filter.ip = filter.ip.trim();
   $('access-results').replaceChildren(); setT('access-count',''); setT('access-info','正在读取本机日志…');
+  $('access-metrics').hidden = $('access-local').hidden = true;
+  $('access-info').classList.remove('ops-warning');
   try {
     const d = await adminRequest('logs/access',filter);
     if (number !== logRequest) return;
     const unique = new Set(d.rows.map(r => r.ip)).size;
-    setT('access-count',`${d.rows.length} 条 · ${unique} 个 IP`);
+    const events = d.rows.map(r => r.event);
+    const count = event => events.filter(e => e === event).length;
+    const failed = count('登录失败');
+    opsMetrics('access-metrics',[
+      ['来源 IP',unique],['登录成功',count('登录成功'),'ok'],
+      ['登录失败',failed,failed ? 'danger' : ''],['退出登录',count('退出登录')]
+    ]);
+    setT('access-count',`${d.rows.length} 条`);
+    $('access-info').classList.toggle('ops-warning',!!d.warnings.length);
     setT('access-info',[d.window,d.geo,...d.warnings].filter(Boolean).join(' · '));
     opsTable('access-results',['来源 IP','IP 归属地','时间','日志来源','事件','端口'],d.rows.map(r =>
-      [r.ip,r.location,r.time,logSources[r.source] || r.source,r.event,r.port]), '近期日志中没有匹配的记录');
-  } catch (e) { if (number === logRequest) setT('access-info','查询失败：' + e.message); }
+      [r.ip,r.location,r.time,logSources[r.source] || r.source,
+       opsBadge(r.event,{'登录成功':'ok','登录失败':'danger'}[r.event]),r.port]), '近期日志中没有匹配的记录');
+    opsFilter('access-local','access-results',logGroup,'在结果中搜索归属地、时间或 IP',events);
+  } catch (e) {
+    if (number !== logRequest) return;
+    $('access-info').classList.add('ops-warning');
+    setT('access-info','查询失败：' + e.message);
+  }
 }
 $('access-filter').onsubmit = e => { e.preventDefault(); loadAccessLogs(); };
-$('access-filter').onreset = () => setTimeout(loadAccessLogs,0);
+$('access-filter').onreset = () => {
+  $('access-local').replaceChildren();
+  setTimeout(loadAccessLogs,0);
+};
 $('access-filter').onchange = e => { if (e.target.tagName === 'SELECT') loadAccessLogs(); };
 
 // A browser connects to the tenant's entry; the host firewall sees the translated destination.
@@ -1012,6 +1140,8 @@ async function loadFirewall(result = '') {
   const allow = $('fw-allow-me');
   add.hidden = allow.hidden = $('fw-reconcile').hidden = $('fw-block').hidden = $('fw-limit').hidden = true;
   $('fw-activation').hidden = true;
+  $('fw-metrics').hidden = $('fw-filter').hidden = true;
+  $('fw-summary').classList.remove('ops-warning');
   setT('fw-count',''); setT('fw-summary','正在刷新…'); $('fw-body').replaceChildren();
   try {
     const [ufw,guard,sockets] = await Promise.allSettled([adminRequest('firewall/list'),
@@ -1022,6 +1152,15 @@ async function loadFirewall(result = '') {
     if (d?.limit && (tab === 'ports' || tab === 'rules')) showSharedPort($('fw-limit'),d.limit,d.current_ip);
     const messages = [];
     FW.rules = d?.rules || []; FW.off = d?.state !== 'active'; FW.ip = d?.current_ip || ''; FW.port = d?.panel_port || 0;
+    const inbound = FW.rules.filter(r => r.direction === 'IN');
+    const allowed = inbound.filter(r => ['ALLOW','LIMIT'].includes(r.action));
+    const blocked = inbound.filter(r => ['DENY','REJECT'].includes(r.action));
+    const state = !d ? '未知' : d.state === 'inactive' ? '未启用' : FW.off ? '未安装' : '已启用';
+    opsMetrics('fw-metrics',[
+      ['UFW 状态',state,FW.off ? 'warn' : 'ok'],['入站放行 / 限速',FW.off ? null : allowed.length],
+      ['入站拒绝',FW.off ? null : blocked.length],['全部 UFW 规则',FW.off ? null : FW.rules.length]
+    ]);
+    $('fw-summary').classList.toggle('ops-warning',FW.off || !!d?.setup_warning || guard.status === 'rejected' || sockets.status === 'rejected');
     if (!d) messages.push('UFW 读取失败：' + ufw.reason.message);
     else if (FW.off) messages.push(d.state === 'inactive' ? 'UFW 未启用' : 'UFW 未安装，请先在服务器安装 ufw，再刷新页面。');
     else messages.push(`UFW 已启用 · 当前 IP：${FW.ip} · 面板端口：${FW.port}`);
@@ -1035,10 +1174,11 @@ async function loadFirewall(result = '') {
         const rows = sockets.value.listeners.map(l => [l.port,l.proto.toUpperCase(),l.address]);
         setT('fw-count', rows.length);
         opsTable('fw-body',['端口','协议','本机地址'],rows,'没有检测到监听端口');
+        opsFilter('fw-filter','fw-body',tab,'搜索端口或本机地址',rows.map(row => row[1]));
       } else messages.push('监听读取失败：' + sockets.reason.message);
     } else if (tab === 'blocked') {
       $('fw-block').hidden = FW.off;
-      const rows = FW.rules.filter(r => r.direction === 'IN' && ['DENY','REJECT'].includes(r.action)).map(r => {
+      const rows = blocked.map(r => {
         const btn = actionButton('解封', () => fwDelete(r.num), 'resume');
         return [r.from,'UFW · ' + r.action, r.to, [btn]];
       });
@@ -1052,12 +1192,14 @@ async function loadFirewall(result = '') {
       messages.push('同一 IP 可能有多个封禁来源，解封仅作用于所选记录。');
       setT('fw-count', rows.length);
       opsTable('fw-body',['来源 IP / 范围','封禁来源','目标 / 规则组','操作'],rows,'已读取的数据中没有封禁记录');
+      opsFilter('fw-filter','fw-body',tab,'搜索 IP、目标或规则组',rows.map(row => row[1] === 'Fail2ban' ? 'Fail2ban' : 'UFW'));
     } else if (!FW.off) {
       add.hidden = false;
-      const rules = tab === 'ports' ? FW.rules.filter(r => r.direction === 'IN' && ['ALLOW','LIMIT'].includes(r.action)) : FW.rules;
+      const rules = tab === 'ports' ? allowed : FW.rules;
       if (tab === 'ports') messages.push('仅列出入站放行和限速规则，实际访问还受规则顺序、封禁和云安全组影响。');
       setT('fw-count', rules.length);
       renderRules(rules);
+      opsFilter('fw-filter','fw-body',tab,'搜索端口、来源或备注',rules.map(r => r.action + ' ' + r.direction));
     }
     setT('fw-summary', messages.join(' · '));
   } catch (e) { if (fwRequest === number) setT('fw-summary', '刷新失败：' + e.message); }
@@ -1086,6 +1228,17 @@ $('disk-items').onchange = diskSelection;
 function diskRender(data) {
   const cfg = data.policy;
   for (const [key,value] of Object.entries(cfg)) $('disk-policy').elements[key].value = value;
+  const eligible = data.items.filter(r => !r.error && (r.count || r.rotate));
+  const errors = data.items.filter(r => r.error).length;
+  const estimated = eligible.reduce((sum,item) => sum + item.bytes,0);
+  opsMetrics('disk-metrics',[
+    ['每小时维护',data.timer,data.timer === '运行中' ? 'ok' : 'warn'],
+    ['可清理项目',eligible.length],['预计减少',diskSize(estimated)],['检查异常',errors,errors ? 'warn' : '']
+  ]);
+  opsMetrics('retention-metrics',[
+    ['证书日志轮转',cfg.cert_mb + ' MiB'],['归档上限',cfg.cert_keep + ' 份'],
+    ['归档保留',cfg.cert_days + ' 天'],['临时文件保留',cfg.temp_hours + ' 小时']
+  ]);
   $('disk-volumes').replaceChildren(...data.volumes.map(v => {
     const card = element('div',undefined,'disk-volume');
     card.dataset.level = v.level;
@@ -1093,6 +1246,8 @@ function diskRender(data) {
     const line = element('div');
     line.append(element('strong',v.paths[0] + ' · ' + v.severity),element('b',v.percent+'%'));
     const bar = element('div',undefined,'tenant-gauge');
+    bar.setAttribute('role','meter'); bar.setAttribute('aria-label',v.paths[0] + ' 磁盘已用');
+    bar.setAttribute('aria-valuenow',v.percent); bar.setAttribute('aria-valuemax',100);
     const fill = element('span'); fill.style.width = v.percent+'%'; bar.append(fill);
     card.append(line,bar,element('div',`已用 ${diskSize(v.used)} / ${diskSize(v.total)} · 可用 ${diskSize(v.free)}`),
       element('small',`inode 已用 ${v.inode == null ? '未知' : v.inode+'%'} · ` + (v.paths.slice(1).join('、') || v.paths[0])));
@@ -1115,12 +1270,16 @@ function diskRender(data) {
   setT('rotation-status',`系统日志只读 · logrotate 定时器：${data.logrotate}。仅检查常见配置，未检测到不代表没有轮转，系统也可能使用 cron。`);
   opsTable('disk-records',['执行时间','来源','可用空间前后','结果'],data.history.map(r =>
     [r.time + (r.inferred ? '（旧记录推算）' : ''), r.source, r.delta == null ? '无法统计' : `${diskSize(r.before)} → ${diskSize(r.after)}`, (r.failed?'未全部完成 · ':'')+r.message]),'暂无清理记录');
+  opsFilter('disk-filter','disk-records','history','搜索时间、来源或清理结果',data.history.map(r => r.source));
   diskSelection();
 }
 async function loadDisk() {
   const request = ++diskRequest;
-  const note = text => document.querySelectorAll('.disk-status').forEach(el => el.textContent = text);
+  const note = (text,warn = false) => document.querySelectorAll('.disk-status').forEach(el => {
+    el.textContent = text; el.classList.toggle('ops-warning',warn);
+  });
   diskState = null;
+  $('disk-metrics').hidden = $('retention-metrics').hidden = true;
   $('disk-policy').querySelector('button').disabled = $('disk-run').disabled = true;
   note('正在扫描固定目录，不会删除数据…');
   try {
@@ -1133,7 +1292,7 @@ async function loadDisk() {
   } catch(e) {
     if (request !== diskRequest) return;
     diskState = null;
-    note('扫描失败，以下旧数据不可操作：'+e.message);
+    note('扫描失败，以下旧数据不可操作：'+e.message,true);
   }
 }
 $('disk-scan').onclick = loadDisk;

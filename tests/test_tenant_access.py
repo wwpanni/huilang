@@ -600,6 +600,8 @@ class TenantAccessTests(unittest.TestCase):
                                                           'demo_hy2':dict(up=4, down=1, billed=5)}
         row = self.admin('usage', json=dict(scope='users')).json['rows']['demo']
         self.assertEqual(row, {'up':'16.0B', 'down':'4.0B', 'total':'20.0B'})
+        ranked = self.admin('usage', json=dict(scope='users', include_bytes=True)).json['rows']['demo']
+        self.assertEqual(ranked, dict(row, total_bytes=20))
 
     def test_exact_quota_blocks_login_actions_but_allows_dashboard_and_admin_recovery(self):
         created = self.post('add', allowed=['vless'])

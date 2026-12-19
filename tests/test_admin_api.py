@@ -72,6 +72,27 @@ class AdminAPITests(unittest.TestCase):
         return self.client.post(self.main['PANEL_PREFIX'] + '/' + endpoint, base_url=ORIGIN,
                                 headers=headers, environ_base={'REMOTE_ADDR': '198.51.100.1'}, **params)
 
+    def test_dashboard_service_status_is_cached_and_read_only(self):
+        units = ('huilang-hysteria@demo.service loaded active running Demo\n'
+                 'huilang-hysteria@other.service loaded failed failed Other\n'
+                 'fail2ban.service loaded active running Fail2ban\n')
+        self.run.side_effect = [subprocess.CompletedProcess([], 0, units, ''),
+                                subprocess.CompletedProcess([], 0, RULES, '')]
+        with patch.dict(self.main['_service_cache'], until=0):
+            for _ in range(2):
+                self.assertEqual(self.main['_service_states'](),
+                                 dict(hy2='failed', fail2ban='active', ufw='active'))
+        self.assertEqual(self.run.call_count, 2)
+        self.assertEqual(self.run.call_args_list[0].args[0][:2], ['systemctl', 'list-units'])
+        self.assertEqual(self.run.call_args_list[1].args[0], ['ufw', 'status'])
+
+    def test_dashboard_unknown_state_does_not_imply_service_stopped(self):
+        self.run.side_effect = [subprocess.TimeoutExpired('systemctl', 2), FileNotFoundError(), OSError()]
+        with patch.dict(self.main['_service_cache'], until=0), patch.dict(self.main['_xray_run_cache'], t=0):
+            self.assertEqual(self.main['_service_states'](),
+                             dict(hy2='unknown', fail2ban='unknown', ufw='missing'))
+            self.assertIsNone(self.main['_xray_running']())
+
     def test_requires_admin_and_same_origin(self):
         paths = ['tasks/list','tasks/change','fail2ban/status','fail2ban/manage','firewall/list',
                  'timezone/options','timezone/preview','timezone/change',

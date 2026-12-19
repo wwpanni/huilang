@@ -1,0 +1,92 @@
+{% set tenant = P is defined %}{% set problem = err if tenant else error %}
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+{# The local HTTPS readiness check also recognizes older admin login pages by this title. #}
+<title>{% if tenant %}租户登录 · {% endif %}HuiLang</title>
+<script>/*THEME_JS*/</script>
+<style>
+{{ css|safe }}
+.login-shell {
+  min-height:100vh; min-height:100svh; display:grid; place-items:center;
+  padding:68px 16px; position:relative; isolation:isolate;
+  background:radial-gradient(ellipse at 20% 4%,var(--glow),transparent 54%),radial-gradient(ellipse at 89% 90%,var(--glow),transparent 54%),var(--canvas);
+}
+.login-shell::before { content:''; position:absolute; inset:0; z-index:-1; background:radial-gradient(var(--muted) .85px, transparent 1px) 0 0/23px 23px; opacity:.12; }
+.login-shell #themeBtn { position:absolute; top:18px; right:20px; background:var(--surface); border:1px solid var(--line); }
+.login-card { max-width:424px; width:100%; background:var(--surface); box-shadow:0 24px 80px #0b28451a,0 3px 12px #0a2d3f0a; border-radius:24px; overflow:hidden; }
+.login-banner { position:relative; isolation:isolate; overflow:hidden; height:130px; padding:32px 36px; color:white; background:linear-gradient(120deg,#10273c 14%,#104052 65%,#007e76); }
+.login-tenant .login-banner { background:linear-gradient(120deg,#103648,#00675f 70%,#008877); }
+.login-brand { display:flex; align-items:center; gap:6px; letter-spacing:-.9px; font-size:26px; font-weight:750; }
+.login-tide { position:absolute; width:100%; height:100%; inset:0; z-index:-1; }
+.login-body { padding:30px 36px 36px; }
+.login-body h1 { font-size:23px; letter-spacing:-.5px; font-weight:680; margin:0; }
+.login-body p { font-size:13px; color:var(--muted); line-height:1.65; margin:7px 0 24px; }
+.login-body label { display:block; font-weight:550; margin-bottom:8px; }
+.login-field { display:flex; align-items:center; border:1px solid var(--edge); border-radius:10px; padding:0 0 0 13px; color:var(--muted); margin-bottom:19px; overflow:hidden; }
+.login-field:focus-within { color:var(--accent); border-color:currentColor; box-shadow:0 0 0 3px var(--glow); }
+.login-field input { font-size:16px; color:var(--ink); min-width:0; width:100%; height:46px; background:transparent; border:none; padding:0 12px; outline:none; }
+.login-field input::placeholder { color:var(--muted); font-size:14px; opacity:.82; }
+.login-body svg { width:19px; height:19px; flex:none; stroke:currentColor; stroke-width:1.75; fill:none; stroke-linecap:round; stroke-linejoin:round; }
+#reveal { width:44px; height:44px; flex:none; display:grid; place-items:center; background:transparent; color:var(--muted); border:none; }
+#reveal:hover { color:var(--accent); }
+#reveal:focus-visible { outline-offset:-4px; }
+#reveal[aria-pressed=false] .strike { display:none; }
+.login-err { background:var(--danger-bg); color:var(--danger); font-size:13px; line-height:1.65; padding:10px 12px; border-radius:9px; margin-bottom:16px; overflow-wrap:anywhere; }
+#caps { margin:-9px 0 15px; color:var(--warn); }
+.login-body .btn-primary { display:flex; gap:9px; justify-content:center; align-items:center; width:100%; height:48px; margin-top:26px; border:none; border-radius:10px; background:var(--primary); color:white; font-weight:600; font-size:15px; box-shadow:0 4px 10px var(--glow); }
+.login-body .btn-primary:hover { filter:brightness(.93); }
+@media(max-width:480px) {
+  .login-shell { padding-inline:14px; }
+  .login-body { padding:25px 22px 28px; }
+  .login-banner { padding:23px 22px; height:108px; }
+}
+</style></head>
+<body class="login-shell {{ 'login-tenant' if tenant else 'login-admin' }}">
+  <button type="button" id="themeBtn" aria-label="外观" hidden></button>
+  <main class="login-card">
+    <div class="login-banner">
+      <div class="login-brand"><!--BRAND-->HuiLang</div>
+      <svg class="login-tide" viewBox="0 0 424 130" preserveAspectRatio="none" fill="none" aria-hidden="true">
+        {% for i in range(24) %}
+        <path d="M-26 {{ 105+i*2 }} C96 {{ 46+i*4 }} 157 {{ 178-i*2 }} 264 {{ 90+i*2 }} S392 {{ 24+i*5 }} 468 {{ 37-i*3 }}" stroke="#53fbe1" stroke-width=".9" opacity="{{ (17+i)/100 }}"/>
+        {% endfor %}
+      </svg>
+    </div>
+    <div class="login-body">
+      <h1>{{ '租户登录' if tenant else '管理员登录' }}</h1>
+      <p>{{ '查看剩余流量，管理节点与订阅。' if tenant else '使用管理员账号进入控制台。' }}</p>
+      {% if problem %}<div class="login-err" role="alert">{{ problem }}</div>{% endif %}
+      <form method="post"{% if tenant %} action="{{ P }}/login"{% endif %}>
+        <label for="username">用户名</label>
+        <div class="login-field">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 7 0 0 1 16 0"/></svg>
+          <input id="username" type="text" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="请输入用户名" required>
+        </div>
+        <label for="password">密码</label>
+        <div class="login-field">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2"/></svg>
+          <input id="password" type="password" name="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" placeholder="请输入密码" required>
+          <button id="reveal" type="button" aria-label="显示密码" aria-pressed="false" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="strike" d="M4 4l16 16"/></svg>
+          </button>
+        </div>
+        <p id="caps" role="status" hidden>大写锁定已开启</p>
+        <button type="submit" class="btn-primary">登录<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button>
+      </form>
+    </div>
+  </main>
+  <script>
+    document.getElementById('themeBtn').hidden = false;
+    const password = document.getElementById('password'), reveal = document.getElementById('reveal');
+    reveal.hidden = false;
+    reveal.onclick = () => {
+      password.type = password.type === 'password' ? 'text' : 'password';
+      reveal.setAttribute('aria-pressed', String(password.type === 'text'));
+    };
+    password.onkeyup = e => { document.getElementById('caps').hidden = !e.getModifierState('CapsLock'); };
+    password.onblur = () => { document.getElementById('caps').hidden = true; };
+    window.addEventListener('pagehide', () => { password.type = 'password'; reveal.setAttribute('aria-pressed','false'); });
+  </script>
+</body></html>

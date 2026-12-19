@@ -144,7 +144,13 @@ class MenuTests(unittest.TestCase):
         conn.request.assert_called_once_with('GET', '/new-Panel_1.0/login')
         client = self.panel()['app'].test_client()
         self.assertEqual(client.get('/original/login').status_code, 404)
-        self.assertEqual(client.get('/new-Panel_1.0/login').status_code, 200)
+        login = client.get('/new-Panel_1.0/login')
+        self.assertEqual(login.status_code, 200)
+        conn.getresponse.return_value.read.return_value = login.data[:4096]
+        self.assertTrue(cli.login_ready(15432, '/new-Panel_1.0'))
+        self.assertIn('管理员登录', login.get_data(as_text=True))
+        self.assertIn(b'autocomplete="current-password"', login.data)
+        self.assertNotIn(b'X-HuiLang-Admin', login.data)
 
     def test_path_validation_cancel_and_rollback(self):
         before = self.tenants.read_bytes()

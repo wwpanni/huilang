@@ -387,6 +387,8 @@ PYEOF
 
 install -m 0644 "$SCRIPT_DIR/mobile.css" "$SCRIPT_DIR/sidebar.js" "$SCRIPT_DIR/admin.js" "$SCRIPT_DIR/admin.html" \
     "$SCRIPT_DIR/subscriptions.js" "$SCRIPT_DIR/subscriptions.html" "$DEST/"
+install -m 0644 "$SCRIPT_DIR"/{login.html,theme.js,brand.svg,ui.css,console.css,navigation.html,navigation.css} \
+    "$SCRIPT_DIR"/{overview.html,overview.js,overview.css,lists.js,lists.css,ops.css} "$DEST/"
 install -m 0600 "$SCRIPT_DIR/limit/VERSION" "$SCRIPT_DIR/panel_update.py" "$DEST/"
 install -m 0600 "$SCRIPT_DIR/huilang_time.py" "$SCRIPT_DIR/timezone_admin.py" "$SCRIPT_DIR/geo_update.py" "$DEST/"
 install -m 0600 "$SCRIPT_DIR/geo_cn.py" "$SCRIPT_DIR/cn_areas.csv" "$SCRIPT_DIR/AreaCity-LICENSE.txt" "$DEST/"

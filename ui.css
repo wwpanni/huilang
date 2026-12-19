@@ -1,0 +1,107 @@
+/* Shared foundation, also used without any of the console CSS on public pages. */
+*, *::before, *::after { box-sizing:border-box; }
+[hidden] { display:none !important; }
+:root {
+  color-scheme:light;
+  --ink:#15293d; --muted:#607386; --line:#e2eaf0; --edge:#d5e0e8;
+  --canvas:#f4f7fa; --surface:#fff; --wash:#f5f8fb;
+  --primary:#008473; --accent:#007c6c; --glow:#17cbb320; --tint:#e3f7f2;
+  --danger:#b03943; --danger-bg:#fff0f1; --warn:#925300;
+  --shadow:0 2px 4px #0a294006,0 1px 1px #0a294004;
+}
+:root[data-theme=light] {
+  --canvas:#f5f7fc; --primary:#335fc9; --accent:#2859c0; --glow:#699cff21; --tint:#eaf1ff;
+}
+:root.dark {
+  color-scheme:dark;
+  --ink:#e3edf5; --muted:#a0b3c5; --line:#2b3b4a; --edge:#384b5d;
+  --canvas:#0e1721; --surface:#172431; --wash:#1e2e3c;
+  --primary:#047f72; --accent:#53ddc6; --glow:#12cfb51c; --tint:#153f3f;
+  --danger:#ffadb0; --danger-bg:#452831; --warn:#ffd18a;
+  --shadow:0 2px 6px #0001;
+}
+html body:is(.login-shell,.console) {
+  font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  -webkit-font-smoothing:antialiased; font-variant-numeric:tabular-nums;
+  color:var(--ink); margin:0; -webkit-text-size-adjust:100%;
+}
+button, input, select, textarea { font:inherit; accent-color:var(--accent); }
+button { cursor:pointer; touch-action:manipulation; }
+button:disabled { cursor:not-allowed; }
+:is(button,a,summary,select,input):focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+html body.console { background:var(--canvas); }
+html .console a { color:var(--accent); }
+.hl-mark { display:block; flex:none; }
+html body #themeBtn {
+  width:38px; height:38px; padding:0; border:none; border-radius:10px; background:transparent;
+  display:grid; place-items:center; color:var(--muted);
+}
+html body #themeBtn:is(:hover,[aria-expanded=true]) { color:var(--accent); background:var(--tint); }
+#appearance {
+  position:fixed; z-index:98; padding:5px; background:var(--surface); color:var(--ink);
+  width:170px; max-height:calc(100dvh - 16px); overflow:auto; border:1px solid var(--line);
+  border-radius:13px; box-shadow:0 10px 36px #031e3826;
+}
+#appearance button {
+  border:none; border-radius:8px; width:100%; padding:10px 12px; background:none; color:inherit;
+  display:flex; gap:10px; align-items:center; font-size:14px;
+}
+#appearance button::before { content:''; width:16px; height:16px; border:1px solid #8e9fac55; border-radius:50%; background:linear-gradient(90deg,#122b41 50%,#12b69b 50%); }
+#appearance [data-mode=light]::before { background:linear-gradient(90deg,white 50%,#5a82ed 50%); }
+#appearance [data-mode=dark]::before { background:#182938; }
+#appearance [data-mode=auto]::before { background:linear-gradient(90deg,#254055 50%,white 50%); }
+#appearance button:hover { background:var(--wash); }
+#appearance button[aria-pressed=true] { color:var(--accent); background:var(--tint); }
+#appearance button[aria-pressed=true]::after { content:''; margin-left:auto; width:6px; height:11px; border:solid currentColor; border-width:0 2px 2px 0; transform:rotate(42deg); }
+
+/* Common panels, controls and feedback. Page-specific modules follow this file. */
+html .console :is(.topbar,.panel,.modal-box) { color:var(--ink); background:var(--surface); border-color:var(--line); }
+html .console .panel { border-radius:15px; box-shadow:var(--shadow); }
+html .console .panel-head { color:inherit; font-size:16px; font-weight:630; padding:17px 21px; border-color:var(--line); }
+html .console .panel-head .count { color:var(--accent); background:var(--tint); padding:2px 9px; border-radius:20px; }
+html .console :is(.btn-sm,.btn-primary,.btn-sm-reset,.btn-cancel,.btn-sm-danger,.btn-sm-resume,.btn-sm-warn) {
+  min-height:34px; font-weight:540; font-size:13px; padding:6px 13px; line-height:1.5;
+  border-radius:8px; transition:background .13s,filter .13s,border-color .13s;
+}
+html .console :is(.btn-sm,.btn-primary) { color:white; background:var(--primary); border:1px solid transparent; box-shadow:0 2px 3px #033f4010; }
+html .console :is(.btn-sm-reset,.btn-cancel) { color:var(--ink); border:1px solid var(--edge); background:var(--surface); }
+html .console :is(.btn-sm-reset,.btn-cancel):enabled:hover { border-color:var(--accent); color:var(--accent); }
+html .console :is(.btn-sm,.btn-primary):enabled:hover { filter:brightness(.92); background:var(--primary); }
+html .console .btn-sm-danger { color:var(--danger); background:var(--danger-bg); border-color:transparent; }
+html .console :is(.btn-sm-resume,.btn-sm-danger,.btn-sm-warn):enabled:hover { border-color:currentColor; }
+html .console :is(th,td) { color:inherit; border-color:var(--line); }
+html .console th { color:var(--muted); background:var(--wash); }
+html .console tr:hover td { background:var(--wash); }
+html .console :is(.mono,.form-grid label,.hint,.empty-state,.footer-note,.modal-sub-label,.badge-flow,.an-sec-head) { color:var(--muted); }
+html .console .node-chip:not(.chip-protected) { color:var(--ink); background:var(--wash); border-color:var(--line); }
+html .console :is(.traffic-up,.tag.status-run) { color:var(--accent); }
+html .console .tag.status-run { background:var(--tint); border-radius:20px; }
+html .console .tag.status-pause { background:var(--danger-bg); color:var(--danger); border-radius:20px; }
+html .console .modal-backdrop { background:#061e336b; backdrop-filter:blur(3px); }
+html .console .modal-box { border-radius:17px; border:1px solid var(--line); box-shadow:0 16px 60px #0a162739; }
+html .console .modal-box h3 { color:inherit; font-size:18px; margin-bottom:20px; }
+html .console .modal-box :is(.node-check-item,.an-bound-item) { color:inherit; border-color:var(--line); border-radius:9px; }
+html .console .modal-actions { flex-wrap:wrap; gap:10px; }
+html .console .modal-actions button { min-height:39px; padding-inline:17px; font-size:14px; }
+html .console :is(.modal-box,.form-grid,.fw-add,.ops-bar) :is(select,input:not([type=checkbox],[type=radio]),textarea) {
+  min-width:0; background:var(--surface); border:1px solid var(--edge); color:var(--ink); border-radius:8px;
+}
+html .console :is(.modal-box,.ops-bar,.fw-add) :is(select,input:not([type=checkbox],[type=radio])) { min-height:38px; }
+html .console :is(.form-grid,.modal-box,.fw-add,.ops-bar) :is(input,select,textarea):focus { border-color:var(--accent); box-shadow:0 0 0 3px var(--glow); }
+html .console .form-grid { row-gap:14px; }
+html .console .form-grid .hint { font-size:12px; line-height:1.55; margin-top:5px; }
+html .console .form-grid label { font-size:13px; }
+#qrBox svg { background:white; }
+html .console #async-toast { border-radius:12px; font-weight:500; font-size:14px; padding:12px 18px; box-shadow:0 8px 34px #0a253326; }
+html .console #async-toast:not(.err) { background:#103a40; color:#f4fffe; }
+@media (max-width:960px) {
+  html .console .panel-head { font-size:15px; padding:12px 14px; }
+  html .console :is(.btn-sm,.btn-sm-reset,.btn-cancel,.btn-sm-danger,.btn-sm-resume,.btn-sm-warn) { padding:7px 10px; min-height:40px; }
+  html .console :is(.modal-box,.ops-bar,.fw-add) :is(select,input:not([type=checkbox],[type=radio])) { min-height:44px; font-size:16px; }
+  html .console .modal-actions button { min-height:44px; }
+  html .console tr:hover td { background:transparent; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .modal-backdrop.open .modal-box,dialog[open],#appearance:not([hidden]) { animation:surface-in .14s ease-out; }
+  @keyframes surface-in { from { opacity:0; transform:translateY(4px); } }
+}

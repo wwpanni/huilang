@@ -1,0 +1,131 @@
+/* Management lists only. The HTML remains a complete, usable table without JS. */
+:is(#clients-panel,#vless-panel,#hy2-panel) .panel-head .count { margin-right:auto; }
+.list-tools {
+  display:flex; align-items:center; gap:12px; flex-wrap:wrap; padding:15px 21px;
+  border-bottom:1px solid var(--line); background:var(--surface);
+}
+.list-search { flex:1 1 215px; max-width:340px; position:relative; min-width:0; }
+.list-search::before,.list-search::after { content:''; position:absolute; pointer-events:none; color:var(--muted); }
+.list-search::before { width:13px; height:13px; border:1.6px solid; border-radius:50%; left:13px; top:calc(50% - 8px); }
+.list-search::after { width:7px; height:1.6px; transform:rotate(45deg); background:currentColor; left:23px; top:calc(50% + 4px); }
+.list-search-input,.list-status-select {
+  padding:7px 12px; border-radius:9px; border:1px solid var(--edge); min-height:38px; min-width:0;
+  background:var(--surface); color:var(--ink); font-size:13px;
+}
+.list-search-input { width:100%; padding-left:38px; }
+.list-search-input::placeholder { color:var(--muted); }
+.list-tools :is(input,select):focus { outline:none; border-color:var(--accent); box-shadow:0 0 0 3px var(--glow); }
+.list-result-count { margin-left:auto; font-size:12px; color:var(--muted); }
+.list-filter-empty { text-align:center; color:var(--muted); padding:36px 12px; }
+
+/* Keep the name itself selectable and searchable without a duplicate initial. */
+.list-avatar {
+  display:inline-grid; place-items:center; vertical-align:middle; width:32px; height:32px; margin-right:9px;
+  border-radius:10px; background:var(--tint); color:var(--accent); font:650 14px/1 system-ui,sans-serif;
+}
+.list-avatar::before { content:attr(data-initial); }
+.list-avatar[data-tone="1"] { background:#eaf0ff; color:#3c61b4; }
+.list-avatar[data-tone="2"] { background:#f2effe; color:#7051b9; }
+html.dark .list-avatar[data-tone="1"] { color:#b3c9ff; background:#253950; }
+html.dark .list-avatar[data-tone="2"] { color:#d4bfff; background:#382f50; }
+:is(#clients-panel,#vless-panel,#hy2-panel) td:first-child .mono,#admin-panel td.tenant-label {
+  color:var(--ink); font-family:inherit; font-weight:600; font-size:14px;
+}
+:is(#clients-panel,#admin-panel,#vless-panel,#hy2-panel) tr.paused td { opacity:1; }
+:is(#clients-panel,#admin-panel,#vless-panel,#hy2-panel) .row-state .tag {
+  font-size:12px; font-weight:540; margin:0; padding:4px 9px; white-space:nowrap;
+}
+:is(#clients-panel,#admin-panel,#vless-panel,#hy2-panel) .row-state .tag::before {
+  content:''; display:inline-block; width:6px; height:6px; background:currentColor; border-radius:50%;
+  margin-right:6px; vertical-align:2px;
+}
+:is(#vless-panel,#hy2-panel) tr:not(.paused) .status-pause,.list-protected {
+  color:var(--warn); background:var(--wash);
+}
+.list-protected { display:inline-block; padding:2px 6px; margin-left:4px; border-radius:6px; font-size:11px; font-weight:520; }
+#clients-panel .node-chip { border-radius:7px; padding:4px 8px; line-height:1.45; }
+:is(#clients-panel,#vless-panel,#hy2-panel) .usage-cell strong { font-size:13px; color:var(--ink); }
+
+/* pollUsage owns the dynamic strings, level and meter width. */
+#admin-panel .tenant-grants { gap:5px; }
+#admin-panel .tenant-grants span { background:var(--tint); color:var(--accent); border-radius:6px; overflow-wrap:anywhere; }
+#admin-panel .tenant-grants .list-restricted { color:var(--warn); background:var(--wash); }
+#admin-panel td.tenant-usage { color:var(--muted); font-size:12px; white-space:normal; overflow-wrap:anywhere; }
+#admin-panel .tenant-total { display:block; font-size:13px; color:var(--ink); }
+#admin-panel .tenant-gauge { height:6px; margin:5px 0; }
+#admin-panel .tenant-gauge span { border-radius:inherit; }
+#admin-panel .tenant-left { color:var(--alert,var(--muted)); }
+#admin-panel .tenant-renewal:not(:empty) { margin-top:3px; text-wrap:pretty; }
+#admin-panel .tenant-expiry { color:var(--ink); font-weight:540; margin-top:6px; padding-top:5px; border-top:1px dashed var(--line); }
+#admin-panel [data-level=expired] .tenant-expiry { color:var(--danger); }
+#admin-panel :is([data-level=high],[data-level=warn]) .row-state .status-run { background:var(--wash); color:var(--alert); }
+#admin-panel .row-state .status-pause { color:var(--danger); background:var(--danger-bg); }
+#admin-panel .limit-route.unmapped { color:var(--warn); }
+
+/* Flat, compact row links and a single menu for secondary or destructive actions. */
+:is(#clients-panel,#admin-panel) .row-actions { align-items:center; gap:3px; }
+:is(#clients-panel,#admin-panel) .row-actions > button {
+  padding:6px 8px; border:none; color:var(--accent); background:transparent; box-shadow:none;
+  font-size:13px; font-weight:560; border-radius:8px; min-height:34px; white-space:nowrap;
+}
+:is(#clients-panel,#admin-panel) .row-actions > .list-more-trigger { color:var(--muted); }
+.list-more-trigger::after {
+  content:''; display:inline-block; border:solid currentColor; border-width:0 1.5px 1.5px 0; width:6px; height:6px;
+  transform:rotate(45deg); margin:0 1px 3px 7px;
+}
+:is(#clients-panel,#admin-panel) .row-actions > button:is(:enabled:hover,[aria-expanded=true]) {
+  color:var(--accent); background:var(--tint); filter:none;
+}
+.list-more-menu {
+  position:fixed; inset:auto; margin:0; z-index:96; width:min(180px,calc(100vw - 16px));
+  padding:5px; overflow:auto; overscroll-behavior:contain; border:1px solid var(--line); border-radius:12px;
+  background:var(--surface); color:var(--ink); box-shadow:0 10px 34px #061d3529;
+}
+html.dark .list-more-menu { box-shadow:0 12px 40px #030a1466; }
+:is(#clients-panel,#admin-panel) .list-more-menu button {
+  display:block; width:100%; text-align:left; padding:8px 11px; min-height:36px;
+  border-radius:7px; border:none; background:transparent; color:var(--ink); font-size:13px; font-weight:500; box-shadow:none;
+}
+:is(#clients-panel,#admin-panel) .list-more-menu .btn-sm-danger { color:var(--danger); }
+:is(#clients-panel,#admin-panel) .list-more-menu .btn-sm-resume { color:var(--accent); }
+:is(#clients-panel,#admin-panel) .list-more-menu .btn-sm-warn { color:var(--warn); }
+:is(#clients-panel,#admin-panel) .list-more-menu button:is(:enabled:hover,:focus-visible) { filter:none; background:var(--wash); }
+:is(#clients-panel,#admin-panel) .list-more-menu button:focus-visible { outline-offset:-2px; }
+
+@media (min-width:961px) {
+  :is(#vless-panel,#hy2-panel,#clients-panel) :is(td,th) { padding-inline:clamp(8px,1.1vw,18px); }
+  :is(#vless-panel,#hy2-panel) .row-actions button { padding-inline:9px; }
+  :is(#vless-panel,#hy2-panel) .row-actions { min-width:104px; }
+  :is(#clients-panel,#admin-panel) .row-actions { flex-wrap:nowrap; }
+  :is(#clients-panel,#admin-panel) :is(td,th):last-child { width:1%; }
+  #clients-panel td:first-child { width:20%; }
+  #clients-panel td.usage-cell { width:21%; }
+  #clients-panel td.row-state { width:1%; }
+  #admin-panel td.tenant-label { min-width:95px; }
+  #admin-panel td[data-label="账号"] { white-space:normal; max-width:140px; }
+  #admin-panel td.tenant-usage { min-width:175px; width:27%; }
+  #admin-panel .tenant-grants { width:auto; max-width:170px; min-width:112px; }
+}
+@media (min-width:961px) and (max-width:1160px) {
+  #admin-panel .row-actions { min-width:80px; display:grid; gap:1px; }
+  #admin-panel .tenant-grants { min-width:90px; }
+  #admin-panel :is(th,td) { padding-inline:7px; }
+  #admin-panel td.tenant-label { min-width:70px; }
+}
+@media (max-width:960px) {
+  .list-tools { padding:12px 14px; gap:9px; }
+  .list-search-input,.list-status-select { min-height:44px; font-size:16px; }
+  .list-search { max-width:none; }
+  .list-avatar { width:29px; height:29px; margin-right:7px; }
+  :is(#clients-panel,#admin-panel,#vless-panel,#hy2-panel) tbody { background:var(--line); }
+  :is(#clients-panel,#admin-panel,#vless-panel,#hy2-panel) tbody tr { background:var(--surface); padding:16px 14px; gap:9px; }
+  :is(#clients-panel,#admin-panel) .row-actions { grid-template-columns:1fr 1fr minmax(68px,auto); }
+  :is(#clients-panel,#admin-panel) .row-actions button { min-height:42px; }
+  #admin-panel td.tenant-usage { padding:10px 12px; border-radius:10px; background:var(--wash); text-align:left; }
+  #admin-panel td.tenant-usage::before { position:static; float:right; font-size:11px; padding-left:6px; }
+  #admin-panel .tenant-total { clear:both; font-size:14px; }
+}
+@media (max-width:515px) {
+  .list-search { flex-basis:100%; }
+  .list-status-select { flex:1; }
+}

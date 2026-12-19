@@ -1,0 +1,189 @@
+/* The dashboard is a single page, including after a tenant-content replacement. */
+.tenant-console { --tenant-gutter:clamp(14px,4.25vw,28px); overflow-wrap:anywhere; }
+.tenant-console :is(.tenant-header,#tenant-content) {
+  max-width:1080px; margin:0 auto; padding:0 var(--tenant-gutter);
+}
+.tenant-console :is(.tenant-header,.tenant-brand,.tenant-account summary,.quota-stats,.quota-dates,.node-header,.node-usage) {
+  display:flex; align-items:center; gap:10px;
+}
+.tenant-console .tenant-header { min-height:76px; gap:14px; }
+.tenant-console .tenant-icon { display:block; flex:none; }
+.tenant-console .tenant-brand { font-size:23px; font-weight:740; letter-spacing:-.8px; gap:6px; margin-right:auto; }
+.tenant-console .tenant-account { position:relative; z-index:3; }
+.tenant-console .tenant-account summary {
+  min-height:44px; list-style:none; cursor:pointer; font-weight:550; gap:8px; border-radius:9px;
+}
+.tenant-console .tenant-account summary::-webkit-details-marker { display:none; }
+.tenant-console .tenant-account[open] summary .tenant-icon { transform:rotate(180deg); }
+.tenant-console .tenant-user { max-width:min(30vw,250px); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.tenant-console .tenant-face {
+  display:grid; place-items:center; border-radius:50%; width:34px; height:34px;
+  background:var(--tint); color:var(--accent); font-weight:650;
+}
+.tenant-console .account-menu {
+  position:absolute; top:calc(100% + 6px); right:0; width:min(224px,80vw); max-height:calc(100dvh - 80px); overflow:auto;
+  background:var(--surface); border:1px solid var(--line); border-radius:14px; padding:14px 16px 4px;
+  box-shadow:0 10px 36px #031e3826;
+}
+.tenant-console .account-menu span { display:block; font-size:12px; color:var(--muted); margin:3px 0 12px; }
+.tenant-console .account-menu .logout-link {
+  display:flex; align-items:center; min-height:44px; border-top:1px solid var(--line); font-size:14px;
+}
+.tenant-console .account-menu .logout-link:hover { text-decoration:underline; }
+
+/* The only decoration is an inline wave behind the balance, not a usage graph. */
+.tenant-console #quota-panel {
+  --sea:#0d6f70; --tide:#5ae9ce; --state:#a5f6e4;
+  position:relative; isolation:isolate; overflow:hidden; border-radius:20px; box-shadow:0 6px 14px #0f384916;
+  color:#d2e4e9; background:radial-gradient(ellipse at 115% 7%,var(--sea),transparent 68%),linear-gradient(155deg,#162f45,#102937 90%);
+}
+html[data-theme=light] .tenant-console #quota-panel { --sea:#336bb6; --tide:#8fcaff; --state:#b3edff; }
+.tenant-console #quota-panel:is([data-level=warn],[data-level=high]) { --state:#ffdc97; }
+.tenant-console #quota-panel[data-blocked='1'] { --state:#ffbeaf; }
+.tenant-console .tenant-waves {
+  position:absolute; z-index:-1; right:-8%; top:0; width:82%; height:170px; opacity:.68;
+  mask-image:linear-gradient(90deg,transparent,black 75%); pointer-events:none;
+}
+.tenant-console .quota-body { padding:26px 30px; position:relative; }
+.tenant-console #q-left {
+  display:block; margin-top:4px; font-size:clamp(32px,10.4vw,46px); font-weight:650;
+  letter-spacing:-1.4px; line-height:1.25; color:white;
+}
+.tenant-console #q-left small { font-size:.52em; letter-spacing:0; font-weight:550; margin-left:.27em; }
+.tenant-console #q-state {
+  display:flex; align-items:center; gap:7px; font-weight:540; color:var(--state);
+  position:absolute; top:25px; right:28px; font-size:13px;
+}
+.tenant-console :is(#q-state,.row-state .tag)::before {
+  content:''; width:6px; height:6px; border-radius:50%; background:currentColor;
+}
+.tenant-console .quota-body .tenant-gauge { background:#ffffff2a; height:7px; margin:13px 0 0; }
+.tenant-console #q-fill { background:var(--meter,linear-gradient(90deg,#20b49e,var(--tide))); border-radius:inherit; }
+.tenant-console .quota-stats { margin-top:10px; font-size:13px; justify-content:space-between; flex-wrap:wrap; gap:2px 8px; }
+.tenant-console #q-used { color:white; margin-left:6px; font-weight:550; }
+.tenant-console .quota-breakdown { color:#b9d1db; font-size:12px; margin-top:3px; }
+.tenant-console .quota-dates { margin-top:14px; padding-top:12px; border-top:1px solid #ffffff24; gap:8px; }
+.tenant-console #q-expiry { margin:0; text-wrap:pretty; color:#deedf0; }
+.tenant-console [data-level=expired] #q-expiry { color:var(--state); }
+.tenant-console #q-term { white-space:nowrap; font-size:13px; font-weight:550; color:#ffe6ae; margin-left:auto; }
+.tenant-console #q-term:empty { display:none; }
+.tenant-console #q-renewal { background:#ffffff10; color:white; margin-top:10px; }
+.tenant-console #q-reset-time { color:#deedf0; }
+.tenant-console #q-refill { font-size:13px; font-weight:550; }
+.tenant-console #q-warning:not(:empty) {
+  margin-top:12px; color:var(--state); padding:9px 12px; background:#020c1c40; font-size:13px;
+  border-left:3px solid; border-radius:5px; line-height:1.6;
+}
+.tenant-console #q-warning:empty { display:none; }
+.tenant-console .tenant-note { color:var(--muted); font-size:13px; margin:14px 2px 0; }
+
+/* Wide screens have one column per protocol. The narrow layout shares one subscription entry. */
+.tenant-console .tenant-nodes { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:22px; margin-top:24px; }
+.tenant-console .protocol-group:only-child { grid-column:1 / -1; }
+.tenant-console .protocol-header {
+  display:flex; align-items:center; justify-content:space-between; gap:6px 12px; flex-wrap:wrap; margin:0 1px 12px;
+}
+.tenant-console .protocol-group h2 { display:flex; gap:9px; align-items:center; font-size:17px; letter-spacing:-.3px; margin:0; }
+.tenant-console .protocol-group > h2 { margin:20px 0 12px; }
+.tenant-console .node-heading .count { font-size:13px; font-weight:500; letter-spacing:0; color:var(--muted); }
+.tenant-console .protocol-group .node-actions { display:flex; gap:16px; align-items:center; margin:0; flex-basis:auto; }
+.tenant-console .node-limit { color:var(--muted); font-size:13px; }
+.tenant-console :is(.node-add,.tenant-subscribe,.node-tools button) {
+  display:flex; align-items:center; justify-content:center; gap:6px;
+}
+.tenant-console .protocol-group .node-add {
+  background:none; border:none; color:var(--accent); min-height:40px; padding:0; font-weight:570; font-size:14px;
+}
+.tenant-console .node-add:hover { text-decoration:underline; }
+.tenant-console .node-list { display:grid; gap:14px; align-items:start; }
+.tenant-console .node-card,.tenant-console .protocol-group .empty-state {
+  background:var(--surface); border:1px solid var(--line); border-radius:16px; box-shadow:var(--shadow);
+}
+.tenant-console .node-card { padding:20px 20px 0; min-width:0; }
+.tenant-console .protocol-group .empty-state { padding:56px 16px; font-size:14px; text-align:center; }
+.tenant-console .protocol-icon {
+  display:grid; place-items:center; background:var(--tint); color:var(--accent);
+  flex:none; width:42px; height:42px; border-radius:12px;
+}
+.tenant-console #hy2-panel .protocol-icon { background:#eaf0ff; color:#4873ce; }
+html.dark .tenant-console #hy2-panel .protocol-icon { background:#233650; color:#99bcff; }
+.tenant-console .node-identity { min-width:0; font-size:12px; color:var(--muted); }
+.tenant-console .node-identity h3 { color:var(--ink); font-size:16px; line-height:1.4; font-weight:630; margin:0 0 3px; }
+.tenant-console .row-state { margin-left:auto; flex:none; }
+.tenant-console .node-card .row-state .tag { display:flex; align-items:center; gap:6px; padding:0; margin:0; background:none; font-size:12px; }
+.tenant-console .node-usage { font-size:13px; color:var(--muted); justify-content:space-between; padding:15px 0; }
+.tenant-console .traffic-used { color:var(--ink); font-weight:560; }
+.tenant-console .node-tools {
+  border-top:1px solid var(--line); display:grid; grid-template-columns:1fr 1fr 44px; align-items:center; min-height:50px;
+}
+.tenant-console .node-tools button {
+  color:var(--ink); font-size:13px; font-weight:510; background:none; border:0; border-radius:7px; padding:0;
+  min-height:44px; position:relative;
+}
+.tenant-console .node-tools button:nth-child(2)::before,.tenant-console .node-tools button:nth-child(2)::after {
+  content:''; position:absolute; width:1px; height:18px; background:var(--line); left:0;
+}
+.tenant-console .node-tools button:nth-child(2)::after { left:auto; right:0; }
+.tenant-console .node-tools button:is(:hover,[aria-expanded=true]) { background:var(--wash); color:var(--accent); }
+.tenant-console .node-extra { border-top:1px solid var(--line); padding:14px 0 16px; }
+.tenant-console .node-parameters { display:grid; grid-template-columns:auto minmax(0,1fr); gap:5px 10px; font-size:13px; color:var(--muted); }
+.tenant-console .node-parameters span:nth-child(even) { text-align:right; color:var(--ink); }
+.tenant-console .node-commands { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-top:14px; }
+.tenant-console .node-commands button { width:100%; }
+.tenant-console .tenant-footer { padding:22px 0 max(28px,env(safe-area-inset-bottom)); font-size:12px; color:var(--muted); text-align:center; }
+.tenant-console #qrLink {
+  font-size:11px; overflow-wrap:anywhere; white-space:pre-wrap; max-height:80px; overflow:auto;
+  text-align:left; background:var(--wash); padding:8px; border-radius:6px;
+}
+@media(min-width:860px) {
+  .tenant-console .protocol-group:only-child .node-list { grid-template-columns:repeat(2,minmax(0,1fr)); gap:20px; }
+  .tenant-console .node-list > :only-child { grid-column:1 / -1; }
+  .tenant-console .node-commands { grid-template-columns:repeat(4,minmax(0,1fr)); }
+  .tenant-console .node-commands button { padding-inline:5px; min-height:38px; }
+  .tenant-console .quota-body { display:grid; grid-template-columns:1fr 1fr; grid-template-rows:24px auto; gap:6px 52px; }
+  .tenant-console .quota-balance { grid-column:1; grid-row:1 / span 2; }
+  .tenant-console .quota-dates { grid-column:2; grid-row:2; border-top:none; padding:0; margin:0; align-self:end; }
+  .tenant-console .tenant-gauge { grid-column:1; grid-row:3; }
+  .tenant-console .quota-stats { grid-column:1; grid-row:4; margin:5px 0 0; }
+  .tenant-console .quota-breakdown { grid-column:1; grid-row:5; margin-top:0; }
+  .tenant-console #q-renewal { grid-column:2; grid-row:3 / span 3; margin-top:8px; align-self:start; }
+  .tenant-console #q-warning:not(:empty) { grid-column:1 / -1; grid-row:6; }
+  .tenant-console .tenant-waves { top:-14px; width:62%; opacity:.4; }
+}
+@media(max-width:859px) {
+  .tenant-console .tenant-nodes { grid-template-columns:minmax(0,1fr); gap:17px; margin-top:14px; }
+  .tenant-console .tenant-header { min-height:68px; gap:10px; }
+  .tenant-console .tenant-brand { font-size:21px; }
+  .tenant-console .hl-mark { width:30px; height:30px; }
+  .tenant-console .quota-body { padding:20px; }
+  .tenant-console #q-state { top:21px; right:20px; font-size:12px; }
+  .tenant-console .tenant-waves { width:90%; height:140px; right:-18%; }
+  .tenant-console .protocol-header { display:grid; grid-template-columns:minmax(0,1fr) auto; margin:0 0 9px; gap:0 5px; }
+  .tenant-console .protocol-group .node-actions { display:contents; }
+  .tenant-console .protocol-group .tenant-subscribe {
+    width:100%; min-height:48px; font-size:15px; font-weight:590; border-radius:13px; gap:8px;
+    grid-row:1; grid-column:1 / -1; margin-bottom:17px;
+  }
+  .tenant-console .protocol-group + .protocol-group .tenant-subscribe { display:none; }
+  .tenant-console .protocol-group > .tenant-subscribe { margin-bottom:0; }
+  .tenant-console .node-heading { min-height:40px; flex-wrap:wrap; }
+  .tenant-console .node-limit { max-width:116px; text-align:right; }
+  .tenant-console .node-card { padding:17px 17px 0; }
+  .tenant-console .node-commands button { min-height:44px; }
+}
+@media(max-width:540px) {
+  .tenant-console .tenant-user { display:none; }
+  .tenant-console .quota-stats,.tenant-console #q-expiry,.tenant-console #q-term { font-size:12.5px; }
+  .tenant-console .quota-dates { align-items:flex-start; }
+  .tenant-console .quota-dates .tenant-icon { margin-top:2px; }
+  .tenant-console .tenant-account summary { gap:4px; }
+}
+@media(max-width:360px) {
+  .tenant-console .node-card { padding:14px 12px 0; }
+  .tenant-console .protocol-group h2 { font-size:15px; gap:6px; }
+  .tenant-console .protocol-icon { width:34px; height:36px; }
+  .tenant-console .node-header { gap:8px; }
+  .tenant-console .quota-body { padding:17px 15px; }
+  .tenant-console #q-state { top:18px; right:15px; }
+  .tenant-console .node-limit { max-width:88px; }
+}

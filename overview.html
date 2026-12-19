@@ -1,0 +1,167 @@
+{% macro ov_icon(name, size=18) -%}
+{% set paths = {
+  'building':'M2 21h20M4 21V4l10-2v19M14 9h6v12M8 7h2m-2 4h2m-2 4h2m6-2h1m-1 4h1',
+  'plus':'M12 4v16M4 12h16', 'right':'m9 6 6 6-6 6',
+  'cpu':'M6 5h12q1 0 1 1v12q0 1-1 1H6q-1 0-1-1V6q0-1 1-1ZM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
+  'mem':'M3 6h18v11H3zM7 10v3m5-3v3m5-3v3M7 17v2m5-2v2m5-2v2',
+  'disk':'M3 14 5 5h14l2 9v4q0 2-2 2H5q-2 0-2-2zM3 14h18M7 17h.5m3 0h.5',
+  'connections':'M2.5 9.2Q12 1 21.5 9.2M5.7 12.8q6.3-5.5 12.6 0M9 16q3-2.6 6 0M12 19h.1',
+  'xray':'M12 2 2.5 7.3v9.4L12 22l9.5-5.3V7.3ZM2.5 7.3 12 13l9.5-5.7M12 13v9',
+  'hy2':'M14 2 4 14h7l-1 8 10-12h-7z',
+  'ufw':'M2 5h20v14H2zM2 9.7h20M2 14.4h20M8 5v4.7m8-4.7v4.7m-4 0v4.7m-4 0V19m8-4.6V19',
+  'fail2ban':'M12 2c-3 2-6 3-9 3v6c0 5 4.4 9.1 9 11 4.6-1.9 9-6 9-11V5c-3 0-6-1-9-3ZM8 12l2.8 2.8 5.3-5.5',
+  'refresh':'M20 4v6h-6M4 20v-6h6M20 10a8.3 8.3 0 0 0-15-3M4 14a8.3 8.3 0 0 0 15 3'
+} %}
+<svg class="ov-icon" width="{{ size }}" height="{{ size }}" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="{{ paths[name] }}"/></svg>
+{%- endmacro %}
+
+{% macro ov_trend(prefix) -%}
+<section class="ov-card ov-trend" aria-label="当前会话网卡速率">
+  <div class="ov-head">
+    <h2>{{ '实时网速' if prefix == 'sv' else '当前会话网速' }}</h2>
+    <select class="ov-range" aria-label="网速趋势时间范围">
+      {% for minutes in (1, 3, 5) %}<option value="{{ minutes }}" {% if minutes == 5 %}selected{% endif %}>最近 {{ minutes }} 分钟</option>{% endfor %}
+    </select>
+  </div>
+  <div class="ov-speeds">
+    <span>下载 <strong id="{{ prefix }}-net-down">—</strong></span>
+    <span>上传 <strong id="{{ prefix }}-net-up">—</strong></span>
+  </div>
+  <div class="ov-chart" role="img" aria-label="等待网卡采样">
+    <div class="ov-y"></div>
+    <svg class="ov-lines" viewBox="0 0 640 160" preserveAspectRatio="none" aria-hidden="true">
+      {% for direction in ('down','up') %}
+      <defs><linearGradient id="{{ prefix }}-area-{{ direction }}" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="currentColor" stop-opacity=".19"/><stop offset="1" stop-color="currentColor" stop-opacity=".015"/>
+      </linearGradient></defs>
+      <path class="ov-fill" fill="url(#{{ prefix }}-area-{{ direction }})"/>
+      <path class="ov-stroke" vector-effect="non-scaling-stroke" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4"/>
+      {% endfor %}
+    </svg>
+    <div class="ov-x"></div>
+    <div class="ov-empty">等待网卡采样…</div>
+  </div>
+</section>
+{%- endmacro %}
+
+<section id="sys-status" class="ov-page panel" data-now="{{ last_update|default('') }}" aria-label="运行概览">
+  <div class="ov-title ov-head">
+    <div class="ov-row"><h1>运行概览</h1><span class="ov-state" id="ov-health">读取中…</span></div>
+    {% if not error %}
+    <div class="ov-row ov-actions">
+      {% if limit_on %}
+      <button type="button" class="ov-btn" onclick="openTenantModal()">{{ ov_icon('building',16) }}创建租户</button>
+      {% else %}
+      <a href="#tenants" class="ov-btn">{{ ov_icon('building',16) }}租户管理</a>
+      {% endif %}
+      <details class="ov-menu">
+        <summary class="ov-btn ov-primary">{{ ov_icon('plus') }}添加节点</summary>
+        <div class="ov-popover">
+          <button type="button" onclick="openVlessModal()">{{ ov_icon('xray') }}VLESS-REALITY</button>
+          <button type="button" onclick="openHy2Modal()">{{ ov_icon('hy2') }}Hysteria2</button>
+        </div>
+      </details>
+    </div>
+    {% endif %}
+  </div>
+  <div class="ov-error" role="status" hidden></div>
+  <div id="restart-msg" class="flash-msg" role="status" style="display:none"></div>
+  <div class="ops-bar disk-alert" id="disk-alert" role="status" hidden><span></span><a href="#disk">查看磁盘占用 →</a></div>
+
+  <div class="ov-stats">
+    {% for key, name in [('cpu','CPU 使用率'),('mem','内存使用率'),('disk','磁盘使用率')] %}
+    <div class="ov-card ov-stat" id="g-{{ key }}">
+      <div class="ov-row">{{ ov_icon(key,17) }}{{ name }}</div>
+      <strong id="g-{{ key }}-t">—</strong>
+      <small id="g-{{ key }}-sub">—</small>
+      <svg class="ov-stat-graphic" viewBox="0 0 70 70" aria-hidden="true" fill="none" stroke-width="7">
+        <circle cx="35" cy="35" r="28" stroke="var(--line)"/>
+        <circle class="ov-meter" cx="35" cy="35" r="28" transform="rotate(-90 35 35)" pathLength="100" stroke-linecap="round"/>
+      </svg>
+    </div>
+    {% endfor %}
+    <div class="ov-card ov-stat">
+      <div class="ov-row">{{ ov_icon('connections',17) }}当前连接</div>
+      <strong id="ov-connections">—</strong>
+      <small>TCP <span id="sv-tcp">—</span> · UDP <span id="sv-udp">—</span></small>
+      <div class="ov-stat-graphic" id="ov-bars" aria-hidden="true"></div>
+    </div>
+  </div>
+
+  <div class="ov-main">
+    {{ ov_trend('sv') }}
+    <section class="ov-card ov-services">
+      <div class="ov-head">
+        <h2>服务状态</h2>
+        <details class="ov-menu">
+          <summary class="ov-link">服务管理 {{ ov_icon('right',14) }}</summary>
+          <div class="ov-popover">
+            <button type="button" onclick="restartXray()">{{ ov_icon('refresh',16) }}重启 Xray</button>
+            <button type="button" onclick="restartHy2()">{{ ov_icon('refresh',16) }}重启 Hysteria2</button>
+            <a href="#firewall">{{ ov_icon('ufw',16) }}防火墙</a>
+            <a href="#fail2ban">{{ ov_icon('fail2ban',16) }}Fail2ban</a>
+          </div>
+        </details>
+      </div>
+      {% for key, label in [('xray','Xray'),('hy2','Hysteria2'),('ufw','UFW 防火墙'),('fail2ban','Fail2ban')] %}
+      <div class="ov-head ov-service">
+        <div class="ov-row"><span class="ov-tile">{{ ov_icon(key) }}</span>{{ label }}</div>
+        <span class="ov-state" id="sv-{{ key }}">—</span>
+      </div>
+      {% endfor %}
+    </section>
+  </div>
+
+  <section class="ov-card ov-reminders">
+    <div class="ov-head">
+      <h2 class="ov-row">租户提醒 <span id="ov-alert-count">—</span></h2>
+      {% if not error %}<a class="ov-link" href="#tenants">全部租户 {{ ov_icon('right',14) }}</a>{% endif %}
+    </div>
+    <div id="ov-alert-head" class="ov-alert ov-labels" hidden><span>租户名称</span><span>已用 / 配额</span><span>到期日期</span><span>提醒</span><span>操作</span></div>
+    <div id="ov-alerts"></div>
+    <div class="ov-empty" id="ov-no-alerts">{% if error %}无法读取租户配置{% elif not limit_on %}租户服务未开启{% elif not tenants %}暂无租户{% else %}暂无到期或流量提醒{% endif %}</div>
+  </section>
+
+  <details class="ov-extra">
+    <summary class="ov-head">
+      <span class="ov-row">已运行 <span id="sv-uptime">—</span></span>
+      <span class="ov-row">{{ ov_icon('refresh',13) }}<span>每 5 秒刷新 · </span>上次更新 <span id="sv-tick">—</span></span>
+      <span class="ov-link">更多指标 {{ ov_icon('right',14) }}</span>
+    </summary>
+    <div class="ov-card ov-grid">
+      <div id="g-swap">Swap <b id="g-swap-t">—</b><strong id="g-swap-sub">—</strong></div>
+      <div>负载 · 1 / 5 / 15 分钟<strong id="sv-load">—</strong></div>
+      <div>主面板用户流量 · <a href="#billing" class="ov-link">流量统计</a><strong id="sv-total">—</strong>↑ <span id="sv-tot-up">—</span> · ↓ <span id="sv-tot-down">—</span></div>
+      <div>网卡总流量 · 自开机<strong>↑ <span id="sv-nic-up">—</span> · ↓ <span id="sv-nic-down">—</span></strong></div>
+    </div>
+  </details>
+</section>
+
+<section id="billing-panel" class="ov-page panel" aria-label="流量统计" hidden>
+  <div class="ov-head ov-title"><h1>流量统计</h1><a class="ov-link" href="#users">用户管理 {{ ov_icon('right',14) }}</a></div>
+  <div class="ov-error" role="status" hidden></div>
+  <div class="ov-card ov-grid ov-totals">
+    <div>主面板用户合计<strong id="ov-total">—</strong></div>
+    <div>累计下载<strong id="ov-download">—</strong></div>
+    <div>累计上传<strong id="ov-upload">—</strong></div>
+  </div>
+  <div class="ov-main">
+    {{ ov_trend('ov-bill') }}
+    <form class="async-form ov-card" id="billingForm" method="post" action="{{ url_for('panel.admin_billing') }}">
+      <h2>流量统计设置</h2>
+      <label for="billing-interval">主面板和租户采集间隔（秒）</label>
+      <div class="ov-row">
+        <input type="number" id="billing-interval" min="1" max="30" name="interval" value="{{ interval }}" required>
+        <button type="submit" class="ov-btn ov-primary">保存设置</button>
+      </div>
+      <p>每轮采集后等待 1–30 秒，建议 5 秒。间隔越短，服务器负担越大。超额停用存在采集延迟。</p>
+      <p>流量合计 = 上传 + 下载。租户的所有节点共用一个配额，网卡流量不计入配额。<a class="ov-link" href="#tenants">调整租户配额</a></p>
+    </form>
+  </div>
+  <section class="ov-card ov-ranking">
+    <div class="ov-head"><h2>用户流量排行</h2><span>主面板 · 前 10 名</span></div>
+    <div class="ov-rank ov-labels" id="ov-rank-head" hidden><span>用户</span><span>上传</span><span>下载</span><span>合计</span></div>
+    <div id="ov-ranks"></div>
+    <div class="ov-empty" id="ov-no-ranks">{{ '无法读取用户配置' if error else '暂无用户流量数据' }}</div>
+  </section>
+</section>

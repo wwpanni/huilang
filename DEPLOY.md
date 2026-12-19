@@ -221,7 +221,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/wwpanni/huilang/main/install
 **更新到指定版本**（仅在 GitHub 已创建对应标签时可用，修改页面版本号不会自动创建标签）：
 
 ```bash
-huilang v1.1.19
+huilang v1.1.20
 ```
 
 如果提示 `huilang: command not found`，可重新运行[一键安装命令](#2-方式-a发布到-github-后一键安装)更新到 `main`。更新完成后执行 `systemctl is-active huilang-main xray`，两项都应显示 `active`。如已开启 Limit，再检查 `systemctl is-active huilang-limit`。刷新原面板地址，确认版本号和用户、节点、流量数据。
@@ -279,9 +279,15 @@ journalctl -u huilang-maintenance.service -n 30 --no-pager
 
 **验证访问日志与归属地**：从授权客户端完成一次登录，再到「安全 → 访问日志」按来源查询。可查看 SSH 登录、主面板和租户面板登录及退出。仅打开登录页不会产生记录。面板不再查询 UFW 事件，不清除既有系统日志，也不改变防火墙或 Fail2ban 的防护设置。systemd journal 的保留时间、轮转和限速遵循主机策略。请按当地法规管理 IP 日志并限制管理员访问。
 
-安装器尝试安装 `python3-maxminddb`、`python3-babel`、`iso-codes` 和发行版 GeoIP 国家库。安装及升级时在后台检查 [DB-IP City Lite](https://db-ip.com/db/download/ip-to-city-lite)，此后 `huilang-geo.timer` 按服务器时区每月 5 日 04:15 起随机延迟最多 30 分钟检查。仅数据库更新需要访问 `db-ip.com` 和 `download.db-ip.com` 的 HTTPS 服务，不上传访客 IP。数据库不随安装包分发。下载大小和超时受限，核对官方摘要、压缩文件、MMDB 格式和双栈样本后才替换 `/var/lib/huilang-geo/dbip-city-lite.mmdb`；失败保留旧库，不阻断面板安装或日志读取。更新时请为新旧库预留足够磁盘空间。
+安装器尝试安装 `python3-maxminddb`、`python3-babel`、`iso-codes` 和发行版 GeoIP 国家库。安装及升级时在后台检查离线 IP 库，此后 `huilang-geo.timer` 按服务器时区每月 5 日 04:15 起随机延迟最多 30 分钟检查。只在更新时联网，不上传访客 IP。各库单独校验，在 `/var/lib/huilang-geo/` 原子替换，失败保留对应旧库，不阻断面板安装或日志读取。请为新旧库预留足够磁盘空间。
 
-使用 `systemctl status huilang-geo.timer` 查看调度，`journalctl -u huilang-geo.service -n 20` 查看版本或失败原因，必要时用 `systemctl start huilang-geo.service` 重试。管理员已有的 `/usr/share/GeoIP/GeoLite2-City.mmdb` 不会被替换。每个 IP 优先取该库的城市，其次尝试 DB-IP，再按可用层级回退到省州、GeoLite2 Country 或发行版国家库。无中文时显示原文，结果仅供参考。数据来源：[IP Geolocation by DB-IP](https://db-ip.com)，[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)，本地补充中文译名和去重。
+- **中文库**：通过 `api.github.com` 读取 [ip2region 正式版](https://github.com/lionsoul2014/ip2region/releases)的 `ip2region_v4.xdb`、`ip2region_v6.xdb`，仅接受兼容的 v3，核对文件长度、Git 对象 ID、索引结构和本地城市样本。只采用中国记录。内置 `cn_areas.csv` 来自 [AreaCity 2025.251231.260403](https://github.com/xiangyuecn/AreaCity-JsSpider-StatsGov/releases/tag/2025.251231.260403) 三级表，精简字段并合并拼音空格，随面板版本更新，许可见 [AreaCity-LICENSE.txt](AreaCity-LICENSE.txt)。中文 IP 库下载失败时，区划表仍可将 MMDB 中省内唯一的区县归并到地市；重名或缺少上级时保留能确认的层级。
+- **国际库**：通过 `db-ip.com` 和 `download.db-ip.com` 检查 [DB-IP City Lite](https://db-ip.com/db/download/ip-to-city-lite)，校验摘要、压缩文件、MMDB 格式和双栈样本后替换 `dbip-city-lite.mmdb`。管理员的 `/usr/share/GeoIP/GeoLite2-City.mmdb` 不会被替换，非国内地址仍优先查该库，再查 DB-IP、GeoLite2 Country 和发行版国家库。数据来源：[IP Geolocation by DB-IP](https://db-ip.com)，[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。
+- **全球译名表**：`geo_world.csv` 从 [Unicode CLDR 48](https://github.com/unicode-org/cldr/tree/release-48/common)（[Unicode-3.0](Unicode-LICENSE.txt)）和 [Natural Earth 1:10m Populated Places 5.1.2](https://www.naturalearthdata.com/downloads/10m-cultural-vectors/10m-populated-places/)（[公有领域](https://www.naturalearthdata.com/about/terms-of-use/)）提取国家、地区、区划和城市数据，统一中文名并补充别名。词表随面板版本更新，不需要在线翻译。城市按国家、所属区划、地名或地名编号匹配，重名无法区分时不猜测。词表并非全球所有地名的全集。
+
+国内外均只显示可确认的中文层级，不回显原文。例如加州的城市无译名时显示「美国 · 加利福尼亚州」，只有国家时显示「美国」，完全查不到则显示「未知」。本机、局域网等特殊地址不查询公网库。
+
+使用 `systemctl status huilang-geo.timer` 查看调度，`journalctl -u huilang-geo.service -n 20` 查看各库版本或失败原因，必要时用 `systemctl start huilang-geo.service` 重试。刷新访问日志即可查看新结果，包括仍在系统日志中的历史记录；不会改写原始日志。
 
 **验证用户订阅**：用客户端能访问且证书可信的 HTTPS 地址登录主面板，在「用户管理 → 复制订阅」创建测试订阅。订阅链接使用当前主面板的域名和端口，路径为 `/sub/<令牌>`，不含面板私有登录路径。客户端需能访问该路径；若主面板有 IP 白名单，请保留管理入口限制，不要为订阅直接开放整个管理端口。使用反向代理时需单独转发此路径、禁用缓存，并避免在访问日志中保存令牌。节点地址取自 `/opt/huilang/main/server_ip`，应为有效的 IPv4 或域名。
 

@@ -260,7 +260,8 @@
     <select name="limit" aria-label="显示条数"><option value="50">最近 50 条</option><option value="100">最近 100 条</option><option value="200">最近 200 条</option></select>
     <button class="btn-sm" type="submit">查询</button><button class="btn-sm-reset" type="reset">重置</button>
   </form>
-  <div class="ops-note"><span id="access-scope"></span>IP 归属地为离线估算，不代表访客实际位置。
+  <div class="ops-note"><span id="access-scope"></span>IP 归属地为离线估算。只显示能确认的中文地名，全部查不到时显示「未知」。
+    <a href="https://github.com/lionsoul2014/ip2region" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">ip2region</a> ·
     <a href="https://db-ip.com" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">IP Geolocation by DB-IP</a>
   </div>
   <div id="access-info" class="ops-note" role="status"></div>

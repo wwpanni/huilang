@@ -389,6 +389,8 @@ install -m 0644 "$SCRIPT_DIR/mobile.css" "$SCRIPT_DIR/sidebar.js" "$SCRIPT_DIR/a
     "$SCRIPT_DIR/subscriptions.js" "$SCRIPT_DIR/subscriptions.html" "$DEST/"
 install -m 0600 "$SCRIPT_DIR/limit/VERSION" "$SCRIPT_DIR/panel_update.py" "$DEST/"
 install -m 0600 "$SCRIPT_DIR/huilang_time.py" "$SCRIPT_DIR/timezone_admin.py" "$SCRIPT_DIR/geo_update.py" "$DEST/"
+install -m 0600 "$SCRIPT_DIR/geo_cn.py" "$SCRIPT_DIR/cn_areas.csv" "$SCRIPT_DIR/AreaCity-LICENSE.txt" "$DEST/"
+install -m 0600 "$SCRIPT_DIR/geo_world.py" "$SCRIPT_DIR/geo_world.csv" "$SCRIPT_DIR/Unicode-LICENSE.txt" "$DEST/"
 install -m 0600 "$SCRIPT_DIR/cert_admin.py" "$DEST/"
 install -d -m 0700 "$DEST/tls"
 install -m 0700 "$SCRIPT_DIR/tls/setup.sh" "$SCRIPT_DIR/tls/apply-cert.sh" "$DEST/tls/"

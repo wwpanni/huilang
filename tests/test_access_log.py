@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import access_log as log
+import geo_world
 
 
 def journal(message, second=0):
@@ -201,7 +202,7 @@ class AccessLogTests(unittest.TestCase):
             result = log.query({'source': 'panel'})
             reader.get.assert_called_once_with('8.8.8.8')
             reader.close.assert_called_once_with()
-            self.assertEqual(result['rows'][0]['location'], '某国 · Example')
+            self.assertEqual(result['rows'][0]['location'], '某国')
             reader.get.side_effect = ValueError('private')
             self.assertEqual(log.query({'source': 'panel'})['rows'][0]['location'], '美国')
             legacy.open.return_value.country_code_by_addr.return_value = None
@@ -227,7 +228,7 @@ class AccessLogTests(unittest.TestCase):
         data['city'] = {'names': {'zh-Hans': '深圳市', 'en': 'Example'}}
         self.assertEqual(log._mmdb_name(data), '中国 · 深圳市')
         del data['country']
-        self.assertEqual(log._mmdb_name(data), '')
+        self.assertEqual(log._mmdb_name(data), '深圳市')  # 缺少国家，不猜测上级地名。
 
     def test_dbip_city_fills_less_specific_user_records_without_mixing_databases(self):
         self.records['panel'] = [journal(f'HUILANG-ACCESS panel login_ok {ip} 9999') for ip in
@@ -277,9 +278,10 @@ class AccessLogTests(unittest.TestCase):
             (self.root / f'iso_{standard}.json').write_text(json.dumps({standard: [item]}), encoding='utf-8')
         data = {'country': {'iso_code': 'US'}, 'subdivisions': [{'iso_code': 'CA'}],
                 'city': {'names': {'en': 'Example'}}}
-        with patch.dict(sys.modules, {'babel': None}), patch('gettext.translation') as translations:
+        with patch.dict(sys.modules, {'babel': None}), patch('gettext.translation') as translations, \
+                patch.object(geo_world, 'gazetteer', return_value=geo_world.Gazetteer()):
             translations.return_value.gettext.side_effect = {'United States': '美国', 'California': '加利福尼亚州'}.get
-            self.assertEqual(log._mmdb_name(data), '美国 · 加利福尼亚州 · Example')
+            self.assertEqual(log._mmdb_name(data), '美国 · 加利福尼亚州')
             log._region_names.cache_clear()
             translations.return_value.gettext.side_effect = lambda value: value
             self.assertEqual(log._mmdb_name(data), '')
@@ -287,7 +289,30 @@ class AccessLogTests(unittest.TestCase):
             translations.side_effect = FileNotFoundError()
             self.assertEqual(log._mmdb_name(data), '')
             data['country']['names'] = {'en': 'United States'}
-            self.assertEqual(log._mmdb_name(data), 'United States · Example')
+            self.assertEqual(log._mmdb_name(data), '')
+        self.assertEqual(log._mmdb_name(data), '美国 · 加利福尼亚州')
+
+    def test_chinese_only_log_results_offline_and_unknown_after_all_databases(self):
+        addresses = ['8.8.8.8', '2606:4700:4700::1111', '1.1.1.1', '9.9.9.9']
+        self.records['panel'] = [journal(f'HUILANG-ACCESS panel login_ok {ip} 1234') for ip in addresses]
+        (self.root / 'GeoLite2-City.mmdb').touch()
+        self.dbip.touch()
+        module, user, backup = Mock(), Mock(), Mock()
+        module.open_database.side_effect = [user, backup]
+        unknown = {'country': {'iso_code': 'ZZ', 'names': {'en': 'Unknown'}},
+                   'city': {'names': {'zh-CN': '城市 ABC', 'en': 'Example'}}}
+        us = {'country': {'iso_code': 'US'}, 'subdivisions': [{'iso_code': 'CA'}],
+              'city': {'names': {'en': 'Example'}}}
+        user.get.side_effect = [unknown, us, us, unknown]
+        backup.get.side_effect = [None, dict(us, city={'names': {'en': 'Fremont'}}), None,
+                                  {'country': {'names': {'en': 'Germany'}}}]
+        with patch.dict(sys.modules, {'maxminddb': module}), patch('socket.create_connection') as connect:
+            result = log.query({'source': 'panel'})
+        connect.assert_not_called()
+        self.assertEqual([row['ip'] for row in result['rows']], addresses)
+        self.assertEqual([row['location'] for row in result['rows']],
+                         ['未知', '美国 · 加利福尼亚州 · 弗里蒙特', '美国 · 加利福尼亚州', '德国'])
+        self.assertTrue(all(row['event'] == '登录成功' and row['port'] == '1234' for row in result['rows']))
 
     def test_per_ip_country_database_fallback_and_private_addresses(self):
         self.records['panel'] = [journal(f'HUILANG-ACCESS panel login_ok {ip} 9999', i) for i, ip in

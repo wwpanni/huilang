@@ -179,6 +179,21 @@ class GeoUpdateTests(unittest.TestCase):
         self.assertEqual(user_db.read_bytes(), OLD)
         self.http.assert_not_called()
 
+    def test_resume_only_matching_partial_content_for_the_same_blob(self):
+        self.replies(Response(b'first', headers={'Content-Length': '11'}),
+                     Response(b'sec', 206, {'Content-Range': 'bytes 5-10/11'}),
+                     Response(b'ond', 206, {'Content-Range': 'bytes 8-10/11'}))
+        self.assertEqual(b''.join(geo._xdb_chunks('a' * 40, 11)), b'firstsecond')
+        requests = self.conn.request.call_args_list
+        self.assertEqual([r.kwargs['headers'].get('Range') for r in requests],
+                         [None, 'bytes=5-10', 'bytes=8-10'])
+        self.assertEqual(len({r.args[1] for r in requests}), 1)
+        for status, header in [(200, ''), (302, ''), (206, 'bytes 4-10/11'),
+                               (206, 'bytes 5-10/12'), (206, 'bytes 5-9/11')]:
+            self.replies(Response(b'first'), Response(b'second', status, {'Content-Range': header}))
+            with self.assertRaises(ValueError):
+                list(geo._xdb_chunks('a' * 40, 11))
+
     def test_update_lock_and_failed_rename_preserve_old_database(self):
         self.db.write_bytes(OLD)
         lock = os.open(self.root, os.O_DIRECTORY | os.O_RDONLY)

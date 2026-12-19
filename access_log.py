@@ -30,44 +30,6 @@ _ISO_DIR = Path('/usr/share/iso-codes/json')
 _LAN = tuple(map(ipaddress.ip_network, ('10.0.0.0/8', '100.64.0.0/10', '172.16.0.0/12',
                                         '192.168.0.0/16', 'fc00::/7')))
 
-# DB-IP Lite 的省市可能只有英文。按国家限定常用译名，避免把其他国家的同名地点误译。
-_PLACES = {
-    'CN': {
-        'beijing': '北京市', 'tianjin': '天津市', 'shanghai': '上海市', 'chongqing': '重庆市',
-        'anhui': '安徽省', 'fujian': '福建省', 'gansu': '甘肃省', 'guangdong': '广东省',
-        'guangxi': '广西', 'guizhou': '贵州省', 'hainan': '海南省', 'hebei': '河北省',
-        'heilongjiang': '黑龙江省', 'henan': '河南省', 'hubei': '湖北省', 'hunan': '湖南省',
-        'inner mongolia': '内蒙古', 'jiangsu': '江苏省', 'jiangxi': '江西省', 'jilin': '吉林',
-        'liaoning': '辽宁省', 'ningxia': '宁夏', 'qinghai': '青海省', 'shaanxi': '陕西省',
-        'shandong': '山东省', 'shanxi': '山西省', 'sichuan': '四川省', 'tibet': '西藏',
-        'xinjiang': '新疆', 'yunnan': '云南省', 'zhejiang': '浙江省',
-        'shenzhen': '深圳市', 'guangzhou': '广州市', 'dongguan': '东莞市', 'foshan': '佛山市',
-        'zhuhai': '珠海市', 'hangzhou': '杭州市', 'ningbo': '宁波市', 'wenzhou': '温州市',
-        'nanjing': '南京市', 'suzhou': '苏州市', 'wuxi': '无锡市', 'hefei': '合肥市',
-        'chengdu': '成都市', 'wuhan': '武汉市', 'changsha': '长沙市', 'nanchang': '南昌市',
-        'fuzhou': '福州市', 'xiamen': '厦门市', 'jinan': '济南市', 'qingdao': '青岛市',
-        'zhengzhou': '郑州市', 'shijiazhuang': '石家庄市', 'taiyuan': '太原市', "xi'an": '西安市',
-        'shenyang': '沈阳市', 'dalian': '大连市', 'changchun': '长春市', 'harbin': '哈尔滨市',
-        'kunming': '昆明市', 'guiyang': '贵阳市', 'haikou': '海口市', 'nanning': '南宁市',
-        'lanzhou': '兰州市', 'yinchuan': '银川市', 'xining': '西宁市', 'hohhot': '呼和浩特市',
-        'urumqi': '乌鲁木齐市', 'lhasa': '拉萨市',
-    },
-    'HK': {'hong kong': '香港', 'kowloon': '九龙', 'new territories': '新界'},
-    'MO': {'macau': '澳门', 'macao': '澳门'},
-    'TW': {'taipei': '台北市', 'kaohsiung': '高雄市', 'taichung': '台中市'},
-    'US': {
-        'california': '加利福尼亚州', 'virginia': '弗吉尼亚州', 'texas': '得克萨斯州',
-        'mountain view': '山景城', 'los angeles': '洛杉矶', 'san jose': '圣何塞',
-        'san francisco': '旧金山', 'seattle': '西雅图', 'new york': '纽约',
-        'ashburn': '阿什本', 'chicago': '芝加哥', 'dallas': '达拉斯', 'atlanta': '亚特兰大',
-    },
-    'JP': {'tokyo': '东京', 'osaka': '大阪'}, 'KR': {'seoul': '首尔'},
-    'SG': {'singapore': '新加坡'}, 'GB': {'london': '伦敦', 'england': '英格兰'},
-    'FR': {'paris': '巴黎'}, 'NL': {'amsterdam': '阿姆斯特丹'},
-    'DE': {'frankfurt': '法兰克福', 'frankfurt am main': '法兰克福', 'berlin': '柏林'},
-    'AU': {'sydney': '悉尼', 'melbourne': '墨尔本'}, 'RU': {'moscow': '莫斯科'},
-}
-
 
 def _address(value):
     if isinstance(value, str) and re.fullmatch(r'[0-9a-fA-F.:]{2,45}', value):
@@ -170,51 +132,39 @@ def _region_names(standard):
         return {}
 
 
-def _chinese(value):
-    # gettext 缺少某条译文时会原样返回外文，不能将其当成中文地名。
-    return value if isinstance(value, str) and re.search(r'[\u3400-\u9fff]', value) else ''
-
-
 def _country_name(code):
-    return _chinese(_region_names('3166-1').get(code)) if code else ''
-
-
-def _local_name(item, country, standard=None):
-    names = item.get('names') or {}
-    for lang in ('zh-CN', 'zh-Hans', 'zh', 'zh-TW', 'zh-Hant'):
-        if _chinese(names.get(lang)):
-            return names[lang]
-    if standard and country and item.get('iso_code'):
-        key = country if standard == '3166-1' else f"{country}-{item['iso_code']}"
-        translated = _chinese(_region_names(standard).get(key))
-        if translated:
-            return translated
-    original = names.get('en')
-    if not isinstance(original, str):
+    import geo_world  # 仅主面板查询地名，租户面板复用本模块写日志。
+    if not code or code == 'ZZ':
         return ''
-    original = original.strip()
-    if standard == '3166-1':
-        return original
-    return _PLACES.get(country, {}).get(original.casefold(), original)
+    if code == 'CN':
+        return '中国'  # 仅有国家库时也不依赖系统语言包。
+    return (geo_world.chinese(_region_names('3166-1').get(code)) or
+            geo_world.gazetteer().countries.get(code, ''))
 
 
 def _mmdb_details(data):
     """返回可确认的最细层级和完整显示名。缺省州不代表没有城市。"""
     if not data:
         return 0, ''
+    import geo_world
+    names = geo_world.gazetteer()
     country = data.get('country') or {}
-    code = country.get('iso_code')
-    country_name = _local_name(country, code, '3166-1')
-    if not country_name:
-        return 0, ''  # 交给下一级库，不显示缺少国家信息的孤立地名。
-    province = ''
-    for subdivision in data.get('subdivisions') or ():
-        province = _local_name(subdivision, code, '3166-2')
-        if province:
-            break
-    city = _local_name(data.get('city') or {}, code)
-    parts = dict.fromkeys(filter(None, (country_name, province, city)))
-    return (3 if city else 2 if province else 1), ' · '.join(parts)
+    code, country_name = names.country(country)
+    region = next((r for r in data.get('subdivisions') or () if r), {})
+    town = data.get('city') or {}
+    if code == 'CN' or (not code and (country_name in ('中国', '中华人民共和国') or
+                                      geo_world.english(country).casefold() == 'china')):
+        import geo_cn
+        # 拼音只作为国内区划表的查询键，不直接显示。
+        return geo_cn.details(geo_world.localized(region) or geo_world.english(region),
+                              geo_world.localized(town) or geo_world.english(town), region.get('iso_code'))
+    country_name = country_name or _country_name(code)
+    region_code, province = names.region(code, region)
+    if not province and code and region_code:
+        province = geo_world.chinese(_region_names('3166-2').get(f'{code}-{region_code}'))
+    city = names.city(code, region_code, town)
+    level = 3 if city else 2 if province else 1 if country_name else 0
+    return level, geo_world.display(country_name, province, city)
 
 
 def _mmdb_name(data):
@@ -222,8 +172,23 @@ def _mmdb_name(data):
 
 
 def _database(stack):
-    """城市库优先于国家库；同级数据优先使用管理员提供的 MMDB。"""
+    """国内优先中文库；海外仍优先使用管理员提供的 MMDB。"""
+    import geo_cn
     databases = []
+    domestic = {}
+    for version in (4, 6):
+        path = _DBIP_PATH.with_name(f'ip2region_v{version}.xdb')
+        try:
+            domestic[version] = geo_cn.Xdb(stack.enter_context(path.open('rb')), version)
+        except (OSError, ValueError):
+            continue
+    if domestic:
+        def cn_lookup(ip):
+            reader = domestic.get(ip.version)
+            return reader.lookup(ip) if reader else (0, '')
+
+        versions = ' / '.join(f'IPv{v}' for v in domestic)
+        databases.append((f'ip2region 国内（{versions}）', 3, cn_lookup))
     for name, path, level in (('GeoLite2 City', _GEO_DIR / 'GeoLite2-City.mmdb', 3),
                               ('DB-IP City Lite', _DBIP_PATH, 3),
                               ('GeoLite2 Country', _GEO_DIR / 'GeoLite2-Country.mmdb', 1)):
@@ -265,6 +230,11 @@ def _database(stack):
                 break
             try:
                 level, result = read(ip)
+                # 中文库已定位到省时，只允许同省的完整城市结果补足它。
+                if best and value.startswith('中国 · ') and not result.startswith(value + ' · '):
+                    continue
+                if value == '中国' and not result.startswith('中国 · '):
+                    continue
                 if result and level > best:
                     best, value = level, result
             except Exception as exc:

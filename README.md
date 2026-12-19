@@ -1,6 +1,6 @@
 # HuiLang
 
-**当前版本：v1.1.19** · [更新日志](CHANGELOG.md) · [流量统计与配额](#流量统计与配额) · [服务器更新说明](DEPLOY.md#5-更新与卸载)
+**当前版本：v1.1.20** · [更新日志](CHANGELOG.md) · [流量统计与配额](#流量统计与配额) · [服务器更新说明](DEPLOY.md#5-更新与卸载)
 
 > **一台服务器，多个互不可见的租户。**
 > 多租户 Xray（VLESS-REALITY）+ Hysteria2 管理面板，按租户隔离进程、独立面板入口与流量配额。
@@ -197,9 +197,11 @@ huilang uninstall
 
 仅主管理员可查询本机 systemd 日志。可在「全部」「SSH 登录」「面板登录」之间切换，再按来源或单个 IP 筛选。显示 SSH、主面板和租户面板的登录成功与失败，以及面板退出记录。每个来源只在最近 500 条系统记录内查找，合并后最多显示 200 条。访问日志不读取防火墙事件，也不记录普通页面访问或 404。
 
-面板不记录账号密码、私有链接、表单或后台轮询。只使用直连来源，不信任转发头。安装、升级及每月自动检查离线城市库，查询时不向外部发送访客 IP。IPv4 / IPv6 归属地优先显示中文「国家 · 省/州 · 城市」，没有译名时保留原文；信息不足时回退到省州、国家或「未知」。IP 归属地是估算，不代表访客实际位置。
+面板不记录账号密码、私有链接、表单或后台轮询。只使用直连来源，不信任转发头。安装、升级及每月自动检查离线城市库，查询时不向外部发送访客 IP。IP 归属地是估算，不代表访客实际位置。
 
-城市数据：[IP Geolocation by DB-IP](https://db-ip.com)（[City Lite](https://db-ip.com/db/download/ip-to-city-lite)，[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）。面板在本机补充中文译名、合并重复地名。详见[部署说明](DEPLOY.md#5-更新与卸载)。
+- **国内 IPv4 / IPv6**：优先使用 [ip2region](https://github.com/lionsoul2014/ip2region) 中文库，按[省市区划](https://github.com/xiangyuecn/AreaCity-JsSpider-StatsGov)将区县归并到地市。例如河南省 Guancheng → 中国 · 河南省 · 郑州市。直辖市不重复，同省重名或无法确认时不猜测、不显示拼音。中文库不可用时仍可转换已有城市库的地名。
+- **海外 IPv4 / IPv6**：优先使用已有 GeoLite2 City，再查 [IP Geolocation by DB-IP](https://db-ip.com)（[City Lite](https://db-ip.com/db/download/ip-to-city-lite)，[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）。内置全球中文地名表，按国家、州省和城市标识匹配。例如美国加州的 Fremont 显示为「美国 · 加利福尼亚州 · 弗里蒙特」。详见[部署说明](DEPLOY.md#5-更新与卸载)。
+- **显示规则**：国内外只显示能确认的中文地名，缺哪一级就省略哪一级，不重复显示相同地名。全部查不到时显示「未知」，不影响 IP 和其他日志字段。保留「本机」「局域网」等特殊地址标识。刷新后，历史日志也按新规则显示。
 
 ### 安全 → 防火墙（UFW）
 

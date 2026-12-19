@@ -1,12 +1,12 @@
 [Unit]
-Description=HuiLang offline DB-IP City Lite database update
+Description=HuiLang offline ip2region and DB-IP City Lite database update
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/python3 -I -B /opt/huilang/main/geo_update.py
-TimeoutStartSec=5min
+TimeoutStartSec=9min
 StateDirectory=huilang-geo
 StateDirectoryMode=0700
 UMask=0077

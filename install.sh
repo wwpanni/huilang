@@ -62,6 +62,7 @@ if [ "$1" = "uninstall" ]; then
     rm -f /etc/systemd/system/huilang-geo.{service,timer}
     if [ ! -L /var/lib/huilang-geo ]; then
         rm -f /var/lib/huilang-geo/dbip-city-lite.mmdb
+        rm -f /var/lib/huilang-geo/ip2region_v{4,6}.xdb
         rmdir /var/lib/huilang-geo 2>/dev/null || true
     fi
     rm -f /etc/systemd/system/huilang-maintenance.{service,timer}
@@ -142,6 +143,16 @@ if grep -q '^import billing$' "$SRC/app.py" && [ ! -s "$SRC/billing.py" ]; then
 fi
 if grep -q '^import timezone_admin$' "$SRC/app.py"; then
     for file in huilang_time.py timezone_admin.py geo_update.py huilang-geo.service huilang-geo.timer; do
+        [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
+    done
+fi
+if grep -q '^import geo_cn$' "$SRC/geo_update.py" 2>/dev/null; then
+    for file in geo_cn.py cn_areas.csv AreaCity-LICENSE.txt; do
+        [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
+    done
+fi
+if grep -q 'geo_world\.py' "$SRC/deploy.sh"; then
+    for file in geo_world.py geo_world.csv Unicode-LICENSE.txt; do
         [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
     done
 fi

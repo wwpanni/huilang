@@ -1,5 +1,9 @@
 /* The dashboard is a single page, including after a tenant-content replacement. */
-.tenant-console { --tenant-gutter:clamp(14px,4.25vw,28px); overflow-wrap:anywhere; }
+.tenant-console {
+  --tenant-gutter:clamp(14px,4.25vw,28px); overflow-wrap:anywhere;
+  --rate-up:#386bd1; --rate-down:#008577;
+}
+html.dark .tenant-console { --rate-up:#8bb7ff; --rate-down:#46dfc4; }
 .tenant-console :is(.tenant-header,#tenant-content) {
   max-width:1080px; margin:0 auto; padding:0 var(--tenant-gutter);
 }
@@ -61,7 +65,6 @@ html[data-theme=light] .tenant-console #quota-panel { --sea:#336bb6; --tide:#8fc
 .tenant-console #q-fill { background:var(--meter,linear-gradient(90deg,#20b49e,var(--tide))); border-radius:inherit; }
 .tenant-console .quota-stats { margin-top:10px; font-size:13px; justify-content:space-between; flex-wrap:wrap; gap:2px 8px; }
 .tenant-console #q-used { color:white; margin-left:6px; font-weight:550; }
-.tenant-console .quota-breakdown { color:#b9d1db; font-size:12px; margin-top:3px; }
 .tenant-console .quota-dates { margin-top:14px; padding-top:12px; border-top:1px solid #ffffff24; gap:8px; }
 .tenant-console #q-expiry { margin:0; text-wrap:pretty; color:#deedf0; }
 .tenant-console [data-level=expired] #q-expiry { color:var(--state); }
@@ -76,6 +79,43 @@ html[data-theme=light] .tenant-console #quota-panel { --sea:#336bb6; --tide:#8fc
 }
 .tenant-console #q-warning:empty { display:none; }
 .tenant-console .tenant-note { color:var(--muted); font-size:13px; margin:14px 2px 0; }
+
+/* The same colors identify directions on the chart, its legend and each node. */
+.tenant-console .rate-up { color:var(--rate-up); }
+.tenant-console .rate-down { color:var(--rate-down); }
+.tenant-console #speed-panel {
+  display:grid; grid-template-columns:22% minmax(0,1fr); align-items:center; gap:12px 16px;
+  margin-top:18px; padding:18px 26px; border-radius:16px; background:var(--surface);
+  border:1px solid var(--line); box-shadow:var(--shadow);
+}
+.tenant-console .speed-header { display:flex; grid-column:1 / -1; align-items:center; gap:10px; flex-wrap:wrap; }
+.tenant-console #speed-title { margin:0; font-size:17px; letter-spacing:-.3px; }
+.tenant-console #speed-status { display:flex; align-items:center; gap:5px; color:var(--muted); font-size:12px; }
+.tenant-console #speed-status::before { content:''; width:6px; height:6px; border-radius:50%; background:currentColor; }
+.tenant-console #speed-panel[data-state=live] #speed-status { color:var(--rate-down); }
+.tenant-console #speed-panel[data-state=error] #speed-status { color:var(--warn); }
+.tenant-console #speed-range {
+  margin-left:auto; font-size:13px; padding:5px 8px; border-radius:8px; border:1px solid var(--line);
+  background:var(--wash); color:var(--ink); cursor:pointer;
+}
+.tenant-console .speed-summary { display:grid; gap:14px; }
+.tenant-console .speed-summary span,.tenant-console .node-speed span { display:flex; align-items:center; gap:4px; }
+.tenant-console .speed-summary span { font-size:13px; font-weight:550; }
+.tenant-console .speed-summary strong { color:var(--ink); font-size:22px; font-weight:630; letter-spacing:-.3px; }
+.tenant-console .speed-plot {
+  display:grid; grid-template-columns:auto minmax(0,1fr); gap:9px;
+  font-size:11px; color:var(--muted); margin:8px 3px 0 0;
+}
+.tenant-console .speed-axis {
+  display:flex; flex-direction:column; justify-content:space-between; margin:-8px 0; text-align:right;
+  min-width:10ch; white-space:nowrap;
+}
+.tenant-console #speed-chart { display:block; height:108px; width:100%; overflow:visible; }
+.tenant-console #speed-chart path { vector-effect:non-scaling-stroke; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+.tenant-console #speed-chart .speed-grid { stroke:var(--edge); stroke-width:1; stroke-dasharray:3 5; }
+.tenant-console .speed-time { display:flex; grid-column:2; justify-content:space-between; }
+.tenant-console #speed-panel[data-state=off] :is(.speed-plot,#speed-range) { display:none; }
+.tenant-console #speed-panel[data-state=off] .speed-summary { grid-column:1 / -1; grid-template-columns:1fr 1fr; }
 
 /* Wide screens have one column per protocol. The narrow layout shares one subscription entry. */
 .tenant-console .tenant-nodes { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:22px; margin-top:24px; }
@@ -111,8 +151,10 @@ html.dark .tenant-console #hy2-panel .protocol-icon { background:#233650; color:
 .tenant-console .node-identity h3 { color:var(--ink); font-size:16px; line-height:1.4; font-weight:630; margin:0 0 3px; }
 .tenant-console .row-state { margin-left:auto; flex:none; }
 .tenant-console .node-card .row-state .tag { display:flex; align-items:center; gap:6px; padding:0; margin:0; background:none; font-size:12px; }
-.tenant-console .node-usage { font-size:13px; color:var(--muted); justify-content:space-between; padding:15px 0; }
+.tenant-console .node-usage { font-size:13px; color:var(--muted); justify-content:space-between; padding:15px 0 8px; }
 .tenant-console .traffic-used { color:var(--ink); font-weight:560; }
+.tenant-console .node-speed { display:flex; justify-content:space-between; gap:6px; flex-wrap:wrap; font-size:13px; padding-bottom:12px; }
+.tenant-console .node-speed strong { font-weight:560; }
 .tenant-console .node-tools {
   border-top:1px solid var(--line); display:grid; grid-template-columns:1fr 1fr 44px; align-items:center; min-height:50px;
 }
@@ -145,9 +187,8 @@ html.dark .tenant-console #hy2-panel .protocol-icon { background:#233650; color:
   .tenant-console .quota-dates { grid-column:2; grid-row:2; border-top:none; padding:0; margin:0; align-self:end; }
   .tenant-console .tenant-gauge { grid-column:1; grid-row:3; }
   .tenant-console .quota-stats { grid-column:1; grid-row:4; margin:5px 0 0; }
-  .tenant-console .quota-breakdown { grid-column:1; grid-row:5; margin-top:0; }
-  .tenant-console #q-renewal { grid-column:2; grid-row:3 / span 3; margin-top:8px; align-self:start; }
-  .tenant-console #q-warning:not(:empty) { grid-column:1 / -1; grid-row:6; }
+  .tenant-console #q-renewal { grid-column:2; grid-row:3 / span 2; margin-top:8px; align-self:start; }
+  .tenant-console #q-warning:not(:empty) { grid-column:1 / -1; grid-row:5; }
   .tenant-console .tenant-waves { top:-14px; width:62%; opacity:.4; }
 }
 @media(max-width:859px) {
@@ -156,6 +197,11 @@ html.dark .tenant-console #hy2-panel .protocol-icon { background:#233650; color:
   .tenant-console .tenant-brand { font-size:21px; }
   .tenant-console .hl-mark { width:30px; height:30px; }
   .tenant-console .quota-body { padding:20px; }
+  .tenant-console #speed-panel { grid-template-columns:minmax(0,1fr); padding:13px 17px; margin-top:14px; gap:10px; }
+  .tenant-console #speed-range { min-height:36px; }
+  .tenant-console .speed-summary { grid-template-columns:1fr 1fr; gap:8px; }
+  .tenant-console .speed-summary strong { font-size:clamp(17px,4.9vw,21px); }
+  .tenant-console #speed-chart { height:86px; }
   .tenant-console #q-state { top:21px; right:20px; font-size:12px; }
   .tenant-console .tenant-waves { width:90%; height:140px; right:-18%; }
   .tenant-console .protocol-header { display:grid; grid-template-columns:minmax(0,1fr) auto; margin:0 0 9px; gap:0 5px; }
@@ -184,6 +230,9 @@ html.dark .tenant-console #hy2-panel .protocol-icon { background:#233650; color:
   .tenant-console .protocol-icon { width:34px; height:36px; }
   .tenant-console .node-header { gap:8px; }
   .tenant-console .quota-body { padding:17px 15px; }
+  .tenant-console #speed-panel { padding:10px 12px; }
+  .tenant-console #speed-title { font-size:15px; }
+  .tenant-console #speed-range { padding-inline:4px; font-size:12px; }
   .tenant-console #q-state { top:18px; right:15px; }
   .tenant-console .node-limit { max-width:88px; }
 }

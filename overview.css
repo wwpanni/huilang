@@ -104,6 +104,9 @@ html.dark .admin-console .ov-page.panel {
   color:var(--muted); border:1px solid var(--line); border-radius:7px; background:var(--surface);
 }
 .ov-trend { display:flex; flex-direction:column; }
+.ov-trend h2 { display:flex; align-items:center; flex-wrap:wrap; gap:2px 10px; }
+.ov-cadence { color:var(--muted); font-size:12px; font-weight:400; white-space:nowrap; }
+.ov-trend .ov-range { flex:none; }
 .ov-speeds { display:flex; align-items:center; gap:22px; margin:17px 0 18px; color:var(--muted); font-size:13px; }
 .ov-speeds span { display:flex; align-items:center; gap:7px; min-width:0; }
 .ov-speeds span + span { padding-left:22px; border-left:1px solid var(--line); }

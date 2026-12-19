@@ -200,7 +200,7 @@ class TenantAccessTests(unittest.TestCase):
             self.assertFalse(self.admin(action, data=stale).json['ok'])
         self.assertEqual(self.limit['load_tenants'](), [t])
 
-    def test_transfer_totals_match_both_panels_before_and_after_reset(self):
+    def test_only_admin_sees_transfer_breakdown_before_and_after_reset(self):
         created = self.post('add', quota_gb=100)
         login = re.search(r'data-addr="([^"]+)"', created['html']).group(1)
         t, = self.limit['load_tenants']()
@@ -210,11 +210,12 @@ class TenantAccessTests(unittest.TestCase):
         for expected in [('6.5MB', '1.3GB'), ('0.0B', '0.0B')]:
             admin = self.admin('usage', json={'scope': 'tenants'}).json['rows'][t['id']]
             tenant = self.tenant.get(login[:-5] + 'traffic').json
-            for item in (admin, tenant):
-                self.assertEqual((item['up_h'], item['down_h']), expected)
+            self.assertEqual((admin['up_h'], admin['down_h']), expected)
+            self.assertEqual(admin['used_h'], tenant['used_h'])
+            self.assertFalse({'up_h', 'down_h'} & tenant.keys())
             html = self.tenant.get(login[:-5]).get_data(as_text=True)
-            self.assertIn('id="q-sent">%s</span>' % admin['up_h'], html)
-            self.assertIn('id="q-received">%s</span>' % admin['down_h'], html)
+            self.assertNotIn('q-sent', html)
+            self.assertNotIn('q-received', html)
             if expected[0] != '0.0B':
                 self.assertTrue(self.admin('reset/' + t['id']).json['ok'])
 
@@ -286,9 +287,11 @@ class TenantAccessTests(unittest.TestCase):
         for at, new_quota, following in [(first, 200, '2028-03-19 18:30:00'), (second, 300, '')]:
             clock.time.return_value = at
             self.limit['_collect_once']()
-            for item in (row(), view()):
+            admin, tenant = row(), view()
+            self.assertEqual((admin['up_h'], admin['down_h']), ('0.0B', '0.0B'))
+            self.assertFalse({'up_h', 'down_h'} & tenant.keys())
+            for item in (admin, tenant):
                 self.assertEqual((item['quota_gb'], item['used_gb'], item['next_reset']), (new_quota, 0, following))
-                self.assertEqual((item['up_h'], item['down_h']), ('0.0B', '0.0B'))
                 self.assertFalse(item['expired'])
             current, = self.limit['load_tenants']()
             current['used_down'] = 7 * policy.GIB

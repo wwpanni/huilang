@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from flask import Flask, abort, g, has_request_context, request, session, redirect, render_template_string, jsonify, Response
 from flask.sessions import SecureCookieSessionInterface
 import traffic_store
+import live_speed
 import access_log
 import billing
 import huilang_time as clock
@@ -219,14 +220,14 @@ app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
 def _security_headers(resp):
     if os.path.exists(_TLS_CRT):
         resp.headers["Strict-Transport-Security"] = "max-age=31536000"
-    if _managed() or request.endpoint in ('tenant_subscription', 'subscription_feed', 'export_yaml', 'index', 'traffic'):
+    if _managed() or request.endpoint in ('tenant_subscription', 'subscription_feed', 'export_yaml', 'index', 'traffic', 'speed'):
         resp.headers['Cache-Control'] = 'private, no-store'
         resp.headers['Referrer-Policy'] = 'no-referrer'
         resp.headers['X-Robots-Tag'] = 'noindex, nofollow'
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["X-Frame-Options"] = "DENY"
     if _managed():
-        if g.get('delegate') and request.endpoint not in ('index', 'traffic'):
+        if g.get('delegate') and request.endpoint not in ('index', 'traffic', 'speed'):
             # Journal only the actor, target and operation; never request data or URLs.
             app.logger.warning('HUILANG-DELEGATION %s', json.dumps(dict(
                 actor=g.delegate['actor'], tenant=g.delegate['tenant'], ip=request.remote_addr,
@@ -806,6 +807,9 @@ def _recover_runtime():
         marker.unlink(missing_ok=True)
 
 
+_speed_monitor = live_speed.Monitor()
+
+
 def _collector():
     try:
         _recover_runtime()
@@ -817,6 +821,10 @@ def _collector():
             _collect_once()
         except Exception:
             app.logger.exception("Limit collection or recovery failed, retrying")
+        try:
+            _speed_monitor.prune()
+        except Exception:
+            app.logger.warning('Could not release idle speed channels')
         time.sleep(billing.interval())
 
 
@@ -1036,6 +1044,8 @@ def _page_login(pt, err=None):
 
 def _quota_view(t):
     view = billing.usage(t, human)
+    # The breakdown remains in the shared ledger and the administrator's view.
+    del view['up_h'], view['down_h']
     view['interval'] = billing.interval()
     view['zone'] = clock.zone_name()
     expiry_note = '有效期：不限时' if view['expiry'] == '不限时' else '到期时间：%s（%s）' % (view['expiry'], view['zone'])
@@ -1129,6 +1139,46 @@ def traffic(pt):
     rows = {kind: {str(n[key]): human(billing.used_bytes(n))
                    for n in t.get(kind, [])} for kind, key in (("vless", "port"), ("hy2", "id"))}
     return jsonify(rows=rows, **_quota_view(t))
+
+
+def _speed_spec(t):
+    if not _serving(t) or os.path.exists(BASE + '/.paused'):
+        return None
+    vless = tuple((str(n['port']), _vless_email(t['id'], n['port']), _vless_tag(t['id'], n['port']))
+                  for n in t.get('vless', []) if _on(n))
+    hy2 = tuple((str(n['id']), n.get('listen', ''), n.get('secret', ''))
+                for n in t.get('hy2', []) if _on(n))
+    if not vless and not hy2:
+        return None
+    port = t.get('api_port')
+    if type(port) is not int or not XRAY_API_BASE <= port <= XRAY_API_MAX:
+        port = None
+    return _sample_epoch(t), port, vless, hy2
+
+
+@app.route('/<pt>/manage/speed')
+@app.route('/<pt>/speed')
+def speed(pt):
+    if (request.headers.get('Sec-Fetch-Site', 'same-origin') != 'same-origin' or
+            request.headers.get('Origin', request.host_url.rstrip('/')) != request.host_url.rstrip('/')):
+        return jsonify(ok=False), 403
+    # Writers replace the ledger atomically. Recheck authority and node identity
+    # after a concurrent edit without holding the billing lock across any I/O.
+    revision = os.stat(TENANTS_PATH)
+    t = _tenant_by_req(pt)
+    if not t or not _authed(t):
+        return jsonify(ok=False), 403
+    spec = _speed_spec(t)
+    result = _speed_monitor.snapshot(t['id'], spec)
+    current = os.stat(TENANTS_PATH)
+    if (current.st_ino, current.st_mtime_ns) != (revision.st_ino, revision.st_mtime_ns):
+        t2 = _tenant_by_req(pt)
+        if not t2 or t2['id'] != t['id']:
+            return jsonify(ok=False), 403
+        t = t2
+    if not _authed(t):
+        return jsonify(ok=False), 403
+    return jsonify(result if spec == _speed_spec(t) else live_speed.empty())
 
 
 def _mutate(tid, fn):

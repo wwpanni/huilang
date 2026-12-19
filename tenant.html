@@ -21,6 +21,8 @@
     <path id="ti-qr" d="M3 3h6v6H3zM15 3h6v6h-6zM3 15h6v6H3zM15 15v2h2v4m4 0h-1m1-6v1m-9 5v-1m0-8h2m-11 0h2"/>
     <path id="ti-more" d="M4.5 12H5m6.8 0h.4m6.8 0h.5" stroke-width="3.1"/>
     <path id="ti-chevron" d="m6 9 6 6 6-6"/>
+    <path id="ti-up" d="M12 20V4m-7 7 7-7 7 7" stroke-width="2.4"/>
+    <path id="ti-down" d="M12 4v16m-7-7 7 7 7-7" stroke-width="2.4"/>
   </defs>
 </svg>
 {% set tenant_name = t.name or t.user or '租户' %}
@@ -55,15 +57,34 @@
         <span>已用流量<strong id="q-used">{{ used_h }}</strong> / <span id="q-total">{{ quota_h }}</span></span>
         <span id="q-percent">{% if quota_h!='不限' %}已用 {{ pct }}%{% endif %}</span>
       </div>
-      <div class="quota-breakdown">
-        <span title="本期累计上传">↑ <span id="q-sent">{{ up_h }}</span></span> · <span title="本期累计下载">↓ <span id="q-received">{{ down_h }}</span></span>
-      </div>
       <div class="quota-dates">{{ icon('calendar',16) }}<span id="q-expiry">{{ expiry_note }}</span><strong id="q-term">{{ remaining_term }}</strong></div>
       <div id="q-renewal" class="tenant-renewal" {% if not next_reset %}hidden{% endif %}>
         <span id="q-reset-time">{% if next_reset %}下次重置：{{ next_reset }}（{{ zone }}）{% endif %}</span>
         <strong id="q-refill">{% if next_reset %}重置后流量：{{ next_quota_gb }} GB{% endif %}</strong>
       </div>
       <div id="q-warning" role="status">{{ warning }}</div>
+    </div>
+  </section>
+  <section id="speed-panel" aria-labelledby="speed-title" data-state="waiting">
+    <div class="speed-header">
+      <h2 id="speed-title">实时网速</h2>
+      <span id="speed-status" role="status">等待采样</span>
+      <select id="speed-range" aria-label="网速曲线时间范围">
+        {% for minutes in [1,3,5] %}<option value="{{ minutes }}">最近 {{ minutes }} 分钟</option>{% endfor %}
+      </select>
+    </div>
+    <div class="speed-summary">
+      <div class="rate-up"><span>{{ icon('up',15) }}上传速度</span><strong id="speed-up">—</strong></div>
+      <div class="rate-down"><span>{{ icon('down',15) }}下载速度</span><strong id="speed-down">—</strong></div>
+    </div>
+    <div class="speed-plot" aria-hidden="true">
+      <div class="speed-axis"><span></span><span></span><span></span></div>
+      <svg id="speed-chart" viewBox="0 0 600 100" preserveAspectRatio="none" fill="none">
+        <path class="speed-grid" d="M0 0H600M0 25H600M0 50H600M0 75H600M0 100H600"/>
+        <path id="speed-line-up" class="rate-up"/>
+        <path id="speed-line-down" class="rate-down"/>
+      </svg>
+      <div class="speed-time"><span id="speed-since">1 分钟前</span><span>现在</span></div>
     </div>
   </section>
   {% if not blocked and not allowed %}
@@ -87,6 +108,10 @@
         <div class="row-state">{% if active %}<span class="tag status-run">运行中</span>{% else %}<span class="tag status-pause">已暂停</span>{% endif %}</div>
       </div>
       <div class="node-usage" data-label="已用流量">本期已用<strong class="traffic-used">{{ human(used_bytes(n)) }}</strong></div>
+      <div class="node-speed">
+        <span class="rate-up" role="group" aria-label="上传速度" title="上传速度">{{ icon('up',15) }}<strong class="speed-up">—</strong></span>
+        <span class="rate-down" role="group" aria-label="下载速度" title="下载速度">{{ icon('down',15) }}<strong class="speed-down">—</strong></span>
+      </div>
       <div class="node-tools">
         <button type="button" data-l="{{ n.link }}" onclick="copyText(this.dataset.l,'已复制链接')">{{ icon('link',16) }}复制链接</button>
         <button type="button" data-l="{{ n.link }}" data-name="{{ name }}" onclick="showQR(this.dataset.l,this.dataset.name)">{{ icon('qr',16) }}二维码</button>

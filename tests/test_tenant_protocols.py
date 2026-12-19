@@ -255,14 +255,14 @@ class TenantProtocolTests(unittest.TestCase):
             self.assertIn('id="quota-panel"', deleted)
             self.assertNotIn('id="%s-panel"' % kind, deleted)
 
-    def test_dashboard_and_poll_only_read_saved_usage_without_rates(self):
+    def test_quota_request_stays_independent_of_live_rates(self):
         self.add('vless')
         self.panel['billing'].save(30)
         before = self.read()
         counters = self.panel['_read_counters'] = Mock(side_effect=AssertionError('unexpected live read'))
         html = self.page()
-        for marker in ('上传速率', '下载速率', 'q-up', 'q-down', 'rate_up', 'rate_down'):
-            self.assertNotIn(marker, html)
+        for marker in ('id="speed-panel"', 'id="speed-up"', 'id="speed-down"', 'class="speed-up"', 'class="speed-down"'):
+            self.assertIn(marker, html)
         self.assertIn('id="q-expiry">有效期：不限时', html)
         data = self.client.get(URL + 'traffic').json
         self.assertFalse({'rate_up', 'rate_down'} & data.keys())
@@ -273,7 +273,67 @@ class TenantProtocolTests(unittest.TestCase):
         self.assertEqual(other.status_code, 403)
         self.assertFalse({'rows', 'up_h', 'down_h'} & other.json.keys())
 
-    def test_quota_breakdown_uses_tenant_totals_not_current_nodes(self):
+    def test_speed_scope_and_metering_are_independent(self):
+        for kind in PORTS:
+            self.add(kind)
+        t = self.read()[0]
+        self.assertEqual(t['api_port'], 10186)
+        h = t['hy2'][0]
+        path = Path(self.panel['TENANTS_PATH'])
+        ledger = path.read_bytes()
+        live = self.panel['live_speed']
+        self.addCleanup(self.panel['_speed_monitor'].pool.shutdown)
+        clock = Mock()
+        clock.monotonic.return_value = 25
+        with patch.object(live, 'time', clock), patch.object(live.speed_sources, 'collect') as collect:
+            collect.return_value = {('vless', '21001'): (25, 10, 20), ('hy2', h['id']): (25, 0, 10)}
+            self.assertIsNone(self.client.get(URL + 'speed').json['up'])
+            xray, vless, hy2 = collect.call_args.args
+            self.assertEqual(xray.address, '127.0.0.1:10186')
+            self.assertEqual(vless, (('21001', 'tone-v21001', 'tone-vless-21001'),))
+            self.assertEqual(hy2, ((h['id'], h['listen'], h['secret']),))
+            clock.monotonic.return_value = 26
+            collect.return_value = {('vless', '21001'): (26, 15, 25), ('hy2', h['id']): (26, 20, 45),
+                                    ('vless', '21002'): (26, 9999, 9999)}
+            r = self.client.get(URL + 'speed?tid=two&port=21002')
+            self.assertTrue(r.cache_control.no_store)
+            self.assertEqual((r.json['up'], r.json['down']), (25, 40))
+            self.assertEqual(r.json['rows'], dict(vless={'21001': dict(up=5, down=5)},
+                                                  hy2={h['id']: dict(up=20, down=35)}))
+            for private in (h['secret'], h['listen'], t['vless'][0]['uuid'], '21002'):
+                self.assertNotIn(private, r.get_data(as_text=True))
+            self.assertEqual(self.client.get(URL + 'speed').json, r.json)
+            self.assertEqual(collect.call_count, 2)
+            self.assertEqual(path.read_bytes(), ledger)
+            self.update(exhausted=True)
+            self.assertIsNone(self.client.get(URL + 'speed').json['sample'])
+            self.assertEqual(collect.call_count, 2)
+
+    def test_speed_denied_or_paused_before_collecting(self):
+        live = self.panel['live_speed']
+        with patch.object(live.speed_sources, 'collect') as collect:
+            self.assertEqual(self.client.get(URL + 'speed').json, live.empty())
+            self.add('vless')
+            for url, headers in [(URL, {'Sec-Fetch-Site': 'cross-site'}), (URL, {'Origin': 'https://other.example'}),
+                                 (URL + 'manage/', {}), ('https://panel.example:41002/other/', {})]:
+                self.assertEqual(self.client.get(url + 'speed', headers=headers).status_code, 403)
+            self.update(enabled=False)
+            self.assertEqual(self.client.get(URL + 'speed').json, live.empty())
+            self.update(enabled=True, expires_at=1)
+            self.assertEqual(self.client.get(URL + 'speed').json, live.empty())
+            self.client.get(URL + 'logout')
+            self.assertEqual(self.client.get(URL + 'speed').status_code, 403)
+            collect.assert_not_called()
+
+    def test_speed_discards_response_after_concurrent_change(self):
+        self.add('vless')
+        def change(*_):
+            self.update(runtime_epoch=20)
+            return {'up': 123, 'down': 456}
+        with patch.object(self.panel['_speed_monitor'], 'snapshot', side_effect=change):
+            self.assertIsNone(self.client.get(URL + 'speed').json['up'])
+
+    def test_quota_uses_tenant_totals_not_current_nodes(self):
         for kind in PORTS:
             self.add(kind)
         t = self.read()[0]
@@ -283,15 +343,15 @@ class TenantProtocolTests(unittest.TestCase):
         html = self.page()
         self.assertIn('已用流量<strong id="q-used">30.0B', html)
         self.assertIn('剩余流量<strong id="q-left">994.0B', html)
-        self.assertIn('↑ <span id="q-sent">10.0B', html)
-        self.assertIn('↓ <span id="q-received">20.0B', html)
+        self.assertNotIn('q-sent', html)
+        self.assertNotIn('q-received', html)
         self.assertEqual(html.count('class="traffic-used">9.0B'), len(PORTS))
         for label in ('合计', '剩余配额', '上传 + 下载'):
             self.assertNotIn(label, html)
         self.update(used_down=25)
         data = self.client.get(URL + 'traffic').json
         self.assertEqual((data['used_h'], data['remaining_h']), ('35.0B', '989.0B'))
-        self.assertEqual((data['up_h'], data['down_h']), ('10.0B', '25.0B'))
+        self.assertFalse({'up_h', 'down_h'} & data.keys())
         for kind in PORTS:
             self.assertEqual(list(data['rows'][kind].values()), ['9.0B'])
         self.update(quota_bytes=0)

@@ -2175,6 +2175,8 @@ _xray_ver_cache = {"t": 0, "v": None}
 _xray_run_cache = {"t": 0, "v": None}
 _service_cache = {"until": 0, "values": {}}
 _service_lock = threading.Lock()
+_speed_lock = threading.Lock()
+_speed_cache = {'t': None, 'nic': None, 'netIO': None}
 
 def _sys_uptime():
     try:
@@ -2204,9 +2206,43 @@ def _nic_bytes():
                 continue
             v = data.split()
             out[name] = (int(v[0]), int(v[8]))
-    except Exception:
-        pass
+    except (OSError, ValueError, IndexError):
+        # A partial interface list would produce a false drop or spike.
+        return {}
     return out
+
+
+def _nic_rates(previous, current, elapsed):
+    # Validate individual interfaces before summing: an increase on one can
+    # otherwise hide a counter reset on another. Missing data is not zero.
+    if previous and current.keys() == previous.keys() and elapsed > 0:
+        rx = tx = 0
+        for name, (received, sent) in current.items():
+            old_rx, old_tx = previous[name]
+            if received < old_rx or sent < old_tx:
+                break
+            rx += received - old_rx
+            tx += sent - old_tx
+        else:
+            return {'up': tx / elapsed, 'down': rx / elapsed}
+    return {'up': None, 'down': None}
+
+
+def _speed_sample():
+    """One read per short window across tabs, only while dashboards poll."""
+    with _speed_lock:
+        now = time.monotonic()
+        last = _speed_cache['t']
+        elapsed = now - last if last is not None else None
+        # Leave some slack for network jitter around the 1 s polling period.
+        if elapsed is None or not 0 <= elapsed < 0.8:
+            nic = _nic_bytes()
+            # Do not average over an inactive dashboard's idle period.
+            previous = _speed_cache['nic'] if elapsed is not None and 0 < elapsed <= 2.5 else None
+            _speed_cache.update(t=now, nic=nic, netIO=_nic_rates(previous, nic, elapsed))
+        return dict(sample_ms=round(_speed_cache['t'] * 1000),
+                    age_ms=round((now - _speed_cache['t']) * 1000), netIO=_speed_cache['netIO'])
+
 
 def _proc_count(path):
     try:
@@ -2352,18 +2388,13 @@ def gather_status():
             if dtotal > 0:
                 st["cpu"] = max(0.0, min(100.0, db / dtotal * 100.0))
 
+    # Legacy /status clients keep their own slower measurement baseline.
     nic = _nic_bytes()
-    rx = sum(v[0] for v in nic.values())
-    tx = sum(v[1] for v in nic.values())
-    if _prev_status["net"] is not None:
-        dt = now - _prev_status["t"]
-        if dt > 0.001:
-            st["netIO"]["up"] = max(0.0, (tx - _prev_status["net"]["tx"]) / dt)
-            st["netIO"]["down"] = max(0.0, (rx - _prev_status["net"]["rx"]) / dt)
-    st["netTraffic"]["sent"] = tx
-    st["netTraffic"]["recv"] = rx
-
-    _prev_status.update(t=now, busy=busy, total=total, net={"rx": rx, "tx": tx})
+    if _prev_status["t"] is not None:
+        st["netIO"] = _nic_rates(_prev_status["net"], nic, now - _prev_status["t"])
+    st["netTraffic"]["sent"] = sum(v[1] for v in nic.values()) if nic else None
+    st["netTraffic"]["recv"] = sum(v[0] for v in nic.values()) if nic else None
+    _prev_status.update(t=now, busy=busy, total=total, net=nic)
 
     tot = traffic_store.read_totals()
     st["totTraffic"]["up"] = sum(v.get("up", 0) for v in tot.values())
@@ -4244,6 +4275,15 @@ def firewall_comment():
 @login_required
 def status():
     return jsonify(dict(gather_status(), clock=timezone_admin.status()))
+
+
+@panel.route('/status/speed', methods=['POST'])
+@admin_api
+def status_speed():
+    response = jsonify(ok=True, **_speed_sample())
+    response.headers['Cache-Control'] = 'private, no-store'
+    return response
+
 
 def _hy2_units():
     """主面板管理的 hysteria2 节点单元名（huilang-hysteria@<id>）。"""

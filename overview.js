@@ -12,45 +12,122 @@ function setGauge(id, pct, text) {
 }
 
 const overview = (() => {
-  const history = [];
+  const history = [], connections = [];
   let pending, serverDate, sawActiveXray = false;
   const valid = value => Number.isFinite(value) && value >= 0;
   const bytes = value => valid(value) ? fmtB(value) : '—';
   const datePart = text => /^\d{4}-\d\d-\d\d/.test(text) ? text.slice(0, 10) : '';
 
-  function sample(data) {
-    const now = Date.now();
-    const {up, down} = data.netIO || {};
-    const connections = valid(data.tcpCount) && valid(data.udpCount) ? data.tcpCount + data.udpCount : null;
-    setT('ov-connections', connections ?? '—');
+  function connectionStats(data) {
+    const count = valid(data.tcpCount) && valid(data.udpCount) ? data.tcpCount + data.udpCount : null;
+    setT('ov-connections', count ?? '—');
     setT('sv-tcp', data.tcpCount ?? '—');
     setT('sv-udp', data.udpCount ?? '—');
-    for (const prefix of ['sv', 'ov-bill']) {
-      setT(prefix + '-net-up', valid(up) ? fmtB(up) + '/s' : '—');
-      setT(prefix + '-net-down', valid(down) ? fmtB(down) + '/s' : '—');
-    }
-    // Rapid route changes must not crowd out five minutes of timer samples.
-    if (history.length && now - history[history.length - 1].at < 1000) history.pop();
-    history.push({at:now, up, down, connections});
-    while (history.length > 301 || history[0].at < now - 300000) history.shift();
-    const counts = history.slice(-15).map(p => p.connections).filter(valid);
+    connections.push(count);
+    if (connections.length > 15) connections.shift();
+    const counts = connections.filter(valid);
     const peak = Math.max(1, ...counts);
     $('ov-bars').replaceChildren(...counts.map(n => {
       const bar = document.createElement('i');
       bar.style.height = n / peak * 100 + '%';
       return bar;
     }));
+  }
+
+  // Keep one request in flight for both dashboard routes. The slower /status
+  // response must never overwrite these values or insert extra data points.
+  const monitoring = () => !document.hidden && (!$('sys-status').hidden || !$('billing-panel').hidden);
+  let timer, inFlight, lastSample, current, caption = '等待采样';
+
+  function showSpeed() {
+    for (const prefix of ['sv', 'ov-bill']) {
+      setT(prefix + '-net-up', current ? fmtB(current.up) + '/s' : '—');
+      setT(prefix + '-net-down', current ? fmtB(current.down) + '/s' : '—');
+    }
     for (const card of document.querySelectorAll('.ov-trend')) {
-      if (!card.closest('.ov-page').hidden) drawChart(card);
+      if (card.closest('.ov-page').hidden) continue;
+      card.querySelector('.ov-cadence').textContent = caption;
+      drawChart(card);
     }
   }
+
+  function acceptSpeed(data, started) {
+    const {sample_ms:sample, age_ms:age, netIO} = data;
+    const received = performance.now();
+    if (!data.ok || !valid(sample) || !valid(age) || received - started + age > 2000) throw Error();
+    if (sample === lastSample) {
+      // Do not extend a cached reading's lifetime or draw the same point twice.
+      if (current && received - current.at > 2000) throw Error();
+      return;
+    }
+    const delta = sample - lastSample;
+    lastSample = sample;
+    if (delta < 0 || !valid(netIO?.up) || !valid(netIO?.down)) {
+      current = null;
+      caption = '等待采样';
+      return;
+    }
+    // Measure spacing on the server's monotonic clock, not by browser ticks.
+    // Anchor each new segment locally; a cached sample predates its receipt.
+    const join = !!current && delta <= 1800 && received - current.at <= 2500;
+    const at = join ? Math.min(current.at + delta, received - age) : received - age;
+    current = {at, up:netIO.up, down:netIO.down, join};
+    caption = '网卡 · 约 1 秒';
+    history.push(current);
+    while (history.length > 380 || history[0].at < received - 300000) history.shift();
+  }
+
+  async function pollSpeed() {
+    if (!monitoring() || inFlight) return;
+    const started = performance.now();
+    const controller = inFlight = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 1900);
+    try {
+      const response = await fetch(APIBASE + 'status/speed', {
+        method:'POST', headers:adminHeaders, signal:controller.signal, cache:'no-store'
+      });
+      if (!response.ok || response.redirected) throw Error();
+      const data = await response.json();
+      if (controller === inFlight && monitoring()) acceptSpeed(data, started);
+    } catch (_) {
+      if (controller === inFlight) {
+        current = null;
+        caption = '采样中断';
+      }
+    } finally {
+      clearTimeout(timeout);
+      if (controller === inFlight) {
+        inFlight = null;
+        if (monitoring()) showSpeed();
+      }
+    }
+  }
+
+  function stopSpeed() {
+    clearInterval(timer);
+    inFlight?.abort();
+    timer = inFlight = current = null;
+    caption = '等待采样';
+  }
+
+  function syncSpeed() {
+    if (!monitoring()) return stopSpeed();
+    showSpeed();
+    if (!timer) {
+      timer = setInterval(pollSpeed, 1000);
+      pollSpeed();
+    }
+  }
+  document.addEventListener('visibilitychange', syncSpeed);
+  window.addEventListener('pagehide', stopSpeed);
+  window.addEventListener('pageshow', syncSpeed);
 
   function drawChart(card) {
     const chart = card.querySelector('.ov-chart');
     const minutes = Number(card.querySelector('.ov-range').value);
     const span = minutes * 60000;
-    const end = Date.now();
-    const points = history.filter(p => end - p.at <= span && valid(p.up) && valid(p.down));
+    const end = performance.now();
+    const points = history.filter(p => end - p.at <= span);
     const peak = Math.max(0, ...points.map(p => Math.max(p.up, p.down)));
     const power = Math.min(4, Math.floor(Math.log(Math.max(peak, 1)) / Math.log(1024)));
     const unit = ['B','KB','MB','GB','TB'][power] + '/s';
@@ -65,7 +142,7 @@ const overview = (() => {
     // Don't join samples across hidden tabs, failed requests or other pauses.
     const segments = [];
     points.forEach((p, i) => {
-      if (!i || p.at - points[i - 1].at > 12000) segments.push([]);
+      if (!i || !p.join) segments.push([]);
       segments[segments.length - 1].push(p);
     });
     const x = p => (640 * (1 - (end - p.at) / span)).toFixed(1);
@@ -143,7 +220,7 @@ const overview = (() => {
     setT('sv-tot-down', bytes(down)); setT('ov-download', bytes(down));
     setT('sv-nic-up', bytes(data.netTraffic?.sent)); setT('sv-nic-down', bytes(data.netTraffic?.recv));
     services(data);
-    sample(data);
+    connectionStats(data);
     if (serverDate !== before && !$('sys-status').hidden) reminders();
   }
 
@@ -157,7 +234,7 @@ const overview = (() => {
       else {
         if (!response.ok) throw Error('status');
         const data = await response.json();
-        if (!data || !data.netIO) throw Error('sample');
+        if (!data || !data.services) throw Error('status');
         render(data);
       }
     } catch (_) {
@@ -281,10 +358,12 @@ const overview = (() => {
 
   return {
     poll() {
+      if (!monitoring()) return;
       if (!pending) pending = request().finally(() => { pending = null; });
       return pending;
     },
     refresh() {
+      syncSpeed();
       if (!$('sys-status').hidden) reminders();
       if (!$('billing-panel').hidden) ranking();
     }

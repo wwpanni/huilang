@@ -18,7 +18,7 @@
 {% macro ov_trend(prefix) -%}
 <section class="ov-card ov-trend" aria-label="当前会话网卡速率">
   <div class="ov-head">
-    <h2>{{ '实时网速' if prefix == 'sv' else '当前会话网速' }}</h2>
+    <h2>{{ '实时网速' if prefix == 'sv' else '当前会话网速' }} <small class="ov-cadence">等待采样</small></h2>
     <select class="ov-range" aria-label="网速趋势时间范围">
       {% for minutes in (1, 3, 5) %}<option value="{{ minutes }}" {% if minutes == 5 %}selected{% endif %}>最近 {{ minutes }} 分钟</option>{% endfor %}
     </select>
@@ -125,7 +125,7 @@
   <details class="ov-extra">
     <summary class="ov-head">
       <span class="ov-row">已运行 <span id="sv-uptime">—</span></span>
-      <span class="ov-row">{{ ov_icon('refresh',13) }}<span>每 5 秒刷新 · </span>上次更新 <span id="sv-tick">—</span></span>
+      <span class="ov-row">{{ ov_icon('refresh',13) }}<span>系统状态每 5 秒刷新 · </span>上次更新 <span id="sv-tick">—</span></span>
       <span class="ov-link">更多指标 {{ ov_icon('right',14) }}</span>
     </summary>
     <div class="ov-card ov-grid">
@@ -154,7 +154,7 @@
         <input type="number" id="billing-interval" min="1" max="30" name="interval" value="{{ interval }}" required>
         <button type="submit" class="ov-btn ov-primary">保存设置</button>
       </div>
-      <p>每轮采集后等待 1–30 秒，建议 5 秒。间隔越短，服务器负担越大。超额停用存在采集延迟。</p>
+      <p>计费采集每轮等待 1–30 秒，建议 5 秒。间隔越短，服务器负担越大。超额停用存在采集延迟。此设置不影响实时网速。</p>
       <p>流量合计 = 上传 + 下载。租户的所有节点共用一个配额，网卡流量不计入配额。<a class="ov-link" href="#tenants">调整租户配额</a></p>
     </form>
   </div>

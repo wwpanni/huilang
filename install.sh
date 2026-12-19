@@ -114,6 +114,11 @@ fi
 [ -n "$SRC" ] && [ -f "$SRC/deploy.sh" ] || { echo -e "${RED}Download/extract failed${NC}"; exit 1; }
 
 # Check new release assets before touching the running services; older tags predate the scheduler.
+if grep -q '^import live_speed$' "$SRC/limit/app.py"; then
+    for file in limit/live_speed.py limit/speed_sources.py; do
+        [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
+    done
+fi
 if grep -q '^UI_CSS =' "$SRC/app.py"; then
     for file in login.html brand.svg theme.js ui.css console.css navigation.html navigation.css \
             overview.html overview.js overview.css lists.js lists.css ops.css tenant.html tenant.js tenant.css; do

@@ -68,12 +68,13 @@ class TenantProtocolTests(unittest.TestCase):
         self.assertIn('id="themeBtn"', html)
         self.assertIn('VLESS-REALITY', html)
         self.assertIn('Hysteria2', html)
-        self.assertIn('>安装节点</button>', html)
+        self.assertNotIn('安装节点', html)
+        self.assertIn('<h3>添加 VLESS-REALITY 节点</h3>', html)
+        self.assertIn('<h3>添加 Hysteria2 节点</h3>', html)
         self.assertNotIn('端口转发', html)
         self.assertNotIn('在 UFW 放行', html)
         self.assertNotIn('备注节点名称和租户名称', html)
-        self.assertIn('>复制订阅</button>', html)
-        self.assertIn('id="subscription-modal"', html)
+        self.assertEqual(html.count('id="subscription-modal"'), 1)
         self.assertNotIn('renderSection', html)
         self.assertNotIn('class="menu-toggle"', html)
         self.assertNotIn('id="sidebar"', html)
@@ -86,11 +87,17 @@ class TenantProtocolTests(unittest.TestCase):
             self.update(allowed_protocols=allowed)
             html = self.page()
             self.assertIn('id="quota-panel"', html)
+            self.assertNotIn('复制订阅', html.split('class="quota-body"', 1)[0].split('id="quota-panel"', 1)[1])
+            self.assertEqual(html.count('>复制订阅</button>'), max(1, len(allowed)))
+            self.assertEqual(html.count('>添加节点</button>'), 2 * len(allowed))
             for kind, modal in MODALS.items():
                 with self.subTest(allowed=allowed, kind=kind):
                     self.assertEqual('id="%s-panel"' % kind in html, kind in allowed)
                     self.assertEqual(modal in html, kind in allowed)
                     self.assertEqual('action="/tenant/add/%s"' % kind in html, kind in allowed)
+                    if kind in allowed:
+                        actions = html.split('id="%s-panel"' % kind, 1)[1].split('class="node-actions">', 1)[1].split('</div>', 1)[0]
+                        self.assertLess(actions.index('>复制订阅</button>'), actions.index('>添加节点</button>'))
 
     def test_old_grants_keep_only_node_permissions_and_retired_endpoints_are_gone(self):
         self.update(allowed_protocols=['fwd', 'hy2'], fwd=[dict(id='demo', listen_port=22001, target_ip='unused.example')])
@@ -217,6 +224,7 @@ class TenantProtocolTests(unittest.TestCase):
         self.update(allowed_protocols=[])
         html = self.page()
         self.assertNotIn('/tenant/add/', html)
+        self.assertEqual(html.count('>复制订阅</button>'), len(PORTS))
         self.assertEqual(html.count('>运行中</span>'), len(PORTS))
         self.assertEqual(html.count('data-label="已用流量"'), len(PORTS))
         self.assertIn('security=reality', html)
@@ -235,29 +243,37 @@ class TenantProtocolTests(unittest.TestCase):
             self.assertIn('id="quota-panel"', deleted)
             self.assertNotIn('id="%s-panel"' % kind, deleted)
 
-    def test_dashboard_and_authenticated_poll_only_expose_download_rate(self):
+    def test_authenticated_poll_shows_one_combined_rate_independent_of_billing(self):
         self.add('vless')
         t = self.read()[0]
-        self.panel['billing'].save(2)
-        self.panel['_rate_samples'] = {
-            'one': dict(epoch=self.panel['_sample_epoch'](t), at=self.panel['time'].monotonic(),
-                        rate_down=1024 ** 2),
-            'two': dict(epoch=(0, 0), at=self.panel['time'].monotonic(), rate_down=8192)}
-        self.panel['_read_counters'] = Mock(side_effect=AssertionError('poll must reuse collector'))
+        self.panel['billing'].save(30)
         before = self.read()
-        html = self.page()
+        counters = self.panel['_read_counters'] = Mock(side_effect=[
+            ({'tone-v21001': dict(up=20, down=10)}, {}),
+            ({'tone-v21001': dict(up=20 + 256*1024, down=10 + 768*1024)}, {})])
+        with patch.object(self.panel['time'], 'monotonic', return_value=100) as clock:
+            self.page()
+            sample = self.panel['_sample_live_rate']
+            sample(t)
+            self.assertEqual(self.client.get(URL + 'traffic').json['rate_down'], '—')
+            clock.return_value += 1
+            sample(t)
+            html = self.page()
+            data = self.client.get(URL + 'traffic').json
+            self.assertEqual(counters.call_count, 2)  # GETs only read the cache
         self.assertNotIn('上传速率', html)
         self.assertIn('↓ 下载速率', html)
+        self.assertIn('上行与下行速率之和', html)
         self.assertNotIn('id="q-up"', html)
         self.assertNotIn('rate_up', html)
         self.assertIn('id="q-down">1.0 MB/s', html)
-        data = self.client.get(URL + 'traffic').json
         self.assertNotIn('rate_up', data)
-        self.assertEqual((data['rate_down'], data['interval']), ('1.0 MB/s', 2))
+        self.assertEqual((data['rate_down'], data['interval']), ('1.0 MB/s', 30))
         self.assertEqual(self.read(), before)
         other = self.client.get('https://panel.example:41002/other/traffic')
         self.assertEqual(other.status_code, 403)
         self.assertNotIn('rate_down', other.json)
+        self.assertNotIn('two', self.panel['_rate_watch'])
         self.update(meter_epoch=t.get('meter_epoch', 0) + 1)
         self.assertEqual(self.client.get(URL + 'traffic').json['rate_down'], '—')
 
@@ -359,6 +375,7 @@ class TenantProtocolTests(unittest.TestCase):
             html = self.add(kind, port=port + 1).get_data(as_text=True)
             self.assertIn('>2 / 2</span>', html)
             self.assertIn('已达上限', html)
+            self.assertEqual(html.count('>复制订阅</button>'), len(PORTS))
             self.assertNotIn(MODALS[kind], html)
             denied = self.add(kind, port=port + 2, node_limits='1000', limit_vless=1000, limit_hy2=1000)
             self.assertEqual(denied.status_code, 403)

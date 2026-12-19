@@ -14,6 +14,7 @@ See README.md.
 
 import base64
 import json, os, sys, re, secrets, hashlib, subprocess, threading, time, datetime, fcntl, contextlib, socket, uuid, urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from flask import Flask, abort, g, has_request_context, request, session, redirect, render_template_string, jsonify, Response
@@ -695,32 +696,31 @@ def _read_counters(t):
     return users, hy2
 
 
-def _apply_counters(t, counters, observed=None):
+def _node_counters(t, counters):
+    """Match only this tenant's running nodes, never Xray's inbound totals."""
+    users, hy2 = counters
+    for node in t.get('vless', []):
+        key = _vless_email(t['id'], node['port'])
+        if _on(node) and users.get(key):
+            yield node, key, users[key]
+    for node in t.get('hy2', []):
+        key = _hy2_nid(t['id'], node['id'])
+        rows = hy2.get(key)
+        if _on(node) and rows:
+            yield node, key, {d: sum(row[d] for row in rows.values()) for d in ('up', 'down')}
+
+
+def _apply_counters(t, counters):
     changed = _usage_floor(t)
     changed |= billing.ensure_monthly(t)
-    users, hy2 = counters
-
-    def accumulate(node, key, sample):
-        if not sample or not _on(node):
-            return False
-        if observed is not None and 'down' in sample:
-            observed[key] = sample['down']
-        up, down, advanced = traffic_store.advance(node, sample)
-        if up or down:
-            for item in (node, t):
-                item['used_up'] = item.get('used_up', 0) + up
-                item['used_down'] = item.get('used_down', 0) + down
-        return advanced
-
     if _on(t) and not billing.exhausted(t):
-        for n in t.get('vless', []):
-            key = _vless_email(t['id'], n['port'])
-            changed |= accumulate(n, key, users.get(key))
-        for h in t.get('hy2', []):
-            key = _hy2_nid(t['id'], h['id'])
-            rows = hy2.get(key)
-            if rows:
-                changed |= accumulate(h, key, {d: sum(row[d] for row in rows.values()) for d in ('up', 'down')})
+        for node, _, sample in _node_counters(t, counters):
+            up, down, advanced = traffic_store.advance(node, sample)
+            changed |= advanced
+            if up or down:
+                for item in (node, t):
+                    item['used_up'] = item.get('used_up', 0) + up
+                    item['used_down'] = item.get('used_down', 0) + down
     # Close the old period at the first sample across the boundary. Keep the
     # latest raw counters as the next period's baseline, even on a live service.
     if billing.apply_due(t):
@@ -741,18 +741,27 @@ def _sample_epoch(t):
     return t.get('meter_epoch', 0), t.get('runtime_epoch', 0)
 
 
-# One collector in the tenant worker publishes a fresh, read-only snapshot per
-# pass. No wall-clock timestamps, extra counter reads or writes to tenants.json.
+# An authenticated dashboard renews a short lease. All its tabs share one
+# read-only sampler, independent of the administrator's billing interval.
+_RATE_PERIOD = 1.0
+_RATE_TTL = 3 * _RATE_PERIOD
+_rate_lock = threading.Lock()
+_rate_wake = threading.Event()
+_rate_watch = {}
 _rate_samples = {}
 
 
-def _rate_sample(t, observed, now):
-    epoch = _sample_epoch(t)
-    prior = _rate_samples.get(t['id'])
+def _rate_epoch(t):
+    return (_sample_epoch(t), tuple(n['port'] for n in t.get('vless', []) if _on(n)),
+            tuple(h['id'] for h in t.get('hy2', []) if _on(h)))
+
+
+def _rate_sample(t, observed, now, prior):
+    epoch = _rate_epoch(t)
     rate = None
-    if prior and prior['epoch'] == epoch and now > prior['at']:
-        # Use only consecutive download counters. Never replay traffic from a
-        # missing sample or an old process as a burst in the current interval.
+    if prior and prior['epoch'] == epoch and 0 < now - prior['at'] <= _RATE_TTL:
+        # Compare each direction separately: a reset or a missing counter in
+        # one direction must not manufacture a spike or mask the other one.
         last = prior['observed']
         deltas = [v - last[k] for k, v in observed.items() if k in last and v >= last[k]]
         if deltas:
@@ -760,36 +769,87 @@ def _rate_sample(t, observed, now):
     return dict(epoch=epoch, at=now, observed=observed, rate_down=rate)
 
 
-def _download_rate(t, interval):
-    if not _serving(t) or not any(map(_on, _nodes(t))):
-        return '0 B/s'
-    sample = _rate_samples.get(t.get('id'))
-    if (not sample or sample['rate_down'] is None or sample['epoch'] != _sample_epoch(t) or
-            time.monotonic() - sample['at'] > max(10, 3 * interval)):
+def _download_rate(t):
+    tid, now = t['id'], time.monotonic()
+    with _rate_lock:
+        if not _serving(t) or not any(map(_on, _nodes(t))):
+            _rate_watch.pop(tid, None)
+            _rate_samples.pop(tid, None)
+            return '0 B/s'
+        if not _rate_watch:
+            _rate_wake.set()
+        _rate_watch[tid] = now + _RATE_TTL
+        sample = _rate_samples.get(tid)
+    if (not sample or sample['rate_down'] is None or sample['epoch'] != _rate_epoch(t) or
+            now - sample['at'] > _RATE_TTL):
         return '—'
     rate = sample['rate_down']
     return human(rate, ' ') + '/s' if rate else '0 B/s'
 
 
+def _sample_live_rate(t):
+    tid = t['id']
+    try:
+        # Do not advance last_up/last_down or write to the quota ledger.
+        observed = {(key, direction): value
+                    for _, key, row in _node_counters(t, _read_counters(t))
+                    for direction, value in row.items()}
+    except Exception:
+        app.logger.exception('Tenant rate sampling failed')
+        observed = {}
+    now = time.monotonic()
+    with _rate_lock:
+        if _rate_watch.get(tid, 0) > now:
+            _rate_samples[tid] = _rate_sample(t, observed, now, _rate_samples.get(tid))
+
+
+def _refresh_rates(pool, pending):
+    now = time.monotonic()
+    with _rate_lock:
+        for tid, expires in list(_rate_watch.items()):
+            if expires <= now:
+                del _rate_watch[tid]
+                _rate_samples.pop(tid, None)
+        active = set(_rate_watch)
+        if not active:
+            _rate_wake.clear()
+    for tid in list(pending):
+        if pending[tid].done() or (tid not in active and pending[tid].cancel()):
+            del pending[tid]
+    # A slow local API must not queue overlapping reads for the same tenant.
+    wanted = active.difference(pending)
+    if wanted:
+        for t in load_tenants():
+            if t['id'] in wanted and _serving(t) and any(map(_on, _nodes(t))):
+                pending[t['id']] = pool.submit(_sample_live_rate, t)
+
+
+def _rate_collector():
+    pending = {}
+    with ThreadPoolExecutor(max_workers=4, thread_name_prefix='tenant-rate') as pool:
+        while True:
+            _rate_wake.wait()
+            start = time.monotonic()
+            try:
+                _refresh_rates(pool, pending)
+            except Exception:
+                app.logger.exception('Tenant rate refresh failed, retrying')
+            time.sleep(max(0, start + _RATE_PERIOD - time.monotonic()))
+
+
 def _collect_once():
-    global _rate_samples
     # Slow API calls run outside the JSON lock. Re-read the ledger and compare
     # epochs under that lock so a reset or restart wins the race.
-    samples = {t['id']: (_sample_epoch(t), _read_counters(t), time.monotonic()) for t in load_tenants()}
-    next_rates = {}
+    samples = {t['id']: (_sample_epoch(t), _read_counters(t)) for t in load_tenants()}
     with _lock():
         ts = load_tenants()
         changed = _ensure_ports(ts)
         for t in ts:
             sample = samples.get(t['id'])
             if sample and sample[0] == _sample_epoch(t):
-                observed = {}
-                changed |= _apply_counters(t, sample[1], observed)
-                if _serving(t):
-                    next_rates[t['id']] = _rate_sample(t, observed, sample[2])
+                changed |= _apply_counters(t, sample[1])
         if changed:
             save_tenants(ts)
-        _rate_samples = next_rates
     _recover_runtime()
 
 
@@ -853,6 +913,7 @@ def _collector():
 
 
 threading.Thread(target=_collector, daemon=True).start()
+threading.Thread(target=_rate_collector, daemon=True).start()
 
 
 def _req_port():
@@ -1086,10 +1147,7 @@ DASH_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
     </td>
   {%- endmacro %}
   <div class="panel" id="quota-panel" data-level="{{ level }}" data-blocked="{{ 1 if blocked else 0 }}">
-    <div class="panel-head">
-      <span>流量配额</span>
-      <button type="button" id="tenant-subscribe" class="btn-sm" aria-haspopup="dialog" onclick="openSubscription(this)">复制订阅</button>
-    </div>
+    <div class="panel-head"><span>流量配额</span></div>
     <div class="quota-body">
       <div class="quota-values">
         <div>已用流量<strong id="q-used">{{ used_h }}</strong></div>
@@ -1097,7 +1155,7 @@ DASH_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
       </div>
       <div class="tenant-gauge"><span id="q-fill" style="width:{{ pct }}%"></span></div>
       <div class="quota-info">
-        <div class="traffic-down" title="本租户各节点在最近一次采集间隔内的平均下载速率">↓ 下载速率 <strong id="q-down">{{ rate_down }}</strong></div>
+        <div class="traffic-down" title="本租户启用节点的上行与下行速率之和，约每秒刷新">↓ 下载速率 <strong id="q-down">{{ rate_down }}</strong></div>
         <div id="q-expiry">{{ expiry_note }}</div>
       </div>
       <div id="q-renewal" class="tenant-renewal" {% if not next_reset %}hidden{% endif %}>
@@ -1111,14 +1169,28 @@ DASH_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
     {% endif %}
   </div>
 
+  {% macro subscription_button() -%}
+    <button type="button" class="btn-sm-reset" aria-haspopup="dialog" aria-controls="subscription-modal" onclick="openSubscription(this)">复制订阅</button>
+  {%- endmacro %}
+  {% if not (allowed or t.vless or t.hy2) %}
+  <div class="panel">
+    <div class="panel-head"><span>我的节点</span>{{ subscription_button() }}</div>
+  </div>
+  {% endif %}
+
   {% macro node_header(kind, title, modal) %}
     {% set count = t[kind]|length %}
     <div class="panel-head">
-      <span>{{ title }} 节点</span>
-      <span class="count" title="已有节点 / 数量上限">{{ count }} / {{ limits[kind] }}</span>
-      {% if kind in installable %}<button type="button" class="btn-sm" onclick="openAdd('{{ modal }}')">安装节点</button>
-      {% elif kind in allowed %}<span class="tag">{{ '已超上限' if count > limits[kind] else ('已达上限' if limits[kind] else '禁止新增') }}</span>
-      {% elif not blocked %}<span class="tag">仅管理已有节点</span>{% endif %}
+      <div class="node-heading">
+        <span>{{ title }} 节点</span>
+        <span class="count" title="已有节点 / 数量上限">{{ count }} / {{ limits[kind] }}</span>
+      </div>
+      <div class="node-actions">
+        {{ subscription_button() }}
+        {% if kind in installable %}<button type="button" class="btn-sm" onclick="openAdd('{{ modal }}')">添加节点</button>
+        {% elif kind in allowed %}<span class="tag">{{ '已超上限' if count > limits[kind] else ('已达上限' if limits[kind] else '禁止新增') }}</span>
+        {% elif not blocked %}<span class="tag">仅管理已有节点</span>{% endif %}
+      </div>
     </div>
   {% endmacro %}
   {% if 'vless' in allowed or t.vless %}
@@ -1195,7 +1267,7 @@ DASH_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 {% endmacro %}
 {% if 'vless' in installable %}
 <div class="modal-backdrop" id="addVlessModal"><div class="modal-box" style="width:520px;">
-  <h3>安装 VLESS-REALITY 节点</h3>
+  <h3>添加 VLESS-REALITY 节点</h3>
   <form method="post" action="{{ P }}/add/vless">
     <div class="form-grid">
       <div class="full"><label>节点名称</label><input type="text" name="remark" id="avl-remark" required autocomplete="off" placeholder="VLESS-REALITY 1"></div>
@@ -1207,15 +1279,15 @@ DASH_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
         </div>
       </div>
     </div>
-    <div class="hint" style="margin-top:10px;">安装时自动生成 REALITY 密钥和 UUID。</div>
-    <div class="modal-actions" style="margin-top:16px;"><button type="button" class="btn-cancel" onclick="closeModal('addVlessModal')">取消</button><button type="submit" class="btn-sm">安装节点</button></div>
+    <div class="hint" style="margin-top:10px;">添加时自动生成 REALITY 密钥和 UUID。</div>
+    <div class="modal-actions" style="margin-top:16px;"><button type="button" class="btn-cancel" onclick="closeModal('addVlessModal')">取消</button><button type="submit" class="btn-sm">添加节点</button></div>
   </form>
 </div></div>
 {% endif %}
 
 {% if 'hy2' in installable %}
 <div class="modal-backdrop" id="addHy2Modal"><div class="modal-box" style="width:520px;">
-  <h3>安装 Hysteria2 节点</h3>
+  <h3>添加 Hysteria2 节点</h3>
   <form method="post" action="{{ P }}/add/hy2">
     <div class="form-grid">
       <div class="full"><label>节点名称</label><input type="text" name="name" id="ahy-name" required autocomplete="off" placeholder="hy21"></div>
@@ -1228,7 +1300,7 @@ DASH_TPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
       </div>
     </div>
     <div class="hint" style="margin-top:10px;">节点使用自签证书。</div>
-    <div class="modal-actions" style="margin-top:16px;"><button type="button" class="btn-cancel" onclick="closeModal('addHy2Modal')">取消</button><button type="submit" class="btn-sm">安装节点</button></div>
+    <div class="modal-actions" style="margin-top:16px;"><button type="button" class="btn-cancel" onclick="closeModal('addHy2Modal')">取消</button><button type="submit" class="btn-sm">添加节点</button></div>
   </form>
 </div></div>
 {% endif %}
@@ -1375,17 +1447,18 @@ async function postToggle(button,url){
   } catch(e){showToast(e.message || '请刷新核对状态',false)}
   finally {button.disabled=false}
 }
-let trafficTimer, trafficRequest, trafficInterval={{ interval | tojson }};
-function scheduleTraffic(){
+let trafficTimer, trafficRequest;
+function scheduleTraffic(delay=1000){
   clearTimeout(trafficTimer);
-  // Keep quota and expiry changes visible within 5s even on slower meters.
-  if(!document.hidden) trafficTimer=setTimeout(pollTraffic,Math.min(5,trafficInterval)*1000);
+  if(!document.hidden) trafficTimer=setTimeout(pollTraffic,delay);
 }
 async function pollTraffic(){
   clearTimeout(trafficTimer);
   if(trafficRequest) trafficRequest.abort();
+  if(document.hidden) return;
+  const started=performance.now();
   const controller=trafficRequest=new AbortController();
-  const timeout=setTimeout(()=>controller.abort(),8000);
+  const timeout=setTimeout(()=>controller.abort(),3000);
   try {
     const r=await fetch(P + '/traffic',{cache:'no-store',signal:controller.signal});
     if(!r.ok) throw Error();
@@ -1393,7 +1466,6 @@ async function pollTraffic(){
     const panel=document.getElementById('quota-panel');
     if(trafficRequest!==controller || !panel) return;
     if(!d.rows) throw Error();
-    if(Number.isInteger(d.interval) && d.interval>0) trafficInterval=d.interval;
     // A hold changes which actions and forms are available. Render them from
     // the current grants rather than enabling buttons that may no longer apply.
     if (typeof d.blocked==='boolean' && d.blocked !== (panel.dataset.blocked==='1')) {
@@ -1417,10 +1489,14 @@ async function pollTraffic(){
     if(trafficRequest===controller) document.getElementById('q-down').textContent='—';
   } finally {
     clearTimeout(timeout);
-    if(trafficRequest===controller){trafficRequest=null; scheduleTraffic()}
+    if(trafficRequest===controller){
+      trafficRequest=null;
+      scheduleTraffic(Math.max(250,1000-(performance.now()-started)));
+    }
   }
 }
-document.addEventListener('visibilitychange',()=>{if(document.hidden) clearTimeout(trafficTimer); else pollTraffic()});
+document.addEventListener('visibilitychange',pollTraffic);
+window.addEventListener('pageshow',e=>{if(e.persisted) pollTraffic()});
 scheduleTraffic();
 {% if flash_msg %}showToast({{ flash_msg | tojson }}, {{ 'true' if flash_ok else 'false' }});{% endif %}
 document.addEventListener('submit',async function(e){
@@ -1460,7 +1536,7 @@ def _quota_view(t):
     view.pop('up_h')
     view.pop('down_h')
     view['interval'] = billing.interval()
-    view['rate_down'] = _download_rate(t, view['interval'])
+    view['rate_down'] = _download_rate(t)
     expiry_note = '有效期：不限时' if view['expiry'] == '不限时' else '到期时间：%s（北京时间）' % view['expiry']
     block = _tenant_block(t)
     warning = block
@@ -1719,7 +1795,7 @@ def _install(pt, kind, build):
     except RuntimeError as err:
         _set_flash(str(err), False)
     else:
-        _set_flash("节点已安装")
+        _set_flash("节点已添加")
     return redirect(_panel_path(pt) + '/')
 
 
@@ -1745,7 +1821,7 @@ def _new_vless(_ts, port):
         if not priv or not pub:
             raise ValueError()
     except Exception:
-        raise RuntimeError("生成 REALITY 密钥失败，未安装节点。请联系管理员检查 Xray。") from None
+        raise RuntimeError("生成 REALITY 密钥失败，未添加节点。请联系管理员检查 Xray。") from None
     return {"port": port, "remark": rm, "security": "reality", "network": "tcp", "sni": sni,
             "reality_private": priv, "reality_public": pub, "short_id": secrets.token_hex(8),
             "dest": sni + ":443", "uuid": str(uuid.uuid4()), "enabled": True,

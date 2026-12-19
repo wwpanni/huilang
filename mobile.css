@@ -156,7 +156,12 @@
 .admin-console { padding-left: var(--side); }
 .tenant-console .topbar { padding-inline: clamp(14px, 3vw, 40px); }
 .tenant-console .tenant-name { min-width: 0; }
-.tenant-console .panel-head > button { margin-left: auto; }
+.tenant-console .node-heading, .tenant-console .node-actions { display: flex; align-items: center; gap: 8px; }
+.tenant-console .node-actions { margin-left: auto; }
+@media (max-width: 420px) {
+  .tenant-console .node-actions { flex-basis: 100%; justify-content: space-between; }
+  .tenant-console .node-actions button:not(:only-of-type) { flex: 1; }
+}
 .tenant-create span { font-size: 13px; color: var(--muted); }
 .tenant-grants, .tenant-options { display: flex; flex-wrap: wrap; gap: 6px; }
 .tenant-grants span { padding: 3px 7px; font-size: 12px; border-radius: 5px; color: var(--accent); background: var(--wash); white-space: nowrap; }

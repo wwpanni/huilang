@@ -226,25 +226,38 @@
   <div id="disk-rotation"></div>
 </section>
 
-<section class="panel ops-panel" id="subscription-panel" hidden>
+<section class="panel ops-panel subscription-panel" id="subscription-panel" hidden>
   <div class="panel-head">
-    <span>订阅模板</span>
+    <div class="subscription-title">
+      <span>订阅模板</span>
+      <small>选择内置模板，或填写自定义 Clash / ACL4SSR 模板链接</small>
+    </div>
     <div class="ph-actions"><button type="button" class="btn-sm-reset" onclick="loadSubscriptionTemplate()">重新读取</button></div>
   </div>
-  <div class="ops-note">填写 Clash 模板地址（例如 ACL4SSR_Online.ini），保存后会下载并解析其中的策略组和规则，用于生成 Clash / Mihomo 订阅 YAML。留空则使用内置策略。</div>
-  <form id="subscription-template-form">
-    <div class="form-grid">
-      <div class="full"><label for="subscription-template-url">模板链接</label>
-        <input type="url" id="subscription-template-url" name="url" placeholder="https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/config/ACL4SSR_Online.ini" autocomplete="off" spellcheck="false">
+  <div class="subscription-body">
+    <div class="subscription-section-label">内置模板</div>
+    <div class="subscription-presets" id="subscription-template-presets" role="radiogroup" aria-label="内置订阅模板"></div>
+    <form id="subscription-template-form" class="subscription-form">
+      <div class="subscription-section-label">模板链接</div>
+      <div class="subscription-url-row">
+        <input type="url" id="subscription-template-url" name="url"
+          placeholder="https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/config/ACL4SSR_Online.ini"
+          autocomplete="off" spellcheck="false" aria-label="模板链接">
+        <button type="submit" class="btn-sm" id="subscription-template-save">保存并应用</button>
+        <button type="button" class="btn-sm-reset" id="subscription-template-clear">清除模板</button>
       </div>
+      <p class="subscription-hint">保存后会从服务器下载并解析模板中的策略组、规则和规则集；留空则恢复内置策略。模板链接必须可从服务器访问。</p>
+    </form>
+    <div class="subscription-status" id="subscription-template-status" role="status"></div>
+    <div class="subscription-preview" id="subscription-template-preview-card" hidden>
+      <div class="subscription-preview-head">
+        <strong>模板预览</strong>
+        <span id="subscription-template-meta"></span>
+      </div>
+      <div class="subscription-group-chips" id="subscription-template-groups"></div>
+      <pre id="subscription-template-preview"></pre>
     </div>
-    <div class="ops-bar">
-      <button type="submit" class="btn-sm">保存并应用</button>
-      <button type="button" class="btn-sm-danger" id="subscription-template-clear">清除模板</button>
-    </div>
-  </form>
-  <div class="ops-note" id="subscription-template-status" role="status"></div>
-  <pre id="subscription-template-preview" style="white-space:pre-wrap;word-break:break-word;max-height:320px;overflow:auto;margin:12px 0 0;"></pre>
+  </div>
 </section>
 
 <section class="panel ops-panel" id="guard-panel" hidden>

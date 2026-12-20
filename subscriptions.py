@@ -14,6 +14,39 @@ from pathlib import Path
 
 
 MAX_TEMPLATE_BYTES = 256 * 1024
+_ACL4SSR = 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/config/'
+BUILTIN_TEMPLATES = [
+    {
+        'key': 'online',
+        'name': 'ACL4SSR 标准版',
+        'description': '常用分流规则，适合大多数场景',
+        'url': _ACL4SSR + 'ACL4SSR_Online.ini',
+    },
+    {
+        'key': 'full',
+        'name': 'ACL4SSR 完整版',
+        'description': '包含更多媒体、游戏与 AI 分流',
+        'url': _ACL4SSR + 'ACL4SSR_Online_Full.ini',
+    },
+    {
+        'key': 'mini',
+        'name': 'ACL4SSR 精简版',
+        'description': '规则更少，占用更低',
+        'url': _ACL4SSR + 'ACL4SSR_Online_Mini.ini',
+    },
+    {
+        'key': 'noauto',
+        'name': 'ACL4SSR 无自动选择',
+        'description': '不创建自动测速分组',
+        'url': _ACL4SSR + 'ACL4SSR_Online_NoAuto.ini',
+    },
+    {
+        'key': 'full_noauto',
+        'name': 'ACL4SSR 完整版（无自动选择）',
+        'description': '完整分流，但不创建自动测速分组',
+        'url': _ACL4SSR + 'ACL4SSR_Online_Full_NoAuto.ini',
+    },
+]
 
 
 def server_host(host):
@@ -180,12 +213,19 @@ def template_summary(path):
     summary = {
         'url': data.get('url', ''),
         'updated_at': data.get('updated_at', 0),
+        'preset': '',
         'group_count': 0,
         'rule_count': 0,
         'rule_provider_count': 0,
         'groups': [],
         'rules': [],
+        'presets': BUILTIN_TEMPLATES,
     }
+    if summary['url']:
+        summary['preset'] = next(
+            (item['key'] for item in BUILTIN_TEMPLATES if item['url'] == summary['url']),
+            'custom',
+        )
     content = data.get('content', '')
     if content:
         try:

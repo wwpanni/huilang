@@ -127,6 +127,76 @@ html.dark :is(.ops-panel,#fw-panel) {
 :is(#disk-policy,#config-form) .settings-preview { color:var(--accent); background:var(--tint); border-radius:9px; }
 :is(#disk-policy,#config-form) legend { padding-inline:8px; }
 
+/* Subscription template settings */
+.subscription-panel .panel-head { align-items:flex-start; }
+.subscription-title { display:flex; flex-direction:column; gap:4px; min-width:0; }
+.subscription-title small { color:var(--muted); font-size:12px; font-weight:450; line-height:1.5; }
+.subscription-body { padding:18px var(--ops-pad) 22px; display:flex; flex-direction:column; gap:14px; }
+.subscription-section-label { color:var(--muted); font-size:12px; font-weight:620; letter-spacing:.04em; }
+.subscription-presets {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:10px;
+}
+.subscription-preset {
+  position:relative; display:flex; flex-direction:column; align-items:flex-start; gap:6px;
+  min-height:92px; padding:14px 15px; text-align:left; cursor:pointer;
+  color:var(--ink); background:var(--surface); border:1px solid var(--line);
+  border-radius:13px; box-shadow:var(--shadow); transition:.16s ease;
+}
+.subscription-preset:hover { border-color:var(--accent); transform:translateY(-1px); }
+.subscription-preset:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.subscription-preset[aria-checked=true] {
+  border-color:var(--accent); background:var(--tint);
+  box-shadow:0 0 0 3px var(--glow), var(--shadow);
+}
+.subscription-preset strong { font-size:14px; font-weight:650; }
+.subscription-preset small { color:var(--muted); font-size:11.5px; line-height:1.55; }
+.subscription-preset[aria-checked=true] small { color:var(--accent); }
+.subscription-preset::after {
+  content:'✓'; position:absolute; right:12px; top:11px; display:none;
+  width:19px; height:19px; line-height:19px; text-align:center; border-radius:50%;
+  color:#fff; background:var(--accent); font-size:12px; font-weight:700;
+}
+.subscription-preset[aria-checked=true]::after { display:block; }
+.subscription-form { display:flex; flex-direction:column; gap:8px; }
+.subscription-url-row { display:flex; gap:9px; align-items:stretch; }
+.subscription-url-row input {
+  flex:1 1 auto; min-width:0; min-height:40px; padding:9px 12px;
+  color:var(--ink); background:var(--surface); border:1px solid var(--edge);
+  border-radius:10px; font:12.5px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;
+}
+.subscription-url-row input:focus { border-color:var(--accent); box-shadow:0 0 0 3px var(--glow); outline:none; }
+.subscription-url-row button { flex:0 0 auto; white-space:nowrap; }
+.subscription-hint { margin:0; color:var(--muted); font-size:12px; line-height:1.65; }
+.subscription-status {
+  padding:11px 13px; border:1px solid var(--line); border-radius:11px;
+  color:var(--muted); background:var(--wash); font-size:12.5px; line-height:1.6;
+}
+.subscription-status.ops-warning { color:var(--warn); background:var(--ops-warn-bg); border-color:transparent; }
+.subscription-preview {
+  overflow:hidden; border:1px solid var(--line); border-radius:12px; background:var(--surface);
+}
+.subscription-preview-head {
+  display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between;
+  padding:11px 14px; border-bottom:1px solid var(--line); background:var(--wash);
+}
+.subscription-preview-head strong { font-size:13px; }
+.subscription-preview-head span { color:var(--muted); font-size:12px; }
+.subscription-group-chips { display:flex; flex-wrap:wrap; gap:6px; padding:12px 14px 0; }
+.subscription-group-chip {
+  display:inline-flex; padding:4px 9px; border-radius:14px; background:var(--tint);
+  color:var(--accent); font-size:11.5px; line-height:1.5; font-weight:560;
+}
+.subscription-preview pre {
+  margin:0; padding:12px 14px 14px; max-height:300px; overflow:auto;
+  color:var(--muted); font:11.5px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace;
+  white-space:pre-wrap; word-break:break-word;
+}
+@media (max-width:720px) {
+  .subscription-url-row { flex-wrap:wrap; }
+  .subscription-url-row input { flex-basis:100%; }
+  .subscription-url-row button { flex:1 1 auto; }
+}
+
 @media (min-width:961px) {
   .ops-table :is(th,td):first-child { padding-left:var(--ops-pad); }
   .ops-table :is(th,td):last-child { padding-right:var(--ops-pad); }

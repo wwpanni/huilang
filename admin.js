@@ -1327,25 +1327,92 @@ $('disk-run').onclick = async () => {
 };
 
 let subscriptionTemplateRequest = 0;
+let subscriptionTemplatePresets = [];
+function syncSubscriptionPreset(url) {
+  const value = (url || '').trim();
+  const match = subscriptionTemplatePresets.find(item => item.url === value);
+  document.querySelectorAll('#subscription-template-presets .subscription-preset').forEach(button => {
+    const selected = match ? button.dataset.url === match.url : button.dataset.custom === '1';
+    button.setAttribute('aria-checked', selected ? 'true' : 'false');
+  });
+}
+function renderSubscriptionPresets(presets) {
+  const box = $('subscription-template-presets');
+  if (!box || !Array.isArray(presets)) return;
+  subscriptionTemplatePresets = presets;
+  box.replaceChildren();
+  for (const item of presets) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'subscription-preset';
+    button.dataset.url = item.url;
+    button.setAttribute('role', 'radio');
+    button.setAttribute('aria-checked', 'false');
+    const title = document.createElement('strong');
+    title.textContent = item.name;
+    const description = document.createElement('small');
+    description.textContent = item.description || item.url;
+    button.append(title, description);
+    button.onclick = () => {
+      $('subscription-template-url').value = item.url;
+      syncSubscriptionPreset(item.url);
+    };
+    box.append(button);
+  }
+  const custom = document.createElement('button');
+  custom.type = 'button';
+  custom.className = 'subscription-preset';
+  custom.dataset.custom = '1';
+  custom.setAttribute('role', 'radio');
+  custom.setAttribute('aria-checked', 'false');
+  const title = document.createElement('strong');
+  title.textContent = '自定义模板';
+  const description = document.createElement('small');
+  description.textContent = '手动填写自己的 .ini 模板链接';
+  custom.append(title, description);
+  custom.onclick = () => {
+    const input = $('subscription-template-url');
+    input.value = '';
+    syncSubscriptionPreset('');
+    input.focus();
+  };
+  box.append(custom);
+}
 function renderSubscriptionTemplate(data) {
   const status = $('subscription-template-status');
+  const previewCard = $('subscription-template-preview-card');
   const preview = $('subscription-template-preview');
+  const meta = $('subscription-template-meta');
+  const groups = $('subscription-template-groups');
+  if (data.presets) renderSubscriptionPresets(data.presets);
+  const url = (data.url || '').trim();
+  $('subscription-template-url').value = url;
+  syncSubscriptionPreset(url);
   status.classList.remove('ops-warning');
-  if (!data.url) {
+  if (!url) {
     status.textContent = '未设置模板，当前订阅使用内置策略。';
+    previewCard.hidden = true;
     preview.textContent = '';
+    groups.replaceChildren();
+    meta.textContent = '';
     return;
   }
   const updated = data.updated_at ? new Date(data.updated_at * 1000).toLocaleString() : '未知时间';
-  status.textContent = `已保存：${data.url} · 更新于 ${updated} · ${data.group_count} 个策略组 · ${data.rule_count} 条规则 · ${data.rule_provider_count} 个规则集`;
+  status.textContent = `已保存模板 · 更新于 ${updated}`;
   if (data.error) {
     status.textContent += ' · 解析错误：' + data.error;
     status.classList.add('ops-warning');
   }
-  const lines = [];
-  if (data.groups && data.groups.length) lines.push('策略组：' + data.groups.join(' / '));
-  if (data.rules && data.rules.length) lines.push('规则：\n' + data.rules.join('\n'));
-  preview.textContent = lines.join('\n\n');
+  meta.textContent = `${data.group_count || 0} 个策略组 · ${data.rule_count || 0} 条规则 · ${data.rule_provider_count || 0} 个规则集`;
+  groups.replaceChildren();
+  for (const name of data.groups || []) {
+    const chip = document.createElement('span');
+    chip.className = 'subscription-group-chip';
+    chip.textContent = name;
+    groups.append(chip);
+  }
+  preview.textContent = (data.rules || []).join('\n');
+  previewCard.hidden = false;
 }
 async function loadSubscriptionTemplate() {
   const status = $('subscription-template-status');
@@ -1355,7 +1422,6 @@ async function loadSubscriptionTemplate() {
   try {
     const data = await adminRequest('subscription/template', {action:'get'});
     if (request !== subscriptionTemplateRequest) return;
-    $('subscription-template-url').value = data.url || '';
     renderSubscriptionTemplate(data);
   } catch (e) {
     if (request !== subscriptionTemplateRequest) return;
@@ -1363,6 +1429,9 @@ async function loadSubscriptionTemplate() {
     status.classList.add('ops-warning');
   }
 }
+$('subscription-template-url').addEventListener('input', e => {
+  syncSubscriptionPreset(e.target.value);
+});
 $('subscription-template-form').onsubmit = async e => {
   e.preventDefault();
   const status = $('subscription-template-status');
@@ -1384,7 +1453,6 @@ $('subscription-template-clear').onclick = async () => {
   const status = $('subscription-template-status');
   try {
     const data = await adminRequest('subscription/template', {action:'save', url:''});
-    $('subscription-template-url').value = '';
     renderSubscriptionTemplate(data);
     showToast(data.msg || '订阅模板已清除');
   } catch (err) {

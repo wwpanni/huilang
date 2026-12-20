@@ -63,6 +63,8 @@ class SubscriptionTemplateTests(unittest.TestCase):
             self.assertEqual(summary['group_count'], 4)
             self.assertEqual(summary['rule_count'], 3)
             self.assertEqual(summary['rule_provider_count'], 1)
+            self.assertIn('online', [item['key'] for item in summary['presets']])
+            self.assertEqual(summary['preset'], 'custom')
             self.assertEqual(subscriptions.template_text(path), SAMPLE)
 
 

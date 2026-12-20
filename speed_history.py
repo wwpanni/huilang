@@ -1,7 +1,8 @@
 """One short live cache per stream, one asynchronous archive per panel worker.
 
-Only the administrator replaces the shared, non-secret policy. Each worker
-opens its own database as its own service user; it never opens the other one.
+Samplers run independently of viewers. Only the administrator replaces the
+shared retention policy. Each worker opens only its own database as its own
+service user.
 """
 import atexit
 from collections import deque
@@ -23,13 +24,13 @@ import speed_store
 
 
 DURATIONS = (300, 1800, 3600, 10800, 21600, 43200, 86400, 259200, 604800)
-_DEFAULT = dict(background=True, retention=86400, generation='initial', floor=0)
+_DEFAULT = dict(retention=86400, generation='initial', floor=0)
 _STORAGE_ERRORS = (OSError, sqlite3.Error, ValueError)
 
 
-def _validate(background, retention):
-    if type(background) is not bool or type(retention) is not int or retention not in DURATIONS:
-        raise ValueError('请选择有效的后台采集开关和历史保留时长')
+def _validate(retention):
+    if type(retention) is not int or retention not in DURATIONS:
+        raise ValueError('请选择有效的历史保留时长')
 
 
 def _write_policy(path, data):
@@ -69,7 +70,6 @@ class Archive:
         self._writing = threading.Lock()
         self._streams = weakref.WeakValueDictionary()
         self._recent = {}
-        self._leases = {}
         self._pending = {}
         self._policy = _DEFAULT
         self._identity = None
@@ -97,14 +97,16 @@ class Archive:
                 return self._policy
             if not stat.S_ISREG(info.st_mode) or info.st_size > 4096 or info.st_mode & 0o022:
                 raise ValueError('unsafe policy')
-            data = json.loads(self.config.read_text(encoding='utf-8'))
-            _validate(data['background'], data['retention'])
+            saved = json.loads(self.config.read_text(encoding='utf-8'))
+            # Ignore the retired background flag, including false. Readers
+            # never rewrite shared settings; the next save/clear migrates them.
+            data = {key: saved[key] for key in _DEFAULT}
+            _validate(data['retention'])
             if not (type(data['floor']) is int and data['floor'] >= 0 and
                     isinstance(data['generation'], str) and 0 < len(data['generation']) <= 64):
                 raise ValueError('invalid policy')
         except (OSError, ValueError, TypeError, KeyError):
-            self._policy_warning = '无法读取网速设置，暂时仅按需采集，请重新保存设置。'
-            self._policy = dict(self._policy, background=False)
+            self._policy_warning = '无法读取网速设置，仍在采集，已暂停写入历史存档，请重新保存设置。'
             return self._policy
         self._apply(data, identity)
         return self._policy
@@ -118,25 +120,6 @@ class Archive:
             self._pending.clear()
         for stream in list(self._streams.values()):
             stream._invalidate(clear)
-
-    @property
-    def background(self):
-        with self._lock:
-            return self._refresh()['background']
-
-    def watch(self, key, now):
-        # Live authenticated polls renew one short lease for the whole stream.
-        # Leaving one tab cannot cancel a second viewer's lease.
-        with self._lock:
-            self._leases[key] = now + 4
-
-    def wanted(self, key, now):
-        with self._lock:
-            return self._refresh()['background'] or now < self._leases.get(key, 0)
-
-    def active(self, now):
-        with self._lock:
-            return self._refresh()['background'] or any(until > now for until in self._leases.values())
 
     def history(self, key):
         with self._lock:
@@ -160,9 +143,9 @@ class Archive:
         with self._lock:
             policy = self._refresh(True)
             now = round(time.time() * 1000)
-            if action == 'save' and set(data) == {'action', 'background', 'retention'}:
-                _validate(data['background'], data['retention'])
-                new = dict(policy, background=data['background'], retention=data['retention'])
+            if action == 'save' and set(data) == {'action', 'retention'}:
+                _validate(data['retention'])
+                new = dict(policy, retention=data['retention'])
                 # A later extension must not resurrect expired records, even if
                 # the tenant service was paused for the entire shorter policy.
                 new['floor'] = max(_cutoff(policy, now), _cutoff(new, now))
@@ -190,7 +173,7 @@ class Archive:
                     size += info.st_size
         with self._lock:
             policy = self._refresh(True)
-            return dict(background=policy['background'], retention=policy['retention'], bytes=size,
+            return dict(retention=policy['retention'], bytes=size,
                         warning=self._policy_warning or self._storage_warning)
 
     def flush(self, force=True):
@@ -205,7 +188,6 @@ class Archive:
                     return
                 if not force and self._saved_policy == policy and tick < self._next_write:
                     return
-                self._leases = {k: v for k, v in self._leases.items() if v > tick}
                 for key, stream in list(self._recent.items()):
                     stream._expire(round(tick * 1000))
                     if not stream._points:
@@ -305,7 +287,7 @@ class History:
         self._expire(round(now * 1000))
         return dict(now_ms=self._wall(now) if archive else round(now * 1000),
                     retention=policy['retention'] if archive else 300,
-                    background=policy['background'], generation=self._generation,
+                    generation=self._generation,
                     timezone=getattr(zone, 'key', 'UTC'),
                     warning=(archive._policy_warning or archive._storage_warning) if archive else '')
 

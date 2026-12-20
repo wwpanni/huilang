@@ -25,6 +25,8 @@ import billing
 import huilang_time as clock
 import timezone_admin
 import traffic_store
+import nft_meter
+import port_usage
 import speed_history
 import fail2ban_admin
 import panel_tasks
@@ -2231,14 +2233,14 @@ def _nic_rates(previous, current, elapsed):
     return {'up': None, 'down': None}
 
 
-def _speed_sample():
+def _speed_sample(interval=1):
     """Single writer: sample the NICs independently of HTTP and billing."""
     nic = _nic_bytes()
     now = time.monotonic()
     with _speed_lock:
         last = _speed_cache['t']
         elapsed = now - last if last is not None else 0
-        previous = _speed_cache['nic'] if .25 <= elapsed <= 2.5 else None
+        previous = _speed_cache['nic'] if .25 <= elapsed <= 2.5 * interval else None
         rates = _nic_rates(previous, nic, elapsed)
         _speed_cache.update(t=now, nic=nic, netIO=rates)
         _speed_history.append(now, rates['up'], rates['down'])
@@ -2247,24 +2249,21 @@ def _speed_sample():
 def _speed_loop():
     while True:
         start = time.monotonic()
+        interval = billing.settings()['sample_interval']
         try:
-            if _speed_archive.wanted('nic', start):
-                _speed_sample()
-            else:
-                # Never average an unobserved interval into the first live rate.
-                with _speed_lock:
-                    _speed_cache.update(t=None, nic=None, netIO=None)
+            _speed_sample(interval)
         except Exception:
             app.logger.warning('NIC speed sample unavailable')
-        time.sleep(max(.1, 1 - (time.monotonic() - start)))
+        time.sleep(max(.1, interval - (time.monotonic() - start)))
 
 
 def _network_snapshot(since=None, *, include_history=False):
+    interval = billing.settings()['sample_interval']
     with _speed_lock:
         now = time.monotonic()
         last = _speed_cache['t']
         age = now - last if last is not None else None
-        fresh = age is not None and 0 <= age <= 2.5
+        fresh = age is not None and 0 <= age <= 2.5 * interval
         rates = _speed_cache['netIO'] if fresh else dict(up=None, down=None)
         if include_history:
             return dict(sample_ms=round(last * 1000) if last is not None else None,
@@ -2650,6 +2649,7 @@ def apply_xray_user_delta(cfg, previous):
 
 def _apply_user_change(users):
     """把 users 同步到 xray + hy2 配置。返回 (ok, err) 含两边的错误信息。"""
+    _settle_before_change()
     data = {"users": users}
     save_users(data)
     with open(CONFIG_PATH) as f:
@@ -3123,10 +3123,6 @@ def _xray_restart_sync():
     现在改为同步执行并检查 is-active，调用方可直接获得真实结果。
     """
     try:
-        traffic_store.accumulate_once()
-    except Exception:
-        pass
-    try:
         subprocess.run(["rm", "-f", "/usr/local/etc/xray/.xray-restart.flag"],
                        capture_output=True, timeout=5)
     except Exception:
@@ -3459,6 +3455,7 @@ def user_toggle(name):
 
 @panel.route("/user/reset_traffic/<name>", methods=["POST"])
 @admin_api
+@_node_write
 def user_reset_traffic(name):
     try:
         data = get_users()
@@ -3466,6 +3463,7 @@ def user_reset_traffic(name):
         if rec is None:
             raise RuntimeError("未找到用户 %s" % name)
         key = traffic_store.user_key(name)
+        _settle_before_change()
         traffic_store.reset_entry(key)
         traffic_store.reset_entry(key + "_hy2")
         msg = "用户 %s 的流量统计已清零" % name
@@ -3826,6 +3824,8 @@ def inbound_delete(port):
         d_idx = next((i for i, d in enumerate(disabled)
                       if d.get("port") == port), None)
         deleted = removed or (disabled[d_idx] if d_idx is not None else {})
+        if removed is not None:
+            _settle_before_change()
         if d_idx is not None:
             disabled.pop(d_idx)
             save_disabled_inbounds(disabled)
@@ -3864,6 +3864,7 @@ def inbound_toggle(port):
         idx = next((i for i, ib in enumerate(inbounds)
                     if ib.get('protocol') == 'vless' and ib.get('port') == port), None)
         if idx is not None:
+            _settle_before_change()
             inbound = inbounds.pop(idx)
             disabled.append(inbound)
             ok, err = write_config_and_restart(cfg)
@@ -3986,6 +3987,7 @@ def hy2node_delete(node_id):
         nodes, node = _find_hy2_node(node_id)
         if node is None:
             raise RuntimeError("未找到该节点")
+        _settle_before_change()
         nodes.remove(node)
         save_hy2_nodes(nodes)
         node = dict(node)
@@ -4013,6 +4015,8 @@ def hy2node_toggle(node_id):
         nodes, node = _find_hy2_node(node_id)
         if node is None:
             raise RuntimeError("未找到该节点")
+        if node.get('enabled', True):
+            _settle_before_change()
         node["enabled"] = not node.get("enabled", True)
         msg, ok = _flash_save_apply(nodes, node,
                                     "Hysteria2 节点 %s 已%s" % (node.get("name") or node.get("id"),
@@ -4307,8 +4311,9 @@ def status_speed():
     if 'span' in request.args:
         data = _speed_history.window(time.monotonic(), request.args)
     else:
-        _speed_archive.watch('nic', time.monotonic())
         data = _network_snapshot(request.args.get('since'), include_history=True)
+    data['sample_interval'] = billing.settings()['sample_interval']
+    data['warning'] = ' '.join(filter(None, (data.get('warning'), _meter_warning)))
     response = jsonify(ok=True, **data)
     response.headers['Cache-Control'] = 'private, no-store'
     return response
@@ -4317,7 +4322,7 @@ def status_speed():
 @panel.route('/speed/settings', methods=['POST'])
 @admin_api
 def speed_settings():
-    data = _admin_data(flags=('background',))
+    data = _admin_data()
     _speed_archive.change(data)
     message = {'get': '', 'save': '网速监控设置已保存',
                'clear': '已清空网速历史，后台将回收存档空间，计费流量不变。'}[data['action']]
@@ -4365,7 +4370,7 @@ def index():
 
 def _render_panel(flash_msg, flash_type, patch_name=None):
     panel_username = (_auth()[0] or "")
-    interval = billing.interval()
+    intervals = billing.settings()
     try:
         with open(CONFIG_PATH) as f:
             cfg = json.load(f)
@@ -4521,7 +4526,7 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
             waiting = [h['id'] for h in hy2_nodes if h['awaiting_user']]
             return render_template_string(USER_PANEL_HTML, clients=clients), len(users_recs), waiting
         html = render_template_string(
-            PANEL_HTML, ok=True, error=None, interval=interval,
+            PANEL_HTML, ok=True, error=None, **intervals,
             flash_msg=flash_msg, flash_type=flash_type,
             nodes=nodes,
             hy2_nodes=hy2_nodes,
@@ -4538,7 +4543,7 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
     except Exception as e:
         if patch_name is not None:
             raise
-        html = render_template_string(PANEL_HTML, ok=False, error=f"{e}", interval=interval, server_zone=clock.zone_name(),
+        html = render_template_string(PANEL_HTML, ok=False, error=f"{e}", **intervals, server_zone=clock.zone_name(),
                                       flash_msg=flash_msg, flash_type=flash_type,
                                       nodes=[], hy2_nodes=[], protocol_labels=TENANT_PROTOCOLS,
                                       nodes_json="[]", hy2_json="[]", clients=[], tenants=[],
@@ -4620,8 +4625,8 @@ def admin_usage():
 @panel.route('/admin/billing', methods=['POST'])
 @admin_api
 def admin_billing():
-    billing.save(request.form.get('interval'))
-    return _panel_state('流量采集间隔已保存。')
+    billing.save(request.form.get('interval'), request.form.get('sample_interval', 1))
+    return _panel_state('实时流量采集间隔和统计/计费时间间隔已保存。')
 
 
 @panel.route("/admin/add", methods=["POST"])
@@ -4777,6 +4782,90 @@ def _panel_state(msg, ok=True, warning=None):
 
 app.register_blueprint(panel)
 
+_METER_PATH = '/run/huilang-meter/tenant.json'
+_meter_warning = ''
+
+
+def _settle_before_change():
+    """Called under the main configuration lock, before changing any bindings."""
+    ports = traffic_store.main_ports()
+    if ports:
+        rows = nft_meter.read_only()
+        traffic_store.settle_ports(ports, {owner: (gen, up, down)
+                                          for owner, gen, up, down in rows.values()})
+
+
+def _tenant_ports():
+    if os.path.exists(LIMIT_PAUSED_FILE) or not os.path.isdir(LIMIT_DATA_DIR):
+        return {}
+    ports = {}
+    for t in _limit_load(strict=True):
+        # Include the final frame at expiry. The tenant worker persists the
+        # hold before shutting listeners down and clears enabled at that point.
+        if not t.get('enabled', True) or billing.exhausted(t) or t.get('expired'):
+            continue
+        for _, kind, _, port, owner in port_usage.tenant_nodes(t):
+            key = ('tcp' if kind == 'vless' else 'udp', port)
+            if not node_firewall.tenant_port(port) or key in ports:
+                raise ValueError('租户节点端口无效或重复')
+            ports[key] = owner
+    return ports
+
+
+@_reserve_node
+def _port_tick(meter, policy):
+    """One privileged read for both panels; never expose main rows to limit."""
+    global _meter_warning
+    if not os.path.exists(USERS_PATH):
+        get_users()  # Migrate pre-users.json installations, never replace a damaged file.
+    main = traffic_store.main_ports()
+    tenants = _tenant_ports()
+    if main.keys() & tenants.keys():
+        raise ValueError('主面板与租户的节点端口重复')
+    owners = {key: row[0] for key, row in main.items()}
+    owners.update(tenants)
+    at = time.monotonic()
+    rows = nft_meter.snapshot(owners)
+    if rows.keys() != owners.keys() or any(rows[key][0] != owner for key, owner in owners.items()):
+        raise ValueError('端口计数器归属异常')
+    samples = {owner: (gen, up, down) for owner, gen, up, down in rows.values()}
+    if len(samples) != len(owners) or not all(map(port_usage.valid_sample, samples.values())):
+        raise ValueError('端口计数器不完整')
+    live = (at, {owner: samples[owner] for owner in tenants.values()}, False)
+    due = meter.due(at, samples, policy['interval'])
+    if due:
+        traffic_store.settle_ports(main, samples)
+    if tenants or meter.had_tenants:
+        import grp
+        port_usage.publish(_METER_PATH, grp.getgrnam('limitpanel').gr_gid,
+                           live, live if due else meter.settled)
+    meter.commit(live, samples, due)
+    _meter_warning = ('部分主面板端口由多人共用或无法确认用户，仅累计节点流量，未分摊给个人。'
+                      if any(row[2] is None for row in main.values()) else '')
+
+
+def _meter_loop():
+    global _meter_warning
+    meter = port_usage.Cadence()
+    while True:
+        start = time.monotonic()
+        policy = billing.settings()
+        try:
+            _port_tick(meter, policy)
+        except Exception:
+            if _meter_warning != port_usage.UNAVAILABLE:
+                app.logger.exception('Port metering failed; keeping last committed baselines')
+            _meter_warning = port_usage.UNAVAILABLE
+            if meter.had_tenants:
+                try:
+                    import grp
+                    port_usage.publish(_METER_PATH, grp.getgrnam('limitpanel').gr_gid,
+                                       (start, {}, True), meter.settled)
+                except (KeyError, OSError):
+                    pass  # A stale frame also becomes unavailable on the reader.
+        time.sleep(max(.1, policy['sample_interval'] - (time.monotonic() - start)))
+
+
 # Background traffic collector: only the worker that wins the flock keeps
 # running, so traffic is counted exactly once even with several gunicorn workers.
 def _start_collector():
@@ -4789,13 +4878,7 @@ def _start_collector():
         return
     # Reconciliation can block on UFW; never delay traffic metering with it.
     threading.Thread(target=_firewall_loop, daemon=True).start()
-    from traffic_store import accumulate_once
-    while True:
-        try:
-            accumulate_once()
-        except Exception:
-            pass
-        time.sleep(billing.interval())
+    _meter_loop()
 
 def _firewall_loop():
     sync = _reserve_node(_ufw_reconcile)

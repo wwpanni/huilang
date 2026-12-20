@@ -26,6 +26,7 @@ def load_panel(path, base):
         sys.modules.pop('traffic_store', None)
         sys.modules.pop('billing', None)
         code = path.read_text().replace('/opt/huilang/', str(base) + '/')
+        code = code.replace('/run/huilang-meter/', str(base / 'frames') + '/')
         exec(compile(code, str(path), 'exec'), ns)
     # Policy is shared by the two panels, never read or write the host policy.
     ns['billing'].CONFIG = base / 'billing.json'
@@ -579,19 +580,24 @@ class TenantAccessTests(unittest.TestCase):
 
     def test_interval_live_rows_and_ignored_legacy_rates(self):
         settings = self.main['billing'].settings
-        self.assertEqual(settings(), dict(interval=5))
+        self.assertEqual(settings(), dict(interval=5, sample_interval=1))
         self.main['billing'].CONFIG.write_text('{"interval":7,"factor":2,"tenant_factor":2}')
-        self.assertEqual(settings(), dict(interval=7))
+        self.assertEqual(settings(), dict(interval=7, sample_interval=1))
         html = self.post('add')['html']
         for field in ('billing_factor', 'tenant_factor', '双向估算', '计费方式', '倍率'):
             self.assertNotIn(field, html)
         for value in ['0', '31', '1.5', 'NaN']:
             self.assertEqual(self.admin('billing', data=dict(factor=2, tenant_factor=1, interval=value)).status_code, 400)
+            self.assertEqual(self.admin('billing', data=dict(sample_interval=value, interval=5)).status_code, 400)
+        self.assertEqual(self.admin('billing', data=dict(sample_interval=6, interval=5)).status_code, 400)
+        self.assertEqual(settings(), dict(interval=7, sample_interval=1))
+        self.assertTrue(self.admin('billing', data=dict(sample_interval=2, interval=5)).json['ok'])
+        self.assertEqual(self.limit['billing'].settings(), dict(interval=5, sample_interval=2))
         self.assertTrue(self.admin('billing', data=dict(factor=2, tenant_factor=1, interval=3)).json['ok'])
         self.assertEqual(self.limit['billing'].interval(), 3)
         self.post('add', name='next')
         a, b = self.limit['load_tenants']()
-        self.assertEqual(settings(), dict(interval=3))
+        self.assertEqual(settings(), dict(interval=3, sample_interval=1))
         for t in (a, b):
             self.assertTrue({'billing_factor','billed_bytes','retired_billed'}.isdisjoint(t))
         rows = self.admin('usage', json=dict(scope='tenants')).json['rows']

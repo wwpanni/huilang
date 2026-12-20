@@ -17,6 +17,7 @@
     <path id="ti-calendar" d="M4 5h16v16H4zM8 3v4m8-4v4M4 10h16M8 14h2m4 0h2M8 17h2"/>
     <path id="ti-copy" d="M10 8h9q2 0 2 2v9q0 2-2 2h-9q-2 0-2-2v-9q0-2 2-2ZM4 16q-1 0-1-2V5q0-2 2-2h9q2 0 2 1"/>
     <path id="ti-plus" d="M12 4v16M4 12h16"/>
+    <path id="ti-pan" d="M3 12h18M8 7l-5 5 5 5m8-10 5 5-5 5"/>
     <path id="ti-link" d="M10 14l4-4m-5 1L6 14a4.2 4.2 0 1 0 6 6l3-3m0-4 3-3a4.2 4.2 0 1 0-6-6L9 7"/>
     <path id="ti-qr" d="M3 3h6v6H3zM15 3h6v6h-6zM3 15h6v6H3zM15 15v2h2v4m4 0h-1m1-6v1m-9 5v-1m0-8h2m-11 0h2"/>
     <path id="ti-more" d="M4.5 12H5m6.8 0h.4m6.8 0h.5" stroke-width="3.1"/>
@@ -103,10 +104,14 @@
       <h2 id="speed-title">实时网速</h2>
       <span id="speed-status" role="status">等待采样</span>
       <div class="speed-tools" role="group" aria-label="网速图表缩放">
-        <span class="speed-window">—</span>
-        <button type="button" data-speed="out" aria-label="缩小网速图表" disabled>−</button>
-        <button type="button" data-speed="in" aria-label="放大网速图表" disabled>+</button>
-        <button type="button" data-speed="reset" title="重置范围并回到实时" disabled>重置</button>
+        <label class="speed-range-label" for="speed-range">显示时长</label>
+        <select id="speed-range" data-speed="range" aria-label="网速图表显示时长" disabled>
+          <option value="">自定义</option>
+          {% for seconds, text in [(300,'5 分钟'), (900,'15 分钟'), (1800,'30 分钟'), (3600,'1 小时'), (10800,'3 小时'), (21600,'6 小时'), (43200,'12 小时'), (86400,'24 小时'), (259200,'3 天'), (604800,'7 天')] %}
+          <option value="{{ seconds }}"{% if seconds == 1800 %} selected{% endif %}>{{ text }}</option>
+          {% endfor %}
+        </select>
+        <button type="button" data-speed="reset" title="重置显示时长" disabled>重置</button>
       </div>
     </div>
     <div class="speed-summary">
@@ -127,7 +132,7 @@
     </div>
     <div class="speed-meta">
       <span class="speed-detail">服务器时间</span><span class="speed-retention"></span>
-      <span class="speed-guide">滚轮或双指缩放，拖动平移</span>
+      <span class="speed-guide">{{ icon('pan',16) }}左右拖动查看历史，滚轮或双指缩放</span>
     </div>
     <div class="speed-notice" role="status"></div>
   </section>

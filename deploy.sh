@@ -242,6 +242,8 @@ echo -e "${YELLOW}[*] Installing dependencies...${NC}"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq python3 python3-pip curl unzip ufw openssl socat iproute2 ca-certificates tzdata >/dev/null 2>&1
+# Only the nft CLI is needed. Do not enable nftables.service or load nftables.conf.
+command -v nft >/dev/null 2>&1 || apt-get install -y -qq --no-remove --no-install-recommends nftables
 if ! /usr/bin/python3 -I -c 'from zoneinfo import ZoneInfo' 2>/dev/null; then
     /usr/bin/python3 -I -c 'from backports.zoneinfo import ZoneInfo' 2>/dev/null || \
         /usr/bin/python3 -m pip install 'backports.zoneinfo==0.2.1'
@@ -389,7 +391,7 @@ install -m 0644 "$SCRIPT_DIR/mobile.css" "$SCRIPT_DIR/sidebar.js" "$SCRIPT_DIR/a
     "$SCRIPT_DIR/subscriptions.js" "$SCRIPT_DIR/subscriptions.html" "$DEST/"
 install -m 0644 "$SCRIPT_DIR"/{login.html,theme.js,brand.svg,ui.css,console.css,navigation.html,navigation.css} \
     "$SCRIPT_DIR"/{overview.html,overview.js,overview.css,lists.js,lists.css,ops.css,speed_chart.js,speed_chart.css} "$DEST/"
-install -m 0600 "$SCRIPT_DIR"/{speed_history.py,speed_store.py} "$DEST/"
+install -m 0600 "$SCRIPT_DIR"/{speed_history.py,speed_store.py,nft_meter.py,port_usage.py} "$DEST/"
 install -m 0600 "$SCRIPT_DIR/limit/VERSION" "$SCRIPT_DIR/panel_update.py" "$DEST/"
 install -m 0600 "$SCRIPT_DIR/huilang_time.py" "$SCRIPT_DIR/timezone_admin.py" "$SCRIPT_DIR/geo_update.py" "$DEST/"
 install -m 0600 "$SCRIPT_DIR/geo_cn.py" "$SCRIPT_DIR/cn_areas.csv" "$SCRIPT_DIR/AreaCity-LICENSE.txt" "$DEST/"
@@ -402,8 +404,8 @@ install -m 0600 "$SCRIPT_DIR/fail2ban_admin.py" "$SCRIPT_DIR/panel_tasks.py" \
     "$SCRIPT_DIR/disk_admin.py" "$SCRIPT_DIR/login_retention.py" \
     "$SCRIPT_DIR/access_log.py" "$SCRIPT_DIR/limit_firewall.py" "$SCRIPT_DIR/node_firewall.py" "$SCRIPT_DIR/ufw_setup.py" \
     "$SCRIPT_DIR/subscriptions.py" "$SCRIPT_DIR/billing.py" "$DEST/"
-# Public policy only. Speed monitoring defaults are independent of billing;
-# neither policy nor the two private history databases are replaced on upgrade.
+# Legacy interval remains the billing period; missing sample_interval means 1 s.
+# Neither the policy nor the two private history databases are replaced on upgrade.
 if [ ! -e /opt/huilang/billing.json ]; then
     python3 -I - "$DEST" <<'BILLING_INIT'
 import sys
@@ -502,6 +504,8 @@ StartLimitIntervalSec=0
 [Service]
 Type=simple
 WorkingDirectory=/opt/huilang/main
+RuntimeDirectory=huilang-meter
+RuntimeDirectoryMode=0755
 StandardError=journal
 Environment=HOME=/opt/huilang/main
 Environment=MALLOC_ARENA_MAX=2

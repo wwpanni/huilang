@@ -187,7 +187,7 @@ class AdminInstallTests(unittest.TestCase):
         m.update(_auth=lambda: ('小林', 'hash', ''), _panel_port=lambda: 15432, _limit_on=lambda: False,
                  _xray_running=lambda: True, _xray_version=lambda: '', _xray_json_opts=lambda: (0o600,None),
                  traffic_store=Mock(read_totals=lambda: {}, read_nodes=lambda: {}, user_key=lambda name: name),
-                 _xray_restart_sync=lambda: (True, None),
+                 _xray_restart_sync=lambda: (True, None), _settle_before_change=Mock(),
                  gen_reality_keys=lambda: ('private', 'public'), apply_hy2_node=Mock(return_value=(True, None)))
         self.client = m['app'].test_client()
         with self.client.session_transaction(base_url=ORIGIN) as session:

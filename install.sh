@@ -74,10 +74,15 @@ if [ "$1" = "uninstall" ]; then
     rm -f /etc/systemd/system/huilang-firewall{,-save}.service /etc/systemd/system/huilang-firewall-save.timer
     rm -f /etc/systemd/system/huilang-cert-renew.service /etc/systemd/system/huilang-cert-renew.timer
     systemctl disable --now huilang-main xray huilang-limit huilang-limit-xray huilang-limit-helper >/dev/null 2>&1 || true
+    if [ -f /opt/huilang/main/nft_meter.py ]; then
+        if systemctl is-active --quiet huilang-main || ! python3 -I /opt/huilang/main/nft_meter.py remove; then
+            echo '[!] 未能确认独立端口计数表已移除。请核对 inet huilang_meter，勿清空系统规则。'
+        fi
+    fi
     mapfile -t instances < <(systemctl list-unit-files 'huilang-hysteria@*' 'huilang-limit-xray@*' 'huilang-limit-hysteria@*' --state=enabled,enabled-runtime --no-legend --plain | awk '{print $1}')
     if (( ${#instances[@]} )); then systemctl disable --now "${instances[@]}"; fi
     systemctl stop 'huilang-hysteria@*.service' 'huilang-limit-xray@*.service' 'huilang-limit-hysteria@*.service' || true
-    rm -f /usr/local/libexec/huilang/{firewall,huilang-limit-helper,node_firewall}.py /usr/local/libexec/huilang/apply-cert.sh /run/huilang-firewall.ready
+    rm -f /usr/local/libexec/huilang/{firewall,huilang-limit-helper,node_firewall,nft_meter}.py /usr/local/libexec/huilang/apply-cert.sh /run/huilang-firewall.ready
     rm -f /etc/systemd/system/{xray,huilang-main,huilang-hysteria@,huilang-limit,huilang-limit-xray,huilang-limit-xray@,huilang-limit-hysteria@,huilang-limit-helper,huilang-limit-firewall}.service
     systemctl daemon-reload >/dev/null 2>&1 || true
     rm -rf /opt/huilang/main /opt/huilang/limit
@@ -122,7 +127,11 @@ if grep -q '^import speed_history$' "$SRC/app.py"; then
         echo 'Incomplete release: speed_store.py'; exit 1
     fi
 fi
-if grep -q '^import live_speed$' "$SRC/limit/app.py"; then
+if grep -q '^import nft_meter$' "$SRC/app.py"; then
+    for file in port_usage.py nft_meter.py limit/live_speed.py; do
+        [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
+    done
+elif grep -q '^import live_speed$' "$SRC/limit/app.py"; then
     for file in limit/live_speed.py limit/speed_sources.py; do
         [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
     done

@@ -214,6 +214,7 @@ const restartSpeed = (() => {
   const timeline = new SpeedChart.Timeline(P + '/speed');
   const rate = SpeedChart.rate;
   let request, timer, staleTimer;
+  let sampleMs = 1000;
 
   function display(state, label, data) {
     byId('speed-panel').dataset.state = state;
@@ -241,14 +242,18 @@ const restartSpeed = (() => {
   }
 
   function accept(data, started) {
+    // Use the speed collector's cadence, not the quota refresh or chart span.
+    const seconds = data?.sample_interval;
+    sampleMs = Number.isInteger(seconds) && seconds >= 1 && seconds <= 30 ? seconds * 1000 : 1000;
     timeline.accept(data);
     const sample = data?.sample;
     if (!valid(sample)) { missing(timeline.points.length ? '暂无数据' : ''); return; }
     const age = (valid(data.age) ? data.age * 1000 : 0) + performance.now() - started;
-    if (age >= 3000) { missing('更新中断'); return; }
+    const remaining = 3 * sampleMs - age;
+    if (remaining <= 0) { missing('更新中断'); return; }
     const up = valid(data.up) ? data.up : null, down = valid(data.down) ? data.down : null;
     clearTimeout(staleTimer);
-    staleTimer = setTimeout(() => missing('更新中断'), Math.max(0,3000-age));
+    staleTimer = setTimeout(() => missing('更新中断'), remaining);
     if (up === null || down === null) display('waiting', '暂无完整数据', data);
     else display('live', '实时更新', data);
     draw();
@@ -275,7 +280,7 @@ const restartSpeed = (() => {
       clearTimeout(timeout);
       if (request === controller) {
         request = null;
-        if (!document.hidden) timer = setTimeout(poll, Math.max(200, 1000 - (performance.now() - start)));
+        if (!document.hidden) timer = setTimeout(poll, Math.max(200, sampleMs - (performance.now() - start)));
       }
     }
   }

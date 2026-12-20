@@ -26,10 +26,6 @@ MASQ="${HUILANG_MASQ:-${SITES[$(( 0x$(openssl rand -hex 2) % ${#SITES[@]} ))]}}"
 echo "[*] ensure deps"
 command -v gunicorn >/dev/null 2>&1 || pip3 install flask gunicorn >/dev/null 2>&1 || true
 python3 -c "import flask" 2>/dev/null || pip3 install flask >/dev/null 2>&1 || true
-# Optional native gRPC transport; keep upgrades functional on CLI-only hosts.
-python3 -c 'import grpc, google.protobuf' 2>/dev/null || \
-    apt-get install -y -qq --no-remove --no-install-recommends python3-grpcio python3-protobuf >/dev/null 2>&1 || \
-    echo '[!] Xray 实时速率将使用本机命令行查询'
 getent group hysteria >/dev/null 2>&1 || groupadd -r hysteria
 id hysteria >/dev/null 2>&1 || useradd -r -g hysteria -s /usr/sbin/nologin hysteria
 getent group limitpanel >/dev/null 2>&1 || groupadd -r limitpanel
@@ -78,7 +74,7 @@ install -m 0644 "$SCRIPT_DIR/../access_log.py" "$BASE/access_log.py"
 install -m 0644 "$SCRIPT_DIR/../billing.py" "$BASE/billing.py"
 install -m 0644 "$SCRIPT_DIR/../login_retention.py" "$BASE/login_retention.py"
 install -m 0644 "$SCRIPT_DIR/../subscriptions.py" "$SCRIPT_DIR/../subscriptions.js" "$SCRIPT_DIR/../subscriptions.html" "$BASE/"
-install -m 0644 "$SCRIPT_DIR/"{live_speed.py,speed_sources.py} "$BASE/"
+install -m 0644 "$SCRIPT_DIR/live_speed.py" "$SCRIPT_DIR/../port_usage.py" "$BASE/"
 cp "$SCRIPT_DIR/app.py" "$BASE/app.py"
 cp "$SCRIPT_DIR/traffic_store.py" "$BASE/traffic_store.py"
 cp "$SCRIPT_DIR/base.css" "$BASE/base.css"
@@ -88,6 +84,7 @@ chmod 640 "$BASE/app.py" "$BASE/traffic_store.py" "$BASE/base.css"
 echo "[*] privileged helper"
 install -d -m 755 /usr/local/libexec/huilang
 install -m 0600 "$SCRIPT_DIR/../node_firewall.py" /usr/local/libexec/huilang/node_firewall.py
+install -m 0600 "$SCRIPT_DIR/../nft_meter.py" /usr/local/libexec/huilang/nft_meter.py
 install -m 755 "$SCRIPT_DIR/huilang-limit-helper.py" /usr/local/libexec/huilang/huilang-limit-helper.py
 
 echo "[*] secret key"

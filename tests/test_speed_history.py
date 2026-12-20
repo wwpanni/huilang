@@ -1,5 +1,6 @@
 """Time and scope behavior of the history shared by the two panels."""
 from datetime import timedelta, timezone
+import json
 from pathlib import Path
 import tempfile
 import threading
@@ -60,24 +61,58 @@ class ArchiveTests(unittest.TestCase):
     def open(self, owner):
         return speed_history.Archive(self.root / (owner + '.sqlite3'), self.settings)
 
-    def save(self, duration, background=False):
-        self.main.change(dict(action='save', background=background, retention=duration))
+    def save(self, duration):
+        self.main.change(dict(action='save', retention=duration))
 
-    def test_shared_policy_across_processes_and_viewer_lease(self):
-        self.assertTrue(self.main.active(0))
-        self.assertEqual(self.main.status(self.tenant.path)['retention'], 86400)
+    def test_shared_policy_accepts_only_retention(self):
+        self.assertEqual(self.main.status(self.tenant.path), dict(retention=86400, bytes=0, warning=''))
+        for invalid in (True, 0, 299, 300.0, '300'):
+            with self.assertRaises(ValueError):
+                self.save(invalid)
+        for action in ('get', 'clear', 'save'):
+            data = dict(action=action, background=False)
+            if action == 'save':
+                data['retention'] = 300
+            with self.assertRaises(ValueError):
+                self.main.change(data)
+        self.assertFalse(self.settings.exists())
         self.save(604800)
         self.assertEqual(self.settings.stat().st_mode & 0o777, 0o644)
-        self.assertFalse(self.main.active(0))
-        self.assertFalse(self.tenant.wanted('one', 0))
-        self.tenant.watch('one', 1)
-        self.tenant.watch('one', 3)
-        self.assertTrue(self.tenant.active(6))
-        self.assertTrue(self.tenant.wanted('one', 6))
-        self.assertFalse(self.tenant.wanted('two', 6))
-        self.assertFalse(self.tenant.active(7))
-        self.assertFalse(self.open('limit').background)
-        self.assertEqual(self.tenant.history('one').payload(7)['retention'], 604800)
+        self.assertEqual(set(json.loads(self.settings.read_text())), {'generation', 'retention', 'floor'})
+        live = self.tenant.history('one').payload(7)
+        self.assertEqual(live['retention'], 604800)
+        self.assertNotIn('background', live)
+
+    def test_legacy_disabled_policy_records_without_viewers_and_migrates_on_save(self):
+        old = dict(background=False, retention=1800, generation='preserve', floor=self.origin * 1000)
+        self.settings.write_text(json.dumps(old))
+        self.settings.chmod(0o644)
+        # Neither panel has read a chart or changed settings since startup.
+        for self.tick in range(62):
+            for worker in (self.main, self.tenant):
+                worker.history('sample').append(self.tick, self.tick, 1)
+                worker.flush(False)
+        self.assertEqual(json.loads(self.settings.read_text()), old)
+        for owner in ('main', 'limit'):
+            result = self.open(owner).history('sample').window(self.tick, {'span': 300})
+            self.assertEqual(result['retention'], 1800)
+            self.assertNotIn('background', result)
+            self.assertFalse(result['warning'])
+            self.assertEqual([p[2] for p in result['history']], list(range(61)))
+        self.save(86400)
+        self.assertEqual(json.loads(self.settings.read_text()),
+                         dict(retention=86400, generation='preserve', floor=self.origin * 1000))
+        result = self.open('limit').history('sample').window(self.tick, {'span': 300})
+        self.assertEqual(len(result['history']), 61)
+
+    def test_clear_also_migrates_legacy_policy_and_keeps_retention(self):
+        self.settings.write_text(json.dumps(dict(background=True, retention=3600, generation='old', floor=0)))
+        self.settings.chmod(0o644)
+        self.main.change(dict(action='clear'))
+        saved = json.loads(self.settings.read_text())
+        self.assertNotIn('background', saved)
+        self.assertEqual((saved['retention'], saved['floor']), (3600, self.origin * 1000))
+        self.assertNotEqual(saved['generation'], 'old')
 
     def test_each_second_survives_restart_and_rolling_window(self):
         history = self.main.history('nic')
@@ -179,7 +214,13 @@ class ArchiveTests(unittest.TestCase):
         original = self.settings.read_bytes()
         self.settings.write_bytes(b'{}')
         restarted = self.open('main')
-        self.assertFalse(restarted.background)
+        self.tick = 1
+        restarted.history('nic').append(1, 3, 4)
+        live = restarted.history('nic').payload(1)
+        self.assertIn('暂停写入', live['warning'])
+        self.assertEqual([p[2:] for p in live['history']], [[3, 4]])
         restarted.flush()
         self.settings.write_bytes(original)
-        self.assertEqual(len(restarted.history('nic').window(0, {})['history']), 1)
+        result = restarted.history('nic').window(1, {})
+        self.assertFalse(result['warning'])
+        self.assertEqual([p[2:] for p in result['history']], [[1, 2]])

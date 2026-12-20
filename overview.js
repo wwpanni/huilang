@@ -29,7 +29,8 @@ const overview = (() => {
   // Keep one request in flight for both dashboard routes. The slower /status
   // response must never overwrite these values or insert extra data points.
   const monitoring = () => !document.hidden && (!$('sys-status').hidden || !$('billing-panel').hidden);
-  let timer, inFlight, current, caption = '等待采样';
+  let timer, staleTimer, inFlight, current, caption = '等待采样';
+  let sampleMs = 1000, configuredInterval;
 
   function showSpeed() {
     for (const prefix of ['sv', 'ov-bill']) {
@@ -43,13 +44,29 @@ const overview = (() => {
     }
   }
 
+  function interrupted() {
+    clearTimeout(staleTimer);
+    current = null;
+    caption = '采样中断';
+  }
+
   function acceptSpeed(data, started) {
-    if (!data.ok) throw Error();
+    if (!data.ok) {
+      timeline.warning = data.warning || '';
+      throw Error();
+    }
     timeline.accept(data);
+    sampleMs = timeline.liveStep;
     const {age_ms:age, netIO} = data;
-    if (valid(age) && performance.now() - started + age > 2500) throw Error();
+    const remaining = 2.5 * sampleMs - (valid(age) ? age : 0) - (performance.now() - started);
+    if (remaining <= 0) throw Error();
+    clearTimeout(staleTimer);
     current = valid(netIO?.up) && valid(netIO?.down) ? netIO : null;
-    caption = current ? '网卡 · 约 1 秒' : '等待采样';
+    caption = current ? `网卡 · 约 ${sampleMs / 1000} 秒` : '等待采样';
+    if (current) staleTimer = setTimeout(() => {
+      interrupted();
+      if (monitoring()) showSpeed();
+    }, remaining);
   }
 
   async function pollSpeed() {
@@ -67,21 +84,22 @@ const overview = (() => {
       const data = await response.json();
       if (controller === inFlight && monitoring()) acceptSpeed(data, started);
     } catch (_) {
-      if (controller === inFlight) {
-        current = null;
-        caption = '采样中断';
-      }
+      if (controller === inFlight) interrupted();
     } finally {
       clearTimeout(timeout);
       if (controller === inFlight) {
         inFlight = null;
-        if (monitoring()) showSpeed();
+        if (monitoring()) {
+          timer = setTimeout(pollSpeed, Math.max(200, sampleMs - (performance.now() - started)));
+          showSpeed();
+        }
       }
     }
   }
 
   function stopSpeed() {
-    clearInterval(timer);
+    clearTimeout(timer);
+    clearTimeout(staleTimer);
     inFlight?.abort();
     timeline.clear();
     timer = inFlight = current = null;
@@ -90,11 +108,16 @@ const overview = (() => {
 
   function syncSpeed() {
     if (!monitoring()) return stopSpeed();
-    showSpeed();
-    if (!timer) {
-      timer = setInterval(pollSpeed, 1000);
-      pollSpeed();
+    // A successful billing save replaces the form. Start the new cadence
+    // immediately, but never act on a draft value while the user is editing.
+    const configured = $('sample-interval').defaultValue;
+    if (configured !== configuredInterval) {
+      if (configuredInterval !== undefined) stopSpeed();
+      configuredInterval = configured;
+      sampleMs = (Number(configured) || 1) * 1000;
     }
+    showSpeed();
+    if (!timer && !inFlight) pollSpeed();
   }
   document.addEventListener('visibilitychange', syncSpeed);
   window.addEventListener('pagehide', stopSpeed);
@@ -125,11 +148,10 @@ const overview = (() => {
     const form = $('speed-settings');
     if (!form || form.dataset.busy || (action !== 'get' && !form.dataset.loaded)) return;
     if (action === 'clear' && !confirm('确定清空服务器网卡和所有租户的网速历史？操作不可撤销，不会清零计费流量。')) return;
-    const background = $('speed-background'), retention = $('speed-retention');
+    const retention = $('speed-retention');
     const status = $('speed-settings-status'), retry = $('speed-retry');
     const payload = {action};
     if (action === 'save') {
-      payload.background = background.checked;
       payload.retention = Number(retention.value);
       if (payload.retention < Number(form.dataset.retention) &&
           !confirm('缩短保留时长将删除服务器和所有租户的超期网速记录，之后延长也无法恢复。确定保存？')) return;
@@ -152,12 +174,9 @@ const overview = (() => {
       form.dataset.retention = String(result.retention);
       form.dataset.revision = String(Number(form.dataset.revision || 0) + 1);
       scheduleSizeRefresh(action === 'get' ? 60000 : 3000);
-      if (action !== 'clear') {
-        background.checked = result.background;
-        retention.value = String(result.retention);
-      }
+      if (action !== 'clear') retention.value = String(result.retention);
       setT('speed-storage', '历史占用 ' + bytes(result.bytes));
-      const summary = (result.background ? '后台采集中' : '仅查看时采集') + ' · 保留 ' + SpeedChart.duration(result.retention);
+      const summary = '历史保留 ' + SpeedChart.duration(result.retention);
       status.dataset.state = result.warning ? 'warning' : 'success';
       status.textContent = [result.message || summary, result.warning].filter(Boolean).join(' ');
     } catch (err) {
@@ -357,11 +376,23 @@ const overview = (() => {
   });
 
   // Delegation keeps settings and menus functional after updatePanel().
+  function validateIntervals(form) {
+    const sample = form.elements.sample_interval, billing = form.elements.interval;
+    billing.setCustomValidity(billing.valueAsNumber < sample.valueAsNumber ? '计费间隔不能小于实时流量采集间隔。' : '');
+  }
+  document.addEventListener('input', e => {
+    if (e.target.form?.id === 'billingForm') validateIntervals(e.target.form);
+  });
   document.addEventListener('submit', e => {
+    if (e.target.id === 'billingForm') {
+      validateIntervals(e.target);
+      if (!e.target.reportValidity()) e.preventDefault();
+      return;
+    }
     if (e.target.id !== 'speed-settings') return;
     e.preventDefault();
     speedSettings('save');
-  });
+  }, true); // Validate before the generic async-form handler sends FormData.
   document.addEventListener('click', e => {
     if (e.target.id === 'speed-clear') speedSettings('clear');
     if (e.target.id === 'speed-retry') speedSettings('get');

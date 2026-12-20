@@ -1,25 +1,18 @@
-"""HuiLang — traffic accounting for the main panel.
+"""Main-panel traffic ledger. Only the collector supplies port counter samples.
 
-Reads live byte counters from Xray's stats API and from each Hysteria2 node's
-traffic-stats endpoint, then folds the deltas into a persistent totals file
-(traffic_totals.json). The heavy queries only run in the background collector;
-web requests just read the persisted totals.
-
-See README.md.
+Independent per-node and per-account totals share one baseline per listener.
+Never distribute one port's bytes among multiple or unverified accounts.
 """
 
 import contextlib
 import fcntl
-import http.client
 import json
 import os
-import subprocess
-import urllib.request
+
+import port_usage
 
 TRAFFIC_PATH = "/usr/local/etc/xray/traffic_totals.json"
 LOCK_PATH = "/usr/local/etc/xray/.traffic.lock"
-API_SERVER = "127.0.0.1:10085"
-
 HY2_NODES_PATH = "/usr/local/etc/xray/hy2_nodes.json"
 CONFIG_PATH = "/usr/local/etc/xray/config.json"
 USERS_PATH = "/usr/local/etc/xray/users.json"
@@ -45,136 +38,133 @@ def user_key(name):
     return name
 
 
-def _user_maps():
-    """Map protocol login names to non-overlapping account keys."""
+def _user_maps(users=None):
+    """Resolve protocol logins to account keys; never choose between duplicates."""
     try:
-        with open(USERS_PATH) as f:
-            users = json.load(f)['users']
-        vless = {u['name']: user_key(u['name']) for u in users}
-        hy2 = {u.get('hy2_name') or u['name']: vless[u['name']] + '_hy2' for u in users}
-        return vless, hy2
+        if users is None:
+            with open(USERS_PATH) as f:
+                users = json.load(f)['users']
+        vless, hy2 = {}, {}
+        for u in users:
+            name = u['name']
+            key = user_key(name)
+            login = u.get('hy2_name') or name
+            vless[name] = key if name not in vless else None
+            hy2[login] = key + '_hy2' if login not in hy2 else None
+        return ({k: v for k, v in vless.items() if v is not None},
+                {k: v for k, v in hy2.items() if v is not None})
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return None, {}
 
 
-def _vless_tags():
+def _records(value):
+    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        raise ValueError('invalid record list')
+    return value
+
+
+def _name(value):
+    if not isinstance(value, str) or not value:
+        raise ValueError('invalid name')
+    return value
+
+
+def _bindings(users):
+    bound = {}
+    for user in users:
+        _name(user['name'])
+        for field in ('hy2_name', 'uuid'):
+            if user.get(field) is not None and not isinstance(user[field], str):
+                raise ValueError('invalid account identity')
+        if not isinstance(user.get('disabled', False), bool):
+            raise ValueError('invalid user state')
+        for binding in _records(user.get('bindings', [])):
+            key = (_name(binding['proto']), str(binding['node']))
+            if not user.get('disabled'):
+                bound.setdefault(key, []).append(user)
+    return bound
+
+
+def _port(value):
+    if isinstance(value, str) and value.isascii() and value.isdigit():
+        value = int(value)
+    if type(value) is not int or not 1 <= value <= 65535:
+        raise ValueError('invalid port')
+    return value
+
+
+def _main_ports(inbounds, hy2_nodes, users):
+    bound = _bindings(users)
+    vless, aliases = _user_maps(users)
+    if vless is None:
+        raise ValueError('invalid user map')
+    ports, seen, listeners = {}, set(), set()
+
+    def add(kind, port, tag, clients):
+        proto = 'tcp' if kind == 'vless' else 'udp'
+        node = kind + ':' + tag
+        if node in seen or (proto, port) in listeners:
+            raise ValueError('duplicate listener or node')
+        seen.add(node)
+        listeners.add((proto, port))
+        if not clients:
+            return
+        # Both configs must independently say exactly one active user. Do
+        # not filter unknown logins first: they also share the same counter.
+        key = (kind, str(port) if kind == 'vless' else tag)
+        matches = bound.get(key, ())
+        field = 'email' if kind == 'vless' else 'name'
+        logins = sorted((c.get(field) or '', c.get('id') or '') for c in clients)
+        if any(not isinstance(value, str) for pair in logins for value in pair):
+            raise ValueError('invalid client identity')
+        account, uid = None, ''
+        if len(logins) == len(matches) == 1:
+            login, client_id = logins[0]
+            user = matches[0]
+            uid = user.get('uuid') or ''
+            target = vless.get(user['name'])
+            if kind == 'vless':
+                if vless.get(login) == target and (not client_id or not uid or client_id == uid):
+                    account = target
+            elif target and aliases.get(login) == target + '_hy2':
+                account = aliases[login]
+        # Include the actual user set (in a stable order), not just its size.
+        # Only this digest, not names or credentials, is stored in nft rules.
+        owner = port_usage.identity('main', proto, port, node, account, uid, logins)
+        ports[proto, port] = (owner, node, account)
+
+    for inbound in inbounds:
+        if _name(inbound['protocol']) == 'vless':
+            add('vless', _port(inbound['port']), _name(inbound['tag']),
+                _records(inbound['settings']['clients']))
+    for node in hy2_nodes:
+        if not isinstance(node.get('enabled', True), bool):
+            raise ValueError('invalid node state')
+        if node.get('enabled', True):
+            add('hy2', _port(node['port']), _name(node['id']), _records(node['users']))
+    return ports
+
+
+def main_ports():
+    """Return (protocol, port) -> (owner hash, node key, optional account key).
+
+    A read/parse failure must abort the entire sync, never look like a request
+    to remove existing counters. Only explicitly empty inventories mean idle.
+    """
     try:
         with open(CONFIG_PATH) as f:
-            return {ib['tag'] for ib in json.load(f).get('inbounds', [])
-                    if ib.get('protocol') == 'vless' and ib.get('tag')}
-    except (OSError, ValueError, TypeError, AttributeError):
-        return set()
-
-
-def _xray_samples(users):
-    """Read the counters once; never count the API or an outbound as a node."""
-    accounts, nodes = {}, {}
-    try:
-        out = subprocess.run(
-            ["xray", "api", "statsquery", f"--server={API_SERVER}"],
-            capture_output=True, text=True, timeout=5, check=True
-        )
-        stats = json.loads(out.stdout).get('stat') or []
-    except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
-        return accounts, nodes
-    tags = _vless_tags()
-    for stat in stats:
-        try:
-            kind, rest = stat['name'].split('>>>', 1)
-            name, field, direction = rest.rsplit('>>>', 2)
-            direction = {'uplink': 'up', 'downlink': 'down'}[direction]
-            value = int(stat.get('value', 0))  # protobuf omits an explicit zero
-            if not name or field != 'traffic' or value < 0:
-                continue
-            if kind == 'user':
-                # Xray may retain the counter after removing a user live.
-                if users is not None and name not in users:
-                    continue
-                key = user_key(name)
-                accounts.setdefault(key, {}).setdefault('xray', {})[direction] = value
-            elif kind == 'inbound' and name in tags:
-                nodes.setdefault('vless:' + name, {}).setdefault('xray', {})[direction] = value
-        except (KeyError, ValueError, TypeError, AttributeError):
-            continue
-    return accounts, nodes
-
-
-def _aggregate(samples):
-    return {key: {d: sum(s.get(d, 0) for s in sources.values()) for d in ('up', 'down')}
-            for key, sources in samples.items()}
-
-
-def get_traffic_map():
-    """Current Xray counters by user (not the per-node view)."""
-    return _aggregate(_xray_samples(_user_maps()[0])[0])
-
-
-def _hy2_nodes():
-    """Read configured Hysteria2 nodes with a stable source ID."""
-    try:
+            inbounds = _records(json.load(f)['inbounds'])
         with open(HY2_NODES_PATH) as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return []
-    if not isinstance(data, list):
-        return []
-    out = []
-    for i, n in enumerate(data, 1):
-        if not isinstance(n, dict) or not n.get('enabled', True):
-            continue
-        st = n.get("stats") or {}
-        if not isinstance(st, dict):
-            continue
-        listen = st.get("listen")
-        secret = st.get("secret")
-        if not listen or not secret:
-            continue
-        users = [u['name'] for u in (n.get('users') or [])
-                 if isinstance(u, dict) and isinstance(u.get('name'), str)]
-        out.append({"id": str(n.get('id') or 'hy2-%d' % i),
-                    "base": "http://%s/traffic" % listen, "secret": secret, "users": users})
-    return out
+            hy2_nodes = _records(json.load(f))
+        with open(USERS_PATH) as f:
+            users = _records(json.load(f)['users'])
+        return _main_ports(inbounds, hy2_nodes, users)
+    except (OSError, KeyError, TypeError, ValueError, RecursionError) as exc:
+        raise RuntimeError('主面板节点或用户配置读取失败，未同步端口计数器') from exc
 
 
 def _legacy_hy2_key(name):
     return name if name.endswith('_hy2') else name + '_hy2'
-
-
-def _hy2_samples(aliases):
-    """Keep each node's counters separate until after computing deltas."""
-    result, unavailable = {}, set()
-    for node in _hy2_nodes():
-        source = 'hy2:' + node['id']
-        try:
-            req = urllib.request.Request(
-                node["base"],
-                headers={"Authorization": node["secret"]}
-            )
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                data = json.loads(resp.read())
-            if not isinstance(data, dict):
-                raise ValueError('invalid traffic snapshot')
-            for name, v in data.items():
-                if not isinstance(v, dict) or not name:
-                    continue
-                key = aliases.get(name, _legacy_hy2_key(name))
-                for metric, direction in (('tx', 'up'), ('rx', 'down')):
-                    if metric not in v:
-                        continue
-                    value = int(v[metric])
-                    if value >= 0:
-                        result.setdefault(key, {}).setdefault(source, {})[direction] = value
-        except (OSError, TypeError, ValueError, http.client.HTTPException):
-            # A v1 aggregate baseline cannot be split until its nodes reply.
-            unavailable.update(aliases.get(n, _legacy_hy2_key(n)) for n in node['users'])
-            if not node['users']:
-                unavailable.add(None)
-    return result, unavailable
-
-
-def get_hy2_traffic_map():
-    """Current Hysteria2 counters, aggregated for compatibility with callers."""
-    return _aggregate(_hy2_samples(_user_maps()[1])[0])
 
 
 def _load_store_nolock():
@@ -183,8 +173,12 @@ def _load_store_nolock():
             data = json.load(f)
     except FileNotFoundError:
         data = {}
+    if not isinstance(data, dict):
+        raise ValueError('Unrecognized traffic totals format')
     # A legacy entry is always a dict, even for an account named 'version'.
     if data.get('version') == 2:
+        if not all(isinstance(data.get(section), dict) for section in ('accounts', 'nodes')):
+            raise ValueError('Unrecognized traffic totals format')
         return data
     if not all(isinstance(v, dict) for v in data.values()):
         raise ValueError('Unrecognized traffic totals format')
@@ -200,7 +194,6 @@ def _load_store_nolock():
             continue
         entry = data[email]
         # A login renamed in the past may have several historical buckets.
-        # Keep every byte; only the current login provides the live baseline.
         if key in accounts:
             for field in ('total_up', 'total_down'):
                 entry[field] = entry.get(field, 0) + accounts[key].get(field, 0)
@@ -232,66 +225,30 @@ def read_nodes():
     return _read('nodes')
 
 
-def _add(entry, direction, delta):
-    key = 'total_' + direction
-    entry[key] = entry.get(key, 0) + delta
+def _add(entry, up, down):
+    entry['total_up'] = entry.get('total_up', 0) + up
+    entry['total_down'] = entry.get('total_down', 0) + down
 
 
-def _fold(entry, samples, nodes):
-    """Fold only observed counters. Missing data is not a zero reading."""
-    changed = False
-    last = entry.setdefault('last', {})
-    for direction in ('up', 'down'):
-        observed = {source: sample[direction] for source, sample in samples.items()
-                    if direction in sample}
-        if not observed:
-            continue
-        # v1 stored just one raw sum per account, including all Hy2 nodes.
-        # Deduct that legacy baseline ONCE from the first
-        # complete sample, then use independent per-source baselines.
-        old_key = 'last_raw_' + direction
-        credit = entry.pop(old_key, 0)
-        if credit > sum(observed.values()):
-            credit = 0  # the old aggregate itself rolled over
-        for source, value in observed.items():
-            previous = last.setdefault(source, {})
-            if previous.get(direction) == value:
+def settle_ports(ports, samples):
+    """Commit both ledgers and every observed baseline in one transaction."""
+    with _locked():
+        store = _load_store_nolock()
+        changed = False
+        for owner, node, account in ports.values():
+            entry = store['nodes'].get(node, {})
+            up, down, advanced = port_usage.advance(entry, owner, samples.get(owner))
+            if not advanced:
                 continue
-            prior = previous.get(direction, 0)
-            delta = value - prior if value >= prior else value
-            applied = min(credit, delta)
-            credit -= applied
-            delta -= applied
-            previous[direction] = value  # persist a reset to zero too
+            store['nodes'][node] = entry
             changed = True
-            _add(entry, direction, delta)
-            if source.startswith('hy2:'):
-                _add(nodes.setdefault(source, {}), direction, delta)
-    return changed
-
-
-def accumulate_once():
-    """Serialize background and pre-restart sampling without blocking readers."""
-    with _locked('.sample'):
-        users, aliases = _user_maps()
-        accounts, vless = _xray_samples(users)
-        hy2, unavailable = _hy2_samples(aliases)
-        accounts.update(hy2)
-        with _locked():
-            store = _load_store_nolock()
-            nodes = store['nodes']
-            changed = False
-            for key, samples in accounts.items():
-                entry = store['accounts'].setdefault(key, {})
-                if (key in hy2 and (key in unavailable or None in unavailable)
-                        and (entry.get('last_raw_up') or entry.get('last_raw_down'))):
-                    continue
-                changed |= _fold(entry, samples, nodes)
-            for key, samples in vless.items():
-                changed |= _fold(nodes.setdefault(key, {}), samples, nodes)
-            if changed:
-                _save_store_nolock(store)
-        return _aggregate(accounts)
+            if up or down:
+                _add(entry, up, down)
+                if account is not None:
+                    _add(store['accounts'].setdefault(account, {}), up, down)
+        if changed:
+            _save_store_nolock(store)
+        return changed
 
 
 def remove_entry(email):

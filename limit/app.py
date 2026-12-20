@@ -18,7 +18,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from flask import Flask, abort, g, has_request_context, request, session, redirect, render_template_string, jsonify, Response
 from flask.sessions import SecureCookieSessionInterface
-import traffic_store
+import port_usage
 import live_speed
 import speed_history
 import access_log
@@ -31,6 +31,7 @@ import subscriptions
 BASE = "/opt/huilang/limit"
 DATA_DIR = BASE + "/data"
 TENANTS_PATH = DATA_DIR + "/tenants.json"
+PORT_FRAME = '/run/huilang-meter/tenant.json'
 LOCK_PATH = DATA_DIR + "/.tenants.lock"
 XRAY_DIR = BASE + "/xray"
 XRAY_CONFIG = BASE + "/xray/config.json"      # legacy shared config (migrated away)
@@ -547,7 +548,7 @@ def _xray_conf(tid):
 
 
 def _services(ts):
-    """Map a service to its owner, served nodes and configuration file."""
+    """Map a service to its owner and configuration file."""
     wanted, stopped = {}, {}
     for t in ts:
         live = _serving(t)
@@ -556,7 +557,7 @@ def _services(ts):
             unit = XRAY_UNIT % t['id']
             path = Path(_xray_conf(t['id']))
             if live and t.get('api_port') and any(map(_on, nodes)):
-                wanted[unit] = (path, t, nodes, None)
+                wanted[unit] = (path, t, None)
             else:
                 stopped[unit] = path
         for h in t.get('hy2', []):
@@ -564,7 +565,7 @@ def _services(ts):
             unit = HY2_UNIT % nid
             path = Path(HY2_DIR) / (nid + '.yaml')
             if live and _on(h):
-                wanted[unit] = (path, t, [h], h)
+                wanted[unit] = (path, t, h)
             else:
                 stopped[unit] = path
     return wanted, stopped
@@ -574,7 +575,7 @@ def _active(unit):
     return _run(['systemctl', 'is-active', '--quiet', unit]).returncode == 0
 
 
-def _start_service(unit, path, tenant, nodes, hy2):
+def _start_service(unit, path, tenant, hy2):
     if hy2 is None:
         config = json.dumps(build_tenant_config(tenant, int(tenant['api_port'])), indent=2)
     else:
@@ -598,10 +599,7 @@ def _start_service(unit, path, tenant, nodes, hy2):
             # the next apply cannot mistake the file for its running config.
             path.unlink(missing_ok=True)
         raise
-    # A known new process starts at zero, even if the first poll already exceeds
-    # the previous process's final reading. Do not reset any cumulative totals.
-    for n in nodes:
-        n.update(last_up=0, last_down=0)
+    # Invalidate live speeds, but kernel port counters outlive service restarts.
     tenant['runtime_epoch'] = tenant.get('runtime_epoch', 0) + 1
 
 
@@ -689,76 +687,79 @@ def _usage_floor(t):
     return changed
 
 
-def _read_counters(t):
-    users, hy2 = {}, {}
-    # Include the last interval of a running tenant whose deadline just passed.
-    # Reconciliation disables further sampling before the processes are stopped.
-    if _on(t) and not billing.exhausted(t):
-        if t.get('api_port') and any(map(_on, t.get('vless', []))):
-            users = traffic_store.get_xray_users('127.0.0.1:%d' % int(t['api_port']))
-        nodes = [{'id': _hy2_nid(t['id'], h['id']), 'listen': h['listen'], 'secret': h.get('secret', '')}
-                 for h in t.get('hy2', []) if _on(h) and h.get('listen')]
-        if nodes:
-            hy2 = traffic_store.get_hy2_users(nodes)
-    return users, hy2
+def _port_frame():
+    return port_usage.read_frame(PORT_FRAME, billing.settings()['sample_interval'])
 
 
-def _node_counters(t, counters):
-    """Match only this tenant's running nodes, never Xray's inbound totals."""
-    users, hy2 = counters
-    for node in t.get('vless', []):
-        key = _vless_email(t['id'], node['port'])
-        if _on(node) and users.get(key):
-            yield node, users[key]
-    for node in t.get('hy2', []):
-        key = _hy2_nid(t['id'], node['id'])
-        rows = hy2.get(key)
-        if _on(node) and rows:
-            yield node, {d: sum(row[d] for row in rows.values()) for d in ('up', 'down')}
-
-
-def _apply_counters(t, counters):
+def _apply_counters(t, samples, at, manual=None):
     changed = _usage_floor(t)
     changed |= billing.ensure_monthly(t)
+    # Include the final interval at expiry before reconcile stops the tenant.
     if _on(t) and not billing.exhausted(t):
-        for node, sample in _node_counters(t, counters):
-            up, down, advanced = traffic_store.advance(node, sample)
-            changed |= advanced
+        now = time.monotonic()
+        for node, _, _, _, owner in port_usage.tenant_nodes(t):
+            stamp, sample = at, samples.get(owner)
+            if manual and owner in manual:
+                stamp, sample = manual[owner]
+            # An in-flight settlement must not roll a newer manual reading back,
+            # even across a worker restart. The stamp belongs to this owner only;
+            # after a machine reboot its monotonic clock may have started over.
+            previous = node.get('port_meter')
+            last = node.get('port_meter_at')
+            if (type(last) in (int, float) and stamp <= last <= now
+                    and (previous is None or isinstance(previous, list) and previous[:1] == [owner])):
+                continue
+            up, down, advanced = port_usage.advance(node, owner, sample)
+            if advanced or (manual and owner in manual):
+                node['port_meter_at'] = stamp
+                changed = True
             if up or down:
                 for item in (node, t):
                     item['used_up'] = item.get('used_up', 0) + up
                     item['used_down'] = item.get('used_down', 0) + down
-    # Close the old period at the first sample across the boundary. Keep the
-    # latest raw counters as the next period's baseline, even on a live service.
+    # The new meter_epoch gives the next period its own owners and baselines.
     if billing.apply_due(t):
         return True
     return billing.reconcile(t) or changed
 
 
 def sample_tenant(t):
-    """Sample before a tenant mutation. Caller holds _lock and saves the result."""
-    changed = _apply_counters(t, _read_counters(t))
-    if changed:
-        # Invalidate any older background snapshot even if this edit is denied.
-        t['runtime_epoch'] = t.get('runtime_epoch', 0) + 1
-    return changed
+    """Close known baselines before edits under _lock, falling back per owner."""
+    owners = []
+    if _on(t) and not billing.exhausted(t):
+        for node, _, _, _, owner in port_usage.tenant_nodes(t):
+            old = node.get('port_meter')
+            if isinstance(old, list) and old[:1] == [owner]:
+                owners.append(owner)
+    manual = {}
+    for start in range(0, len(owners), 128):
+        batch = owners[start:start + 128]
+        reply = _priv_reply(op='meter_read', owners=batch)
+        rows = reply.get('out') if reply.get('ok') else None
+        if isinstance(rows, dict):
+            now = time.monotonic()
+            manual.update((key, (now, rows[key])) for key in batch if port_usage.valid_sample(rows.get(key)))
+    if len(manual) < len(owners):
+        at, samples, _ = _port_frame()
+    else:
+        at, samples = time.monotonic(), {}
+    return _apply_counters(t, samples, at, manual)
 
 
 def _sample_epoch(t):
     return t.get('meter_epoch', 0), t.get('runtime_epoch', 0)
 
 
-def _collect_once():
-    # Slow API calls run outside the JSON lock. Re-read the ledger and compare
-    # epochs under that lock so a reset or restart wins the race.
-    samples = {t['id']: (_sample_epoch(t), _read_counters(t)) for t in load_tenants()}
+def _collect_once(samples=None, *, at=None):
+    if samples is None:
+        at, samples, _ = _port_frame()
+    elif at is None:
+        at = time.monotonic()
     with _lock():
         ts = load_tenants()
         changed = _ensure_ports(ts)
         for t in ts:
-            sample = samples.get(t['id'])
-            if sample and sample[0] == _sample_epoch(t):
-                changed |= _apply_counters(t, sample[1])
+            changed |= _apply_counters(t, samples, at)
         if changed:
             save_tenants(ts)
     _recover_runtime()
@@ -815,12 +816,24 @@ def _collector():
     except Exception:
         # Keep metering healthy tenants while another service fails to start.
         app.logger.exception("Initial limit recovery failed, retrying")
+    checked = time.monotonic()
+    last = -1
     while True:
         try:
-            _collect_once()
+            interval = billing.interval()
+            at, samples, warning = port_usage.read_settlement(PORT_FRAME, interval)
+            now = time.monotonic()
+            if at > last and (samples or not warning):
+                last, checked = at, now
+                _collect_once(samples, at=at)
+            elif now - checked >= interval:
+                # Deadlines, quota holds and failed service applies must still
+                # progress when the writer is down or has stopped publishing.
+                checked = now
+                _collect_once({})
         except Exception:
             app.logger.exception("Limit collection or recovery failed, retrying")
-        time.sleep(billing.interval())
+        time.sleep(.25)
 
 
 threading.Thread(target=_collector, daemon=True).start()
@@ -1140,41 +1153,34 @@ def traffic(pt):
 def _speed_spec(t):
     if not _serving(t) or os.path.exists(BASE + '/.paused'):
         return None
-    vless = tuple((str(n['port']), _vless_email(t['id'], n['port']), _vless_tag(t['id'], n['port']))
-                  for n in t.get('vless', []) if _on(n))
-    hy2 = tuple((str(n['id']), n.get('listen', ''), n.get('secret', ''))
-                for n in t.get('hy2', []) if _on(n))
-    if not vless and not hy2:
-        return None
-    port = t.get('api_port')
-    if type(port) is not int or not XRAY_API_BASE <= port <= XRAY_API_MAX:
-        port = None
-    return _sample_epoch(t), port, vless, hy2
+    nodes = tuple((kind, key, port, owner) for _, kind, key, port, owner in port_usage.tenant_nodes(t))
+    return (_sample_epoch(t), nodes) if nodes else None
 
 
 _speed_archive = speed_history.Archive(DATA_DIR + '/speed.sqlite3', '/opt/huilang/speed-settings.json')
 _speed_monitor = live_speed.Monitor(archive=_speed_archive)
+_speed_at = -1
 
 
-def _speed_once(deadline):
-    if not _speed_archive.active(time.monotonic()):
-        # Release probes without reading the billing ledger while nobody watches.
-        _speed_monitor.poll(None, deadline)
+def _speed_once():
+    global _speed_at
+    at, samples, warning = _port_frame()
+    if at <= _speed_at:
         return
-    # Read the atomically replaced file, without a request context, billing
-    # transaction or any service changes. Only keep the immutable source specs.
+    # The ledger is atomically replaced. Parse it only once per new frame,
+    # without acquiring the billing lock or touching services.
     specs = {t['id']: spec for t in load_tenants() if (spec := _speed_spec(t))}
-    _speed_monitor.poll(specs, deadline)
+    _speed_monitor.publish(specs, samples, at, billing.settings()['sample_interval'], warning)
+    _speed_at = at
 
 
 def _speed_collector():
     while True:
-        deadline = time.monotonic() + 1
         try:
-            _speed_once(deadline)
+            _speed_once()
         except Exception:
             app.logger.warning('Could not refresh tenant speed samples, retrying')
-        time.sleep(max(0., deadline - time.monotonic()))
+        time.sleep(.25)
 
 
 @app.route('/<pt>/manage/speed')
@@ -1282,7 +1288,15 @@ def toggle(pt, kind, key):
             raise ApplyError(_tenant_block(x))
         recent = x.setdefault("toggle_requests", [])
         if rid not in recent:
-            node["enabled"] = wanted
+            if wanted != _on(node):
+                node["enabled"] = wanted
+                node.pop('port_meter', None)
+                if wanted:
+                    # Don't let a pending pre-pause frame establish the new
+                    # baseline if pause/resume fit within one collector tick.
+                    node['port_meter_at'] = time.monotonic()
+                else:
+                    node.pop('port_meter_at', None)
             recent.append(rid)
             del recent[:-256]
     try:

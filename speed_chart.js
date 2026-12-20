@@ -25,6 +25,7 @@ const SpeedChart = (() => {
     if (seconds >= 60) return +(seconds / 60).toFixed(1) + ' 分钟';
     return seconds + ' 秒';
   }
+  const DEFAULT_SPAN = 1800 * 1000;
   function serverClock(zone) {
     const options = {timeZone:zone, month:'2-digit', day:'2-digit', hour:'2-digit',
       minute:'2-digit', second:'2-digit', hourCycle:'h23'};
@@ -56,6 +57,9 @@ const SpeedChart = (() => {
   function inspection(scope, timeline) {
     const card = scope.closest('.ov-trend,#speed-panel');
     const tools = card.querySelector('.speed-tools');
+    const range = tools.querySelector('select[data-speed="range"]');
+    const custom = range.options[0];
+    const reset = tools.querySelector('[data-speed=reset]');
     const line = node('div','speed-probe',scope);
     const down = node('i','probe-down',line), up = node('i','probe-up',line);
     const tip = node('div','speed-tip',scope);
@@ -98,7 +102,10 @@ const SpeedChart = (() => {
       const above = touch || Math.max(px, box.width - px) < w + 18;
       const top = above ? (box.top > h + 16 ? -h - 10 : box.height + 10) : 4;
       const left = above ? px - w / 2 : px + w + 16 <= box.width ? px + 14 : px - w - 14;
-      tip.style.left = clamp(left, 8 - box.left, document.documentElement.clientWidth - box.left - w - 8) + 'px';
+      const bounds = card.getBoundingClientRect();
+      const min = Math.max(8, bounds.left + 4) - box.left;
+      const max = Math.min(document.documentElement.clientWidth - 8, bounds.right - 4) - box.left - w;
+      tip.style.left = clamp(left, min, max) + 'px';
       tip.style.top = clamp(top, 8 - box.top, window.innerHeight - box.top - h - 8) + 'px';
     }
     function fraction(x) {
@@ -178,12 +185,16 @@ const SpeedChart = (() => {
       hide();
       timeline.zoom(Math.exp(clamp(dy * .0025, -.8, .8)), fraction(e.clientX));
     }, {passive:false});
-    tools.addEventListener('click', e => {
-      const action = e.target.closest('button')?.dataset.speed;
-      if (!frame?.clock || !action) return;
+    range.addEventListener('change', () => {
+      const seconds = Number(range.value);
+      if (!frame?.clock || seconds < 10 || seconds > timeline.retention) return;
       cancel();
-      if (action === 'reset') timeline.reset();
-      else timeline.zoom(action === 'in' ? .5 : 2, timeline.live() ? 1 : .5);
+      timeline.setWindow(seconds);
+    });
+    reset.addEventListener('click', () => {
+      if (!frame?.clock) return;
+      cancel();
+      timeline.reset();
     });
     scope.addEventListener('keydown', e => {
       if (e.key === 'Escape') return hide();
@@ -202,19 +213,32 @@ const SpeedChart = (() => {
       frame = next;
       // Keep the selected instant, not its screen coordinate, during live ticks.
       if (selected !== null) show(selected, frame.points.find(p => p.at === selected));
-      tools.querySelector('[data-speed=in]').disabled = !frame.clock || timeline.span <= 10000;
-      tools.querySelector('[data-speed=out]').disabled = !frame.clock || timeline.full();
-      const reset = tools.querySelector('[data-speed=reset]');
+      range.disabled = !frame.clock;
+      if (range.dataset.retention !== String(timeline.retention)) {
+        range.dataset.retention = timeline.retention;
+        for (const option of range.options) {
+          option.disabled = option === custom || Number(option.value) > timeline.retention;
+        }
+      }
+      // Do not mutate an open native picker on every live poll. A wheel or
+      // pinch can produce an arbitrary span, not just one of the presets.
+      const seconds = frame.span / 1000;
+      if (range.dataset.span !== String(seconds)) {
+        range.dataset.span = seconds;
+        const exact = [...range.options].some(option => Number(option.value) === seconds);
+        custom.hidden = exact;
+        if (!exact) custom.textContent = duration(seconds);
+        range.value = exact ? String(seconds) : '';
+      }
       reset.disabled = !frame.clock;
       reset.textContent = timeline.live() ? '重置' : '回到实时';
-      tools.querySelector('.speed-window').textContent = frame.clock ?
-        (timeline.live() ? '近 ' : '历史 · ') + duration(frame.span / 1000) : '—';
+      reset.title = timeline.live() ? '重置显示时长' : '保留当前显示时长，回到最新数据';
       card.querySelector('.speed-retention').textContent = frame.clock ? '保留 ' + duration(timeline.retention) : '';
       const detail = card.querySelector('.speed-detail');
       detail.textContent = '服务器时间' + (timeline.step > 1000 ? ' · 峰值' : '');
       detail.title = timeline.zone || '';
       const notice = card.querySelector('.speed-notice');
-      const message = timeline.error || timeline.warning || timeline.rangeWarning;
+      const message = [...new Set([timeline.warning, timeline.error, timeline.rangeWarning].filter(Boolean))].join(' ');
       if (notice.textContent !== message) notice.textContent = message;
     }};
     views.set(scope, view);
@@ -276,10 +300,11 @@ const SpeedChart = (() => {
       this.archive = [];
       this.archiveEnd = 0;
       this.step = 1000;
+      this.liveStep = 1000;
       this.cursor = this.generation = this.clock = null;
       this.anchor = 0;
       this.retention = 86400;
-      this.span = this.retention * 1000;
+      this.span = Math.min(this.retention * 1000, DEFAULT_SPAN);
       this.pinned = null;
       this.error = this.warning = this.rangeWarning = '';
     }
@@ -302,15 +327,19 @@ const SpeedChart = (() => {
         this.clear();
         this.generation = data.generation;
         this.retention = retention;
-        this.span = retention * 1000;
+        this.span = Math.min(retention * 1000, DEFAULT_SPAN);
         this.zone = zone;
         this.clock = serverClock(zone);
       }
       this.anchor = data.now_ms - performance.now();
       this.warning = data.warning || '';
+      // Use the collector cadence for both polling and gaps, independently
+      // of the archive bucket size or billing interval.
+      const interval = data.sample_interval;
+      this.liveStep = Number.isInteger(interval) && interval >= 1 && interval <= 30 ? interval * 1000 : 1000;
       for (const [at, time, up, down] of data.history) {
         if (valid(at) && at <= data.now_ms && (!this.points.length || this.points[this.points.length - 1].at < at))
-          this.points.push({at, time, up, down, step:1000});
+          this.points.push({at, time, up, down, step:this.liveStep});
       }
       this.cursor = data.cursor;
       // Retain the raw suffix independently: a fast pan back to the live edge
@@ -334,6 +363,14 @@ const SpeedChart = (() => {
     zoom(factor, x) {
       this.move(this.span * factor, this.end() - (1 - x) * this.span, x);
     }
+    setWindow(seconds) {
+      const span = Number(seconds) * 1000;
+      if (!Number.isFinite(span)) return;
+      this.span = clamp(span, 10000, this.retention * 1000);
+      this.pinned = null;
+      this.loadRange();
+      this.redraw();
+    }
     move(span, at, x) {
       const now = this.now(), limit = this.retention * 1000;
       const width = clamp(Math.round(span / 1000) * 1000, 10000, limit);
@@ -344,10 +381,8 @@ const SpeedChart = (() => {
       this.redraw();
     }
     reset() {
-      this.span = this.retention * 1000;
-      this.pinned = null;
-      this.loadRange();
-      this.redraw();
+      // A panned chart returns to the live edge at the same zoom level.
+      this.setWindow((this.live() ? DEFAULT_SPAN : this.span) / 1000);
     }
     redraw() {
       if (this.repaint != null) return;
@@ -378,7 +413,8 @@ const SpeedChart = (() => {
         this.rangeWarning = data.warning || '';
         this.step = data.step_ms;
         this.archiveEnd = data.end_ms;
-        this.archive = data.history.map(([at,time,up,down]) => ({at,time,up,down,step:this.step}));
+        const spacing = Math.max(this.step, this.liveStep);
+        this.archive = data.history.map(([at,time,up,down]) => ({at,time,up,down,step:spacing}));
       } catch (_) {
         if (controller === this.request) this.error = '历史读取失败，请重置重试';
       } finally {

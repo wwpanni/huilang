@@ -198,7 +198,7 @@ class AdminAPITests(unittest.TestCase):
                 self.assertEqual(self.main['_nic_bytes'](), expected)
                 read.assert_called_once_with('/proc/net/dev')
 
-    def test_speed_settings_history_and_demand_do_not_touch_billing(self):
+    def test_speed_history_always_runs_and_http_does_not_touch_billing(self):
         self.login()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -211,34 +211,33 @@ class AdminAPITests(unittest.TestCase):
                     patch.object(time, 'monotonic', return_value=100) as now:
                 get = self.post('speed/settings', json={'action': 'get'})
                 self.assertTrue(get.cache_control.no_store)
-                self.assertEqual((get.json['retention'], get.json['background'], get.json['bytes']), (86400, True, 0))
+                self.assertEqual((get.json['retention'], get.json['bytes']), (86400, 0))
+                self.assertNotIn('background', get.json)
                 for data in [dict(action='clear', stream='other'), dict(action='save', retention=30, background=True),
                              dict(action='save', retention=300, background=0), dict(action='save', retention='300', background=False)]:
                     self.assertEqual(self.post('speed/settings', json=data).status_code, 400)
                 self.assertFalse(archive.config.exists())
-                result = self.post('speed/settings', json=dict(action='save', retention=1800, background=False))
-                self.assertEqual((result.json['retention'], result.json['background']), (1800, False))
+                result = self.post('speed/settings', json=dict(action='save', retention=1800))
+                self.assertEqual(result.json['retention'], 1800)
                 for query in [dict(span=9), dict(span=605000), dict(span='10', points=1001), dict(span=300, end='nan')]:
                     self.assertEqual(self.post('status/speed', query_string=query).status_code, 400)
                 self.assertEqual(self.post('status/speed?span=86400').json['retention'], 1800)
-                self.assertFalse(archive.active(100))
-                self.post('status/speed')
-                self.assertTrue(archive.active(100))
+                self.assertEqual(self.post('status/speed').json['sample_interval'], 1)
                 ticks = iter(range(101, 108))
                 with patch.object(time, 'sleep', side_effect=lambda delay: setattr(now, 'return_value', next(ticks))):
                     with self.assertRaises(StopIteration):
                         self.main['_speed_loop']()
-                self.assertEqual(counters.call_count, 4)
-                self.assertIsNone(self.main['_speed_cache']['t'])
+                self.assertEqual(counters.call_count, 8)
+                self.assertEqual(self.main['_speed_cache']['t'], 107)
                 archive.flush()
                 self.assertGreater(self.post('speed/settings', json={'action':'get'}).json['bytes'], 0)
                 before = self.post('status/speed?span=300').json
-                self.assertEqual([row[2:] for row in before['history']], [[None, None]] + [[5, 50]] * 3)
+                self.assertEqual([row[2:] for row in before['history']], [[None, None]] + [[5, 50]] * 7)
                 self.assertTrue(self.post('speed/settings', json={'action':'clear'}).json['ok'])
                 after = self.post('status/speed?span=300').json
                 self.assertNotEqual(before['generation'], after['generation'])
                 self.assertFalse(after['history'])
-                self.assertFalse(archive.active(107))
+                self.assertEqual(counters.call_count, 8)
         self.run.assert_not_called()
 
     def test_requires_admin_and_same_origin(self):

@@ -13,6 +13,7 @@ import json, os, re, socket, subprocess, threading, ipaddress, sys
 # python -I: use the root-owned helper directory, not the tenant application.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import node_firewall
+import nft_meter
 
 SOCK = "/run/huilang-limit-helper.sock"
 SERVER_IP_FILE = "/opt/huilang/limit/server_ip"
@@ -128,6 +129,18 @@ def handle(req):
     op = req.get("op")
     if os.path.exists("/opt/huilang/limit/.paused"):
         raise ValueError("Limit paused")
+    if op == 'meter_read':
+        # One final read before changing a listener. Only return tenant owners
+        # already published by the root collector, never main accounts or rules.
+        owners = req.get('owners')
+        if (not isinstance(owners, list) or not 1 <= len(owners) <= 128
+                or not all(isinstance(o, str) and re.fullmatch('[0-9a-f]{32}', o) for o in owners)):
+            raise ValueError('invalid meter batch')
+        with open('/run/huilang-meter/tenant.json') as f:
+            allowed = set(owners).intersection(json.load(f)['live'][1])
+        rows = nft_meter.read_only() if allowed else {}
+        return 0, {o: [gen, up, down] for (_, port), (o, gen, up, down) in rows.items()
+                   if node_firewall.tenant_port(port) and o in allowed}, ''
     if op == "systemctl":
         action = req.get("action"); unit = req.get("unit", "")
         if action not in ("restart", "start", "stop", "enable", "disable"):

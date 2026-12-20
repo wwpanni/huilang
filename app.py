@@ -545,9 +545,14 @@ def _asset(name):
 UI_CSS = _asset('ui.css')
 THEME_JS = _asset('theme.js')
 BRAND = _asset('brand.svg')
+# Browser-tab icon: inline the brand SVG as a data URI so every panel (main,
+# login, tenant) shows the same mark without an extra public route.
+FAVICON = ('<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,'
+           + quote(BRAND, safe='') + '">')
 BASE_CSS = (_asset('console.css') + _asset('mobile.css') + UI_CSS + _asset('navigation.css')
             + _asset('overview.css') + _asset('lists.css') + _asset('ops.css') + _asset('speed_chart.css'))
-LOGIN_HTML = _asset('login.html').replace('/*THEME_JS*/', THEME_JS).replace('<!--BRAND-->', BRAND)
+LOGIN_HTML = (_asset('login.html').replace('/*THEME_JS*/', THEME_JS)
+              .replace('<!--BRAND-->', BRAND).replace('<!--FAVICON-->', FAVICON))
 NAVIGATION = _asset('navigation.html').replace('<!--BRAND-->', BRAND)
 SIDEBAR_JS = _asset('sidebar.js')
 ADMIN_JS = _asset('admin.js')
@@ -644,6 +649,7 @@ PANEL_HTML = METER_HTML + r"""
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>HuiLang</title>
+""" + FAVICON + r"""
 <script>""" + THEME_JS + r"""</script>
 <style>""" + BASE_CSS + r"""</style>
 <script>""" + QRLIB + r"""</script></head>

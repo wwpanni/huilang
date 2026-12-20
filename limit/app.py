@@ -82,6 +82,9 @@ if not MOBILE_CSS.is_file():
 UI_CSS = MOBILE_CSS.with_name('ui.css').read_text(encoding='utf-8')
 THEME_JS = MOBILE_CSS.with_name('theme.js').read_text(encoding='utf-8')
 BRAND = MOBILE_CSS.with_name('brand.svg').read_text(encoding='utf-8')
+# Browser-tab icon: inline the shared brand SVG as a data URI, like the main panel.
+FAVICON = ('<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,'
+           + urllib.parse.quote(BRAND, safe='') + '">')
 BASE_CSS = '\n'.join(((APP_DIR / 'base.css').read_text(encoding='utf-8'), MOBILE_CSS.read_text(encoding='utf-8'),
                       UI_CSS, MOBILE_CSS.with_name('tenant.css').read_text(encoding='utf-8'),
                       MOBILE_CSS.with_name('speed_chart.css').read_text(encoding='utf-8')))
@@ -1039,9 +1042,11 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
 //# sourceMappingURL=/sm/26b4b0d0b1e283d6b3ec9857ac597d7a60c76ac17be1ef4c965f03086de426bb.map'''
 
 LOGIN_TPL = (MOBILE_CSS.with_name('login.html').read_text(encoding='utf-8')
-             .replace('/*THEME_JS*/', THEME_JS).replace('<!--BRAND-->', BRAND))
+             .replace('/*THEME_JS*/', THEME_JS).replace('<!--BRAND-->', BRAND)
+             .replace('<!--FAVICON-->', FAVICON))
 DASH_TPL = (MOBILE_CSS.with_name('tenant.html').read_text(encoding='utf-8')
             .replace('/*THEME_JS*/', THEME_JS).replace('<!--BRAND-->', BRAND)
+            .replace('<!--FAVICON-->', FAVICON)
             .replace('<!--SUBSCRIPTION_DIALOG-->', SUBSCRIPTION_DIALOG)
             .replace('/*SUBSCRIPTION_JS*/', SUBSCRIPTION_JS)
             .replace('/*TENANT_JS*/', MOBILE_CSS.with_name('speed_chart.js').read_text(encoding='utf-8')

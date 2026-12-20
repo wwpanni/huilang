@@ -1,5 +1,9 @@
 # 更新日志
 
+## v1.2.13 · 2026-12-20
+
+- **浏览器标签页图标**：主面板、主登录页、租户面板和租户登录页均使用项目自带的 `brand.svg` 作为网站图标（favicon），以 data URI 内联，无需额外请求或路由。
+
 ## v1.2.12 · 2026-12-20
 
 - **订阅格式自动识别**：未指定 `format` 参数时，订阅接口根据客户端 User-Agent 自动判断；Clash / Mihomo / OpenClash / Stash 等客户端输出 Clash YAML，其他客户端输出通用 Base64。仍可用 `?format=clash` 或 `?format=base64` 强制指定格式。

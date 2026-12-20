@@ -1,6 +1,6 @@
 # 更新日志
 
-## v1.2.8 · 2026-12-20
+## 未发布
 
 - **Clash / Mihomo 订阅兼容**：VLESS-REALITY 节点的 Clash YAML 增加 `support-x25519mlkem768: true`，兼容 Xray-core v26.9.8+ 服务端的 REALITY 握手要求。使用 OpenClash 时请更新 Mihomo 内核（建议 v1.19.34+）并重新拉取订阅。
 - **租户订阅公钥回退**：旧租户节点缺少已保存的 REALITY 公钥时，订阅 YAML 和分享链接会自动从私钥派生，避免输出空的 `public-key` 导致客户端握手失败。

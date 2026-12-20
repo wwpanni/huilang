@@ -577,8 +577,8 @@ class TenantProtocolTests(unittest.TestCase):
         html = self.page()
         self.assertIn('已用流量<strong id="q-used">30.0B', html)
         self.assertIn('剩余流量<strong id="q-left">994.0B', html)
-        self.assertNotIn('q-sent', html)
-        self.assertNotIn('q-received', html)
+        self.assertIn('id="q-up"></strong>', html)
+        self.assertIn('id="q-down"></strong>', html)
         self.assertEqual(html.count('class="traffic-used">9.0B'), len(PORTS))
         for label in ('合计', '剩余配额', '上传 + 下载'):
             self.assertNotIn(label, html)
@@ -588,8 +588,12 @@ class TenantProtocolTests(unittest.TestCase):
         self.assertFalse({'up_h', 'down_h'} & data.keys())
         for kind in PORTS:
             self.assertEqual(list(data['rows'][kind].values()), ['9.0B'])
+        self.panel['billing'].save(5, show_tenant_totals=True)
         self.update(quota_bytes=0)
-        self.assertEqual(self.client.get(URL + 'traffic').json['remaining_h'], '不限')
+        data = self.client.get(URL + 'traffic').json
+        self.assertEqual((data['remaining_h'], data['up_h'], data['down_h']), ('不限', '10.0B', '25.0B'))
+        for kind in PORTS:
+            self.assertEqual(list(data['rows'][kind].values()), ['9.0B'])
 
     def test_revalidate_after_lock_and_keep_collector_updates(self):
         # Inject a completed admin/collector transaction between _need and the real lock.

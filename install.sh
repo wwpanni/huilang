@@ -127,6 +127,9 @@ if grep -q '^import speed_history$' "$SRC/app.py"; then
         echo 'Incomplete release: speed_store.py'; exit 1
     fi
 fi
+if grep -q '^import nic_traffic$' "$SRC/app.py" && [ ! -s "$SRC/nic_traffic.py" ]; then
+    echo 'Incomplete release: nic_traffic.py'; exit 1
+fi
 if grep -q '^import nft_meter$' "$SRC/app.py"; then
     for file in port_usage.py nft_meter.py limit/live_speed.py; do
         [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }

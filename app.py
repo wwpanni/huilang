@@ -27,6 +27,7 @@ import timezone_admin
 import traffic_store
 import nft_meter
 import port_usage
+import nic_traffic
 import speed_history
 import fail2ban_admin
 import panel_tasks
@@ -1685,6 +1686,10 @@ async function asyncPost(form){
   form.classList.add('busy');
   try {
     const body = new FormData(form);
+    if (form.id === 'billingForm') {
+      // Send an explicit off value, distinct from older interval-only forms.
+      body.set('show_tenant_totals', form.elements.show_tenant_totals.checked ? '1' : '0');
+    }
     if (/\/user\/(?:add$|delete\/|toggle\/)/.test(new URL(form.action).pathname)) {
       const intent = JSON.stringify([form.action, [...body]]);
       if (form._intent !== intent) {
@@ -2180,6 +2185,7 @@ _service_cache = {"until": 0, "values": {}}
 _service_lock = threading.Lock()
 _speed_lock = threading.Lock()
 _speed_cache = {'t': None, 'nic': None, 'netIO': None}
+_nic_meter = nic_traffic.Meter('/opt/huilang/main/nic-traffic.json')
 _speed_archive = speed_history.Archive('/opt/huilang/main/speed.sqlite3', '/opt/huilang/speed-settings.json')
 _speed_history = _speed_archive.history('nic')
 
@@ -2236,6 +2242,7 @@ def _nic_rates(previous, current, elapsed):
 def _speed_sample(interval=1):
     """Single writer: sample the NICs independently of HTTP and billing."""
     nic = _nic_bytes()
+    stamp = int(time.time())
     now = time.monotonic()
     with _speed_lock:
         last = _speed_cache['t']
@@ -2243,6 +2250,7 @@ def _speed_sample(interval=1):
         previous = _speed_cache['nic'] if .25 <= elapsed <= 2.5 * interval else None
         rates = _nic_rates(previous, nic, elapsed)
         _speed_cache.update(t=now, nic=nic, netIO=rates)
+        _nic_meter.sample(nic, stamp)
         _speed_history.append(now, rates['up'], rates['down'])
 
 
@@ -2257,7 +2265,7 @@ def _speed_loop():
         time.sleep(max(.1, interval - (time.monotonic() - start)))
 
 
-def _network_snapshot(since=None, *, include_history=False):
+def _network_snapshot(since=None, *, include_history=False, settings=None):
     interval = billing.settings()['sample_interval']
     with _speed_lock:
         now = time.monotonic()
@@ -2270,8 +2278,10 @@ def _network_snapshot(since=None, *, include_history=False):
                         age_ms=round(age * 1000) if age is not None else None, netIO=rates,
                         **_speed_history.payload(now, since))
         nic = _speed_cache['nic'] if fresh else None
-    return dict(netIO=rates, netTraffic=dict(sent=sum(v[1] for v in nic.values()) if nic else None,
-                                             recv=sum(v[0] for v in nic.values()) if nic else None))
+        stamp = int(time.time())
+        if settings is not None:
+            _nic_meter.change(settings, nic, stamp)
+        return dict(netIO=rates, **_nic_meter.snapshot(nic, stamp))
 
 
 def _proc_count(path):
@@ -4332,6 +4342,14 @@ def speed_settings():
     return response
 
 
+@panel.route('/nic/settings', methods=['POST'])
+@admin_api
+def nic_settings():
+    response = jsonify(ok=True, **_network_snapshot(settings=_admin_data()))
+    response.headers['Cache-Control'] = 'private, no-store'
+    return response
+
+
 def _hy2_units():
     """主面板管理的 hysteria2 节点单元名（huilang-hysteria@<id>）。"""
     return ["huilang-hysteria@%s" % n.get("id") for n in load_hy2_nodes() if n.get("id")]
@@ -4625,8 +4643,13 @@ def admin_usage():
 @panel.route('/admin/billing', methods=['POST'])
 @admin_api
 def admin_billing():
-    billing.save(request.form.get('interval'), request.form.get('sample_interval', 1))
-    return _panel_state('实时流量采集间隔和统计/计费时间间隔已保存。')
+    flags = request.form.getlist('show_tenant_totals')
+    if flags and flags not in (['0'], ['1']):
+        raise ValueError('无效的租户流量显示设置')
+    show = flags == ['1'] if flags else billing.settings()['show_tenant_totals']
+    billing.save(request.form.get('interval'), request.form.get('sample_interval', 1),
+                 show_tenant_totals=show)
+    return _panel_state('流量统计设置已保存，租户累计上传和下载已%s。' % ('显示' if show else '隐藏'))
 
 
 @panel.route("/admin/add", methods=["POST"])

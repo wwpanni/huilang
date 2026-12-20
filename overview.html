@@ -20,10 +20,9 @@
 <section class="ov-card ov-trend" aria-label="服务器网卡速率">
   <div class="ov-head">
     <h2>{{ '实时网速' if prefix == 'sv' else '网卡实时网速' }} <small class="ov-cadence">等待采样</small></h2>
-    <div class="speed-tools" role="group" aria-label="网速图表缩放">
+    <div class="speed-tools" role="group" aria-label="网速图表时段">
       <label class="speed-range-label" for="{{ prefix }}-speed-range">显示时长</label>
       <select id="{{ prefix }}-speed-range" data-speed="range" aria-label="网速图表显示时长" disabled>
-        <option value="">自定义</option>
         {% for seconds, text in [(300,'5 分钟'), (900,'15 分钟'), (1800,'30 分钟'), (3600,'1 小时'), (10800,'3 小时'), (21600,'6 小时'), (43200,'12 小时'), (86400,'24 小时'), (259200,'3 天'), (604800,'7 天')] %}
         <option value="{{ seconds }}"{% if seconds == 1800 %} selected{% endif %}>{{ text }}</option>
         {% endfor %}
@@ -57,7 +56,7 @@
   </div>
   <div class="speed-meta">
     <span class="speed-detail">服务器时间</span><span class="speed-retention"></span>
-    <span class="speed-guide">拖动滑块查看历史 · 滚轮或双指缩放</span>
+    <span class="speed-guide">拖动滑块查看历史</span>
   </div>
   <div class="speed-notice" role="status"></div>
 </section>
@@ -100,9 +99,15 @@
     </div>
     {% endfor %}
     <div class="ov-card ov-stat ov-nic">
-      <div class="ov-row">{{ ov_icon('traffic',17) }}网卡总流量 <span>自开机</span></div>
+      <div class="ov-row">
+        {{ ov_icon('traffic',17) }}网卡总流量
+        <button type="button" id="nic-open" class="ov-link" aria-haspopup="dialog" aria-controls="nic-dialog" aria-label="设置网卡统计周期" title="设置网卡统计周期">
+          <span id="nic-mode">自开机</span>{{ ov_icon('right',14) }}
+        </button>
+      </div>
       <strong id="sv-nic-total">—</strong>
       <small><span title="累计上传">↑ <b id="sv-nic-up">—</b></span><span title="累计下载">↓ <b id="sv-nic-down">—</b></span></small>
+      <small id="nic-note" hidden></small>
     </div>
   </div>
 
@@ -176,6 +181,11 @@
       </div>
       <p id="billing-help">主面板和租户均适用。两个间隔均为 1–30 秒，计费间隔不能小于采集间隔。若不是采集间隔的整数倍，达到计费时间后的首次采样即结算。</p>
       <p>采集越频繁，服务器负担越大。计费间隔越长，超额停用延迟越久。</p>
+      <label class="ov-tenant-totals" for="show-tenant-totals">
+        <span>租户显示累计上传 / 下载</span>
+        <input type="checkbox" role="switch" id="show-tenant-totals" name="show_tenant_totals" value="1" aria-describedby="tenant-totals-help"{% if show_tenant_totals %} checked{% endif %}>
+      </label>
+      <p id="tenant-totals-help">开启后，所有租户都能看到自己本期的上传和下载总量。关闭只隐藏明细，不影响计费和实时网速。</p>
       <button type="submit" class="ov-btn ov-primary">保存设置</button>
     </form>
   </div>

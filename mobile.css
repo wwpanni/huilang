@@ -232,7 +232,7 @@ html.dark [data-level=full], html.dark [data-level=expired], html.dark .quota-pr
   background: #ffbe17; box-shadow: 0 0 0 2px var(--surface); border-radius: 50%;
 }
 .drawer-open .side-footer .unread::after { box-shadow: 0 0 0 2px #172439; }
-#zone-dialog :is(select,input) {
+:is(#zone-dialog,#nic-dialog) :is(select,input) {
   display: block; width: 100%; margin-top: 8px; padding: 10px; border: 1px solid var(--line);
   border-radius: 8px; background: var(--surface); color: inherit; font: inherit;
 }
@@ -241,25 +241,25 @@ html.dark [data-level=full], html.dark [data-level=expired], html.dark .quota-pr
 #zone-dialog #zone-status { color: var(--accent); }
 #zone-dialog #zone-status.error { color: #c34a35; }
 html.dark #zone-dialog #zone-status.error { color: #ff9c91; }
-:is(#update-dialog,#zone-dialog) {
+:is(#update-dialog,#zone-dialog,#nic-dialog) {
   padding: 22px; width: min(520px, 94vw); max-width: none; max-height: 92vh; max-height: 92dvh;
   border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: inherit;
   box-shadow: 0 16px 56px #07122538; font-size: 14px; overflow-wrap: anywhere; overscroll-behavior: contain;
 }
-:is(#update-dialog,#zone-dialog)::backdrop { background: #0b16296b; }
-:is(#update-dialog,#zone-dialog) :is(header,footer) { display: flex; gap: 10px; align-items: center; justify-content: space-between; }
-:is(#update-dialog,#zone-dialog) footer { justify-content: flex-end; margin-top: 18px; }
-:is(#update-dialog,#zone-dialog) h2 { font-size: 18px; margin: 0; }
+:is(#update-dialog,#zone-dialog,#nic-dialog)::backdrop { background: #0b16296b; }
+:is(#update-dialog,#zone-dialog,#nic-dialog) :is(header,footer) { display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+:is(#update-dialog,#zone-dialog,#nic-dialog) footer { justify-content: flex-end; margin-top: 18px; }
+:is(#update-dialog,#zone-dialog,#nic-dialog) h2 { font-size: 18px; margin: 0; }
 #update-dialog h3 { font-size: 14px; margin: 16px 0 10px; }
-:is(#update-dialog,#zone-dialog) button { min-height: 36px; font-size: 13px; }
-:is(#update-dialog,#zone-dialog) button:disabled { opacity: .55; cursor: not-allowed; }
+:is(#update-dialog,#zone-dialog,#nic-dialog) button { min-height: 36px; font-size: 13px; }
+:is(#update-dialog,#zone-dialog,#nic-dialog) button:disabled { opacity: .55; cursor: not-allowed; }
 #update-refresh { color: var(--accent); background: transparent; border: none; cursor: pointer; }
 .update-versions { display: grid; grid-template-columns: 1fr 1fr; margin-top: 14px; background: var(--wash); padding: 14px 0; border-radius: 9px; }
 .update-versions div { padding: 0 16px; color: var(--muted); font-size: 12px; }
 .update-versions div + div { border-left: 1px solid var(--line); }
 .update-versions strong { display: block; font: 600 16px/1.6 monospace; margin-top: 3px; }
 #update-latest, #update-status { color: var(--accent); }
-:is(#update-dialog,#zone-dialog) p { font-size: 13px; line-height: 1.65; margin: 12px 0; }
+:is(#update-dialog,#zone-dialog,#nic-dialog) p { font-size: 13px; line-height: 1.65; margin: 12px 0; }
 #update-status.error { color: #ba402e; }
 html.dark #update-status.error { color: #ff9c91; }
 #update-notes { max-height: 35vh; overflow: auto; overscroll-behavior: contain; padding-right: 6px; font-size: 13px; line-height: 1.75; white-space: pre-wrap; }
@@ -269,10 +269,10 @@ html.dark #update-status.error { color: #ff9c91; }
 #update-notes .update-item { padding-left: 1.2em; text-indent: -1.2em; margin-bottom: 5px; }
 #update-hint { color: var(--muted); border-top: 1px solid var(--line); padding-top: 12px; }
 @media (max-width: 540px) {
-  #zone-dialog :is(select,input) { font-size: 16px; min-height: 44px; }
-  :is(#update-dialog,#zone-dialog) { padding: 14px; }
-  :is(#update-dialog,#zone-dialog) button { min-height: 44px; }
-  :is(#update-dialog,#zone-dialog) footer button { flex: 1; }
+  :is(#zone-dialog,#nic-dialog) :is(select,input) { font-size: 16px; min-height: 44px; }
+  :is(#update-dialog,#zone-dialog,#nic-dialog) { padding: 14px; }
+  :is(#update-dialog,#zone-dialog,#nic-dialog) button { min-height: 44px; }
+  :is(#update-dialog,#zone-dialog,#nic-dialog) footer button { flex: 1; }
   .update-versions div { padding-inline: 10px; }
 }
 .console .ops-panel { margin: 0 auto 24px; max-width: 1480px; width: calc(100% - 40px); }

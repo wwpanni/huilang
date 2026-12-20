@@ -150,6 +150,13 @@ function showBalance(value) {
   unit.textContent = parts[2];
   amount.replaceChildren(parts[1], unit);
 }
+function showTransferTotals(data) {
+  const totals = document.getElementById('q-totals');
+  const visible = typeof data?.up_h === 'string' && typeof data?.down_h === 'string';
+  document.getElementById('q-up').textContent = visible ? data.up_h : '';
+  document.getElementById('q-down').textContent = visible ? data.down_h : '';
+  totals.hidden = !visible;
+}
 let trafficTimer, trafficRequest;
 function scheduleTraffic(){
   clearTimeout(trafficTimer);
@@ -159,7 +166,7 @@ function scheduleTraffic(){
 async function pollTraffic(){
   clearTimeout(trafficTimer);
   if(trafficRequest) trafficRequest.abort();
-  if(document.hidden) return;
+  if(document.hidden) { trafficRequest=null; showTransferTotals(); return; }
   const controller=trafficRequest=new AbortController();
   const timeout=setTimeout(()=>controller.abort(),8000);
   try {
@@ -169,6 +176,7 @@ async function pollTraffic(){
     const panel=document.getElementById('quota-panel');
     if(trafficRequest!==controller || !panel) return;
     if(!d.rows) throw Error();
+    showTransferTotals(d);
     if(Number.isInteger(d.interval) && d.interval>0) trafficInterval=d.interval;
     // Re-render actions on a hold or when another session adds the first node
     // or deletes the last. Don't discard a form being edited in this tab.
@@ -196,7 +204,8 @@ async function pollTraffic(){
     showBalance(d.remaining_h);
     document.getElementById('q-fill').style.width=d.pct+'%';
   } catch(e) {
-    // Keep the last known quota until the next successful poll.
+    // Keep the last known balance, but do not retain optional details on failure.
+    if(trafficRequest===controller) showTransferTotals();
   } finally {
     clearTimeout(timeout);
     if(trafficRequest===controller){trafficRequest=null; scheduleTraffic()}

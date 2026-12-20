@@ -134,7 +134,7 @@ const SpeedChart = (() => {
         frame.clock.format(frame.start) + ' 至 ' + frame.clock.format(frame.end);
       rail.setAttribute('aria-valuetext', text);
       rail.title = text;
-      const hint = (disabled ? text : '拖动滑块查看历史') + ' · 滚轮或双指缩放';
+      const hint = disabled ? text : '拖动滑块查看历史';
       if (guide.textContent !== hint) guide.textContent = hint;
     }};
   }
@@ -144,7 +144,6 @@ const SpeedChart = (() => {
     const card = scope.closest('.ov-trend,#speed-panel');
     const tools = card.querySelector('.speed-tools');
     const range = tools.querySelector('select[data-speed="range"]');
-    const custom = range.options[0];
     const reset = tools.querySelector('[data-speed=reset]');
     const rail = historyRail(card, timeline);
     const line = node('div','speed-probe',scope);
@@ -215,54 +214,31 @@ const SpeedChart = (() => {
       else show(at);
     }
 
-    const pointers = new Map();
-    let pinch;
-    function distance() {
-      const [a, b] = pointers.values();
-      return Math.max(8, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY));
-    }
+    let pointer = null;
     function cancel() {
-      pointers.clear();
+      pointer = null;
       rail.cancel();
       hide();
     }
     scope.addEventListener('pointerdown', e => {
-      if (!frame?.clock || e.button !== 0 || pointers.size >= 2) return;
-      pointers.set(e.pointerId, e);
+      if (!e.isPrimary) return cancel();
+      if (!frame?.clock || e.button !== 0) return;
+      pointer = e.pointerId;
       if (e.isTrusted) scope.setPointerCapture(e.pointerId);
-      if (pointers.size === 1) return pick(e);
-      hide();
-      const [a, b] = pointers.values();
-      const x = fraction((a.clientX + b.clientX) / 2);
-      pinch = {x, distance:distance(), span:timeline.span, at:timeline.end() - (1 - x) * timeline.span};
+      pick(e);
     });
     scope.addEventListener('pointermove', e => {
-      if (!pointers.has(e.pointerId)) {
-        if (!pointers.size && e.pointerType !== 'touch') pick(e);
-        return;
-      }
-      pointers.set(e.pointerId, e);
-      if (pointers.size === 1) return pick(e);
-      // Zoom around the original midpoint, not a moving drag anchor.
-      timeline.move(pinch.span * pinch.distance / distance(), pinch.at, pinch.x);
+      if (pointer === e.pointerId || (pointer === null && e.pointerType !== 'touch')) pick(e);
     });
     scope.addEventListener('pointerup', e => {
-      if (!pointers.delete(e.pointerId)) return;
-      if (pointers.size) return;
+      if (pointer !== e.pointerId) return;
+      pointer = null;
       if (e.pointerType !== 'mouse') dismiss = setTimeout(hide, 3000);
     });
-    scope.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse' && !pointers.size) hide(); });
+    scope.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse' && pointer === null) hide(); });
     scope.addEventListener('pointercancel', cancel);
-    scope.addEventListener('lostpointercapture', e => { if (pointers.has(e.pointerId)) cancel(); });
+    scope.addEventListener('lostpointercapture', e => { if (pointer === e.pointerId) cancel(); });
     scope.addEventListener('blur', hide);
-    scope.addEventListener('wheel', e => {
-      if (!frame?.clock || !e.deltaY) return;
-      const dy = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 300 : 1);
-      if (dy > 0 && timeline.full()) return; // scroll the page at the outer limit
-      e.preventDefault();
-      hide();
-      timeline.zoom(Math.exp(clamp(dy * .0025, -.8, .8)), fraction(e.clientX));
-    }, {passive:false});
     range.addEventListener('change', () => {
       const seconds = Number(range.value);
       if (!frame?.clock || seconds < 10 || seconds > timeline.retention) return;
@@ -296,18 +272,14 @@ const SpeedChart = (() => {
       if (range.dataset.retention !== String(timeline.retention)) {
         range.dataset.retention = timeline.retention;
         for (const option of range.options) {
-          option.disabled = option === custom || Number(option.value) > timeline.retention;
+          option.disabled = Number(option.value) > timeline.retention;
         }
       }
-      // Do not mutate an open native picker on every live poll. A wheel or
-      // pinch can produce an arbitrary span, not just one of the presets.
+      // Do not mutate an open native picker on every live poll.
       const seconds = frame.span / 1000;
       if (range.dataset.span !== String(seconds)) {
         range.dataset.span = seconds;
-        const exact = [...range.options].some(option => Number(option.value) === seconds);
-        custom.hidden = exact;
-        if (!exact) custom.textContent = duration(seconds);
-        range.value = exact ? String(seconds) : '';
+        range.value = String(seconds);
       }
       reset.disabled = !frame.clock;
       reset.textContent = timeline.live() ? '重置' : '回到实时';
@@ -439,9 +411,6 @@ const SpeedChart = (() => {
       }
       if (reset) this.loadRange();
     }
-    zoom(factor, x) {
-      this.move(this.span * factor, this.end() - (1 - x) * this.span, x);
-    }
     setWindow(seconds) {
       const span = Number(seconds) * 1000;
       if (!Number.isFinite(span)) return;
@@ -450,17 +419,8 @@ const SpeedChart = (() => {
       this.loadRange();
       this.redraw();
     }
-    move(span, at, x) {
-      const now = this.now(), limit = this.retention * 1000;
-      const width = clamp(Math.round(span / 1000) * 1000, 10000, limit);
-      const end = clamp(at + (1 - x) * width, now - limit + width, now);
-      this.pinned = end >= now - 1 ? null : Math.round(end);
-      this.span = width;
-      this.loadRange(160);
-      this.redraw();
-    }
     reset() {
-      // A panned chart returns to the live edge at the same zoom level.
+      // A panned chart returns to the live edge at the same duration.
       this.setWindow((this.live() ? DEFAULT_SPAN : this.span) / 1000);
     }
     redraw() {

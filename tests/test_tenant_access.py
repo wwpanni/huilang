@@ -201,7 +201,7 @@ class TenantAccessTests(unittest.TestCase):
             self.assertFalse(self.admin(action, data=stale).json['ok'])
         self.assertEqual(self.limit['load_tenants'](), [t])
 
-    def test_only_admin_sees_transfer_breakdown_before_and_after_reset(self):
+    def test_only_admin_sees_transfer_breakdown_by_default_before_and_after_reset(self):
         created = self.post('add', quota_gb=100)
         login = re.search(r'data-addr="([^"]+)"', created['html']).group(1)
         t, = self.limit['load_tenants']()
@@ -215,10 +215,77 @@ class TenantAccessTests(unittest.TestCase):
             self.assertEqual(admin['used_h'], tenant['used_h'])
             self.assertFalse({'up_h', 'down_h'} & tenant.keys())
             html = self.tenant.get(login[:-5]).get_data(as_text=True)
-            self.assertNotIn('q-sent', html)
-            self.assertNotIn('q-received', html)
+            self.assertRegex(html, r'id="q-totals"[^>]* hidden>')
+            for direction in ('up', 'down'):
+                self.assertIn(f'id="q-{direction}"></strong>', html)
             if expected[0] != '0.0B':
                 self.assertTrue(self.admin('reset/' + t['id']).json['ok'])
+
+    def test_global_transfer_toggle_uses_each_tenant_ledger_and_follows_reset(self):
+        created = self.post('add', quota_gb=100)
+        self.assertNotRegex(created['html'], r'id="show-tenant-totals"[^>]* checked')
+        self.post('add', name='second', quota_gb=100)
+        a, b = self.limit['load_tenants']()
+        a.update(used_up=13, used_down=29, retired_up=13, retired_down=29)
+        b.update(used_up=600, used_down=110)
+        self.limit['save_tenants']([a, b])
+        def login(t):
+            home = f"https://203.0.113.17:{t['panel_port']}/{t['path']}/"
+            client = self.limit['app'].test_client()
+            self.assertEqual(client.post(home + 'login', data=dict(username=t['user'], password=t['pass'])).status_code, 302)
+            return client, home
+        first, home = login(a)
+        second, other = login(b)
+        def switch(value):
+            reply = self.admin('billing', data=dict(interval=9, sample_interval=2, show_tenant_totals=value)).json
+            self.assertTrue(reply['ok'])
+            checked = re.search(r'id="show-tenant-totals"[^>]* checked', reply['html'])
+            self.assertEqual(bool(checked), value == '1')
+            self.assertEqual(self.limit['billing'].settings(), dict(interval=9, sample_interval=2, show_tenant_totals=value == '1'))
+
+        switch('1')
+        self.assertEqual(self.limit['load_tenants'](), [a, b])
+        for client, url, up, down in [(first, home, '13.0B', '29.0B'), (second, other, '600.0B', '110.0B')]:
+            html = client.get(url).get_data(as_text=True)
+            self.assertNotRegex(html, r'id="q-totals"[^>]* hidden>')
+            self.assertIn(f'id="q-up">{up}</strong>', html)
+            self.assertIn(f'id="q-down">{down}</strong>', html)
+            response = client.get(url + 'traffic')
+            self.assertIn('no-store', response.headers['Cache-Control'])
+            self.assertEqual((response.json['up_h'], response.json['down_h']), (up, down))
+        self.assertEqual(first.get(other + 'traffic').status_code, 403)
+        self.assertFalse({'up_h', 'down_h'} & first.get(other + 'traffic').json.keys())
+        switch('0')
+        self.assertEqual(self.limit['load_tenants'](), [a, b])
+        for client, url in [(first, home), (second, other)]:
+            view = client.get(url + 'traffic?show_tenant_totals=1').json
+            self.assertFalse({'up_h', 'down_h', 'used_up', 'used_down'} & view.keys())
+            self.assertRegex(client.get(url).get_data(as_text=True), r'id="q-totals"[^>]* hidden>')
+        a['used_up'] += 7
+        self.limit['save_tenants']([a, b])
+        self.assertEqual(first.get(home + 'traffic').json['used_h'], '49.0B')
+        self.assertEqual(self.admin('usage', json={'scope':'tenants'}).json['rows'][a['id']]['up_h'], '20.0B')
+        switch('1')
+        self.assertEqual(first.get(home + 'traffic').json['up_h'], '20.0B')
+        self.assertTrue(self.admin('reset/' + a['id']).json['ok'])
+        after = first.get(home + 'traffic').json
+        self.assertEqual((after['up_h'], after['down_h'], after['used_h']), ('0.0B',)*3)
+        self.assertEqual(second.get(other + 'traffic').json['up_h'], '600.0B')
+
+    def test_transfer_setting_requires_explicit_opt_in_and_preserves_legacy_saves(self):
+        config = self.main['billing'].CONFIG
+        for invalid in ['true', '1', 1, [], None]:
+            config.write_text(json.dumps(dict(interval=8, show_tenant_totals=invalid)))
+            self.assertEqual(self.limit['billing'].settings(), dict(interval=8, sample_interval=1, show_tenant_totals=False))
+        config.write_text('{')
+        self.assertFalse(self.limit['billing'].settings()['show_tenant_totals'])
+        for invalid in ['on', 'true', '2', '', ['0', '1']]:
+            self.assertEqual(self.admin('billing', data=dict(interval=5, show_tenant_totals=invalid)).status_code, 400)
+            self.assertEqual(config.read_text(), '{')
+        self.assertTrue(self.admin('billing', data=dict(interval=7, show_tenant_totals='1')).json['ok'])
+        self.assertTrue(self.admin('billing', data=dict(interval=3)).json['ok'])
+        self.assertIs(json.loads(config.read_text())['show_tenant_totals'], True)
+        self.assertEqual(self.limit['billing'].settings(), dict(interval=3, sample_interval=1, show_tenant_totals=True))
 
     def test_monthly_quota_replaces_limit_without_adding_unused_balance(self):
         policy = self.limit['billing']
@@ -580,9 +647,9 @@ class TenantAccessTests(unittest.TestCase):
 
     def test_interval_live_rows_and_ignored_legacy_rates(self):
         settings = self.main['billing'].settings
-        self.assertEqual(settings(), dict(interval=5, sample_interval=1))
+        self.assertEqual(settings(), dict(interval=5, sample_interval=1, show_tenant_totals=False))
         self.main['billing'].CONFIG.write_text('{"interval":7,"factor":2,"tenant_factor":2}')
-        self.assertEqual(settings(), dict(interval=7, sample_interval=1))
+        self.assertEqual(settings(), dict(interval=7, sample_interval=1, show_tenant_totals=False))
         html = self.post('add')['html']
         for field in ('billing_factor', 'tenant_factor', '双向估算', '计费方式', '倍率'):
             self.assertNotIn(field, html)
@@ -590,14 +657,14 @@ class TenantAccessTests(unittest.TestCase):
             self.assertEqual(self.admin('billing', data=dict(factor=2, tenant_factor=1, interval=value)).status_code, 400)
             self.assertEqual(self.admin('billing', data=dict(sample_interval=value, interval=5)).status_code, 400)
         self.assertEqual(self.admin('billing', data=dict(sample_interval=6, interval=5)).status_code, 400)
-        self.assertEqual(settings(), dict(interval=7, sample_interval=1))
+        self.assertEqual(settings(), dict(interval=7, sample_interval=1, show_tenant_totals=False))
         self.assertTrue(self.admin('billing', data=dict(sample_interval=2, interval=5)).json['ok'])
-        self.assertEqual(self.limit['billing'].settings(), dict(interval=5, sample_interval=2))
+        self.assertEqual(self.limit['billing'].settings(), dict(interval=5, sample_interval=2, show_tenant_totals=False))
         self.assertTrue(self.admin('billing', data=dict(factor=2, tenant_factor=1, interval=3)).json['ok'])
         self.assertEqual(self.limit['billing'].interval(), 3)
         self.post('add', name='next')
         a, b = self.limit['load_tenants']()
-        self.assertEqual(settings(), dict(interval=3, sample_interval=1))
+        self.assertEqual(settings(), dict(interval=3, sample_interval=1, show_tenant_totals=False))
         for t in (a, b):
             self.assertTrue({'billing_factor','billed_bytes','retired_billed'}.isdisjoint(t))
         rows = self.admin('usage', json=dict(scope='tenants')).json['rows']

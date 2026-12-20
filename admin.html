@@ -1,3 +1,43 @@
+<dialog id="nic-dialog" aria-labelledby="nic-title">
+  <h2 id="nic-title">网卡总流量 · 统计周期</h2>
+  <p id="nic-clock"></p>
+  <div class="update-versions">
+    <div>本期起点<strong id="nic-since">—</strong></div>
+    <div>下次重算<strong id="nic-next">—</strong></div>
+  </div>
+  <form id="nic-settings">
+    <fieldset disabled>
+      <label>重新统计方式
+        <select id="nic-schedule">
+          <option value="boot">自开机（不定期重算）</option>
+          <option value="daily">每天</option>
+          <option value="weekly">每周</option>
+          <option value="monthly">每月</option>
+          <option value="once">指定日期，仅一次</option>
+        </select>
+      </label>
+      <label hidden>每周哪天
+        <select id="nic-weekday">
+          {% for name in '一二三四五六日' %}<option value="{{ loop.index }}">星期{{ name }}</option>{% endfor %}
+        </select>
+      </label>
+      <label hidden>每月几号
+        <select id="nic-monthday">
+          {% for day in range(1,32) %}<option value="{{ day }}">{{ day }} 日</option>{% endfor %}
+        </select>
+      </label>
+      <label hidden>重算时间<input type="time" id="nic-time" value="00:00" required></label>
+      <label hidden>重算日期和时间<input type="datetime-local" id="nic-once" required></label>
+    </fieldset>
+    <p id="nic-help"></p>
+    <p id="nic-status" role="status"></p>
+    <footer>
+      <button type="button" id="nic-close" class="btn-cancel">取消</button>
+      <button type="submit" id="nic-save" class="btn-sm" disabled>保存设置</button>
+    </footer>
+  </form>
+</dialog>
+
 <dialog id="zone-dialog" aria-labelledby="zone-title">
   <h2 id="zone-title">修改服务器时区</h2>
   <p>当前时区：<strong id="zone-current">—</strong></p>

@@ -59,6 +59,10 @@
       <div class="quota-stats">
         <span>已用流量<strong id="q-used">{{ used_h }}</strong> / <span id="q-total">{{ quota_h }}</span></span>
         <span id="q-percent">{% if quota_h!='不限' %}已用 {{ pct }}%{% endif %}</span>
+        <div id="q-totals" role="group" aria-label="本期累计流量"{% if not up_h or not down_h %} hidden{% endif %}>
+          <span>{{ icon('up',15) }}累计上传<strong id="q-up">{{ up_h }}</strong></span>
+          <span>{{ icon('down',15) }}累计下载<strong id="q-down">{{ down_h }}</strong></span>
+        </div>
       </div>
       <div class="quota-dates">{{ icon('calendar',16) }}<span id="q-expiry">{{ expiry_note }}</span><strong id="q-term">{{ remaining_term }}</strong></div>
       <div id="q-renewal" class="tenant-renewal" {% if not next_reset %}hidden{% endif %}>
@@ -103,10 +107,9 @@
     <div class="speed-header">
       <h2 id="speed-title">实时网速</h2>
       <span id="speed-status" role="status">等待采样</span>
-      <div class="speed-tools" role="group" aria-label="网速图表缩放">
+      <div class="speed-tools" role="group" aria-label="网速图表时段">
         <label class="speed-range-label" for="speed-range">显示时长</label>
         <select id="speed-range" data-speed="range" aria-label="网速图表显示时长" disabled>
-          <option value="">自定义</option>
           {% for seconds, text in [(300,'5 分钟'), (900,'15 分钟'), (1800,'30 分钟'), (3600,'1 小时'), (10800,'3 小时'), (21600,'6 小时'), (43200,'12 小时'), (86400,'24 小时'), (259200,'3 天'), (604800,'7 天')] %}
           <option value="{{ seconds }}"{% if seconds == 1800 %} selected{% endif %}>{{ text }}</option>
           {% endfor %}
@@ -135,7 +138,7 @@
     </div>
     <div class="speed-meta">
       <span class="speed-detail">服务器时间</span><span class="speed-retention"></span>
-      <span class="speed-guide">拖动滑块查看历史 · 滚轮或双指缩放</span>
+      <span class="speed-guide">拖动滑块查看历史</span>
     </div>
     <div class="speed-notice" role="status"></div>
   </section>

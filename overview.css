@@ -92,12 +92,26 @@ html.dark .admin-console .ov-page.panel {
 .ov-stat[data-level="warn"] .ov-meter { stroke:#ee9e33; }
 .ov-stat[data-level="high"] .ov-meter { stroke:#e75e5e; }
 .ov-stat.ov-nic strong { max-width:100%; }
-.ov-nic .ov-row { flex-wrap:wrap; row-gap:1px; }
-.ov-nic .ov-row span { font-size:11px; font-weight:400; }
+.ov-nic .ov-row { width:100%; flex-wrap:wrap; row-gap:1px; }
+.ov-nic #nic-open { margin:-6px 0 -6px auto; min-height:32px; gap:2px; font-size:12px; }
+.ov-nic #nic-open svg { transform:rotate(90deg); }
+.ov-nic #nic-note { display:block; font-size:11.5px; margin-top:3px; }
+.ov-nic #nic-note.error { color:var(--ov-warning); }
 .ov-nic small { display:flex; gap:0 12px; flex-wrap:wrap; }
 .ov-nic small span { white-space:nowrap; color:var(--ov-blue); }
 .ov-nic small span + span { color:var(--ov-green); }
 .ov-nic small span b { font-weight:500; color:var(--muted); }
+#nic-settings fieldset { border:none; padding:0; margin:16px 0 0; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+#nic-settings label { display:block; min-width:0; }
+#nic-settings label:first-child, #nic-settings label:last-child { grid-column:1 / -1; }
+#nic-settings :is(input,select) { min-width:0; max-width:100%; }
+#nic-dialog .update-versions strong { font-size:14px; font-family:inherit; font-variant-numeric:tabular-nums; }
+#nic-help, #nic-clock { color:var(--muted); }
+#nic-status { color:var(--warn); }
+#nic-status:empty { display:none; }
+@media (max-width:380px) {
+  #nic-settings fieldset { grid-template-columns:minmax(0,1fr); }
+}
 
 /* Server-side history and service list */
 .ov-main { display:grid; gap:var(--ov-gap); grid-template-columns:minmax(0,2.06fr) minmax(280px,1fr); margin:var(--ov-gap) 0; }
@@ -188,6 +202,18 @@ html.dark :is(.ov-alert,.ov-rank):nth-child(3n) .ov-tile { background:#382d54; c
 #billingForm .ov-intervals small { display:block; font-weight:400; font-size:12px; margin-top:2px; }
 #billingForm .ov-intervals :is(span,small) { color:var(--muted); }
 #billingForm .ov-intervals input { min-width:0; margin:0; min-height:40px; padding-inline:9px; }
+#billingForm .ov-tenant-totals {
+  display:flex; align-items:center; justify-content:space-between; gap:12px; cursor:pointer;
+  min-height:48px; margin:14px 0 0; padding-top:8px; border-top:1px solid var(--line); font-weight:550;
+}
+#billingForm #show-tenant-totals {
+  appearance:none; cursor:pointer; flex:none; width:44px; height:24px; min-height:0; margin:0;
+  background:var(--muted); border:0; border-radius:24px; padding:3px;
+}
+#show-tenant-totals::before { content:''; display:block; width:18px; height:18px; border-radius:50%; background:white; }
+#billingForm #show-tenant-totals:checked { background:var(--primary); }
+#show-tenant-totals:checked::before { transform:translateX(20px); }
+#billingForm #tenant-totals-help { margin:0; }
 #billingForm .ov-btn { width:100%; margin-top:16px; }
 .ov-page #speed-settings { margin:0 0 var(--ov-gap); width:100%; max-width:none; }
 #speed-settings .ov-head { flex-wrap:wrap; }
@@ -257,7 +283,8 @@ html.dark :is(.ov-alert,.ov-rank):nth-child(3n) .ov-tile { background:#382d54; c
   .ov-stat strong { margin:6px 0 4px; font-size:24px; line-height:34px; max-width:calc(100% - 42px); }
   .ov-stat-graphic { width:41px; height:41px; right:10px; }
   .ov-nic .ov-row { gap:0 4px; }
-  .ov-nic .ov-row span { font-size:10px; }
+  .ov-nic #nic-open { font-size:11px; gap:0; }
+  .ov-nic .ov-row > svg { display:none; }
   .ov-nic small { column-gap:7px; }
   .ov-stat small { font-size:11.5px; line-height:16px; }
   .ov-stat .ov-row { font-size:13px; }

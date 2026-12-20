@@ -21,25 +21,27 @@ LEGACY_ZONE = 'Asia/Shanghai'  # Pre-timezone ledgers recorded +08 calendar days
 MAX_TIME = 253402300799  # Last representable UTC second, independent of host zone.
 
 
-def _policy(seconds, sample_interval=1):
+def _policy(seconds, sample_interval=1, show_tenant_totals=False):
     for value in (seconds, sample_interval):
         if not str(value).isascii() or not str(value).isdigit() or not 1 <= int(value) <= 30:
             raise ValueError('采集和计费间隔必须为 1–30 秒的整数')
     if int(seconds) < int(sample_interval):
         raise ValueError('统计/计费时间间隔不能小于实时流量采集间隔')
-    return dict(interval=int(seconds), sample_interval=int(sample_interval))
+    # Legacy settings and non-boolean values must never opt tenants in.
+    return dict(interval=int(seconds), sample_interval=int(sample_interval),
+                show_tenant_totals=show_tenant_totals is True)
 
 
 def settings():
     try:
         data = json.loads(CONFIG.read_text(encoding='utf-8'))
-        return _policy(data['interval'], data.get('sample_interval', 1))
+        return _policy(data['interval'], data.get('sample_interval', 1), data.get('show_tenant_totals'))
     except (OSError, ValueError, KeyError, TypeError):
         return _policy(5)
 
 
-def save(seconds, sample_interval=1):
-    data = _policy(seconds, sample_interval)
+def save(seconds, sample_interval=1, *, show_tenant_totals=False):
+    data = _policy(seconds, sample_interval, show_tenant_totals)
     with tempfile.NamedTemporaryFile('w', dir=CONFIG.parent, delete=False) as f:
         tmp = Path(f.name)
         try:

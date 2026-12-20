@@ -65,6 +65,13 @@ html[data-theme=light] .tenant-console #quota-panel { --sea:#336bb6; --tide:#8fc
 .tenant-console #q-fill { background:var(--meter,linear-gradient(90deg,#20b49e,var(--tide))); border-radius:inherit; }
 .tenant-console .quota-stats { margin-top:10px; font-size:13px; justify-content:space-between; flex-wrap:wrap; gap:2px 8px; }
 .tenant-console #q-used { color:white; margin-left:6px; font-weight:550; }
+.tenant-console #q-totals {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); flex-basis:100%; gap:12px; margin-top:10px;
+}
+.tenant-console #q-totals span { display:flex; align-items:center; flex-wrap:wrap; gap:3px; }
+.tenant-console #q-totals .tenant-icon { color:#a8ccff; }
+.tenant-console #q-totals span + span .tenant-icon { color:#67edd2; }
+.tenant-console #q-totals strong { flex-basis:100%; font-size:16px; font-weight:600; color:white; }
 .tenant-console .quota-dates { margin-top:14px; padding-top:12px; border-top:1px solid #ffffff24; gap:8px; }
 .tenant-console #q-expiry { margin:0; text-wrap:pretty; color:#deedf0; }
 .tenant-console [data-level=expired] #q-expiry { color:var(--state); }

@@ -221,7 +221,96 @@ const overview = (() => {
       statuses.includes('unknown') ? '状态待确认' : `${active} / ${keys.length} 项运行`;
   }
 
-  function render(data) {
+  // The dialog stays outside the replaceable overview. Only the sampler can
+  // advance a period; opening a dialog or polling the card never resets it.
+  const nicDialog = $('nic-dialog'), nicForm = $('nic-settings'), schedule = $('nic-schedule');
+  const fields = nicForm.querySelector('fieldset');
+  let plan, savingPlan = false, nicRead = 0, nicVersion = 0;
+  function renderNic({netTraffic, nicPeriod:info}) {
+    const {sent, recv} = netTraffic || {};
+    setT('sv-nic-total', valid(sent) && valid(recv) ? fmtB(sent + recv) : '—');
+    setT('sv-nic-up', bytes(sent)); setT('sv-nic-down', bytes(recv));
+    if (!info) return;
+    const names = {boot:'自开机', daily:'每天', weekly:'每周', monthly:'每月', once:'单次'};
+    setT('nic-mode', names[info.mode]);
+    const note = $('nic-note');
+    note.textContent = info.warning || (info.next ? '下次 ' + info.next.slice(5,16) :
+      info.since ? '自 ' + info.since.slice(0,16) : '');
+    note.hidden = !note.textContent;
+    note.classList.toggle('error', !!info.warning);
+    $('nic-open').title = '设置网卡统计周期 · ' + (info.since || '自开机') +
+      (info.next ? ' 至 ' + info.next : '') + ' · ' + info.timezone;
+  }
+  function nicFields() {
+    const mode = schedule.value;
+    const show = (id, visible) => {
+      const control = $(id);
+      control.disabled = control.parentElement.hidden = !visible;
+    };
+    show('nic-weekday', mode === 'weekly');
+    show('nic-monthday', mode === 'monthly');
+    show('nic-time', ['daily','weekly','monthly'].includes(mode));
+    show('nic-once', mode === 'once');
+    const help = mode === 'boot' ? '显示系统网卡自开机以来的读数，取消原来的重算计划。' :
+      (mode === 'monthly' ? '当月没有所选日期时，按月末执行。' : mode === 'once' ? '只执行一次，之后继续累计。' : '') +
+      '保存时保留当前流量，到点后从首次有效采样重新累计。';
+    setT('nic-help', help + '仅影响网卡统计，不改变配额、计费或网速历史。');
+  }
+  async function openNic() {
+    const read = ++nicRead;
+    plan = null;
+    fields.disabled = $('nic-save').disabled = true;
+    nicForm.reset(); nicFields();
+    setT('nic-clock', '正在读取服务器时间…');
+    setT('nic-since', '—'); setT('nic-next', '—'); setT('nic-status', '');
+    nicDialog.showModal();
+    try {
+      const result = await adminRequest('nic/settings', {action:'get'});
+      if (read !== nicRead || !nicDialog.open) return;
+      plan = result.nicPeriod;
+      renderNic(result);
+      setT('nic-clock', `服务器时间：${plan.now} · ${plan.timezone}`);
+      setT('nic-since', plan.since || '自开机');
+      setT('nic-next', plan.next || (plan.mode === 'once' ? '已执行' : '未设置'));
+      setT('nic-status', plan.warning);
+      schedule.value = plan.mode;
+      if (plan.mode === 'once') $('nic-once').value = plan.next ? plan.at : '';
+      else $('nic-time').value = plan.at || '00:00';
+      if (plan.mode === 'monthly') $('nic-monthday').value = plan.day;
+      if (plan.mode === 'weekly') $('nic-weekday').value = plan.day;
+      nicFields();
+      fields.disabled = $('nic-save').disabled = false;
+      schedule.focus();
+    } catch (e) {
+      if (read === nicRead) setT('nic-clock', e.message);
+    }
+  }
+  schedule.onchange = nicFields;
+  $('nic-close').onclick = () => nicDialog.close();
+  nicDialog.oncancel = e => { if (savingPlan) e.preventDefault(); };
+  nicForm.onsubmit = async e => {
+    e.preventDefault();
+    if (!plan || savingPlan || !nicDialog.open) return;
+    const mode = schedule.value, payload = {action:'save', mode, revision:plan.revision};
+    if (mode !== 'boot') payload.at = $(mode === 'once' ? 'nic-once' : 'nic-time').value;
+    if (mode === 'weekly' || mode === 'monthly') payload.day = Number($(mode === 'weekly' ? 'nic-weekday' : 'nic-monthday').value);
+    if (mode === 'boot' && plan.mode !== 'boot' && !confirm('恢复自开机统计？当前周期的统计起点和重算计划将被移除。')) return;
+    savingPlan = fields.disabled = $('nic-save').disabled = $('nic-close').disabled = true;
+    setT('nic-status', '正在保存…');
+    try {
+      const result = await adminRequest('nic/settings', payload);
+      ++nicVersion; // Ignore older /status responses still in flight.
+      renderNic(result);
+      nicDialog.close();
+      showToast(result.nicPeriod.next ? '下次重算：' + result.nicPeriod.next : '已恢复自开机统计');
+    } catch (e) {
+      setT('nic-status', e.message);
+    } finally {
+      savingPlan = fields.disabled = $('nic-save').disabled = $('nic-close').disabled = false;
+    }
+  };
+
+  function render(data, version) {
     const before = serverDate;
     if (data.clock?.now) {
       renderServerClock(data.clock);
@@ -246,9 +335,7 @@ const overview = (() => {
     setT('sv-total', total); setT('ov-total', total);
     setT('sv-tot-up', bytes(up)); setT('ov-upload', bytes(up));
     setT('sv-tot-down', bytes(down)); setT('ov-download', bytes(down));
-    const {sent, recv} = data.netTraffic || {};
-    setT('sv-nic-total', valid(sent) && valid(recv) ? fmtB(sent + recv) : '—');
-    setT('sv-nic-up', bytes(sent)); setT('sv-nic-down', bytes(recv));
+    if (version === nicVersion) renderNic(data);
     services(data);
     connectionStats(data);
     if (serverDate !== before && !$('sys-status').hidden) reminders();
@@ -256,6 +343,7 @@ const overview = (() => {
 
   async function request() {
     const controller = new AbortController();
+    const version = nicVersion;
     const timeout = setTimeout(() => controller.abort(), 15000);
     let error = '';
     try {
@@ -265,7 +353,7 @@ const overview = (() => {
         if (!response.ok) throw Error('status');
         const data = await response.json();
         if (!data || !data.services) throw Error('status');
-        render(data);
+        render(data, version);
       }
     } catch (_) {
       error = '服务器状态更新失败，当前数据可能已过期，将自动重试。';
@@ -394,6 +482,7 @@ const overview = (() => {
     speedSettings('save');
   }, true); // Validate before the generic async-form handler sends FormData.
   document.addEventListener('click', e => {
+    if (e.target.closest('#nic-open')) openNic();
     if (e.target.id === 'speed-clear') speedSettings('clear');
     if (e.target.id === 'speed-retry') speedSettings('get');
     for (const menu of document.querySelectorAll('.ov-menu[open]')) {

@@ -1,4 +1,4 @@
-/* The plot inspects samples and zooms; only the rail scrolls through time. */
+/* The plot inspects samples; only the rail scrolls through time. */
 .speed-tools, .speed-meta {
   display:flex; gap:5px; align-items:center; flex-wrap:wrap; color:var(--muted); font-size:12px;
   font-variant-numeric:tabular-nums;

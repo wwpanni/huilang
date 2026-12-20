@@ -1053,9 +1053,11 @@ def _page_login(pt, err=None):
 
 def _quota_view(t):
     view = billing.usage(t, human)
-    # The breakdown remains in the shared ledger and the administrator's view.
-    del view['up_h'], view['down_h']
-    view['interval'] = billing.interval()
+    policy = billing.settings()
+    # Both the initial HTML and the live quota response use this projection.
+    if not policy['show_tenant_totals']:
+        del view['up_h'], view['down_h']
+    view['interval'] = policy['interval']
     view['zone'] = clock.zone_name()
     expiry_note = '有效期：不限时' if view['expiry'] == '不限时' else '到期时间：%s（%s）' % (view['expiry'], view['zone'])
     # This is a display hint only; the exact deadline and all holds are still determined by billing.
@@ -1087,6 +1089,9 @@ def index(pt):
     for h in t.get("hy2", []):
         h["link"] = hy2_link(h)
     view = _quota_view(t)
+    # Keep empty DOM targets for live updates, without adding fields to /traffic.
+    view.setdefault('up_h', '')
+    view.setdefault('down_h', '')
     flash_msg, flash_ok = _take_flash()
     try:
         with open(os.path.join(BASE, "VERSION"), encoding="ascii") as version_file:

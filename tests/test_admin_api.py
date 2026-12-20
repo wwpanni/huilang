@@ -240,8 +240,49 @@ class AdminAPITests(unittest.TestCase):
                 self.assertEqual(counters.call_count, 8)
         self.run.assert_not_called()
 
+    def test_nic_period_uses_sampler_without_touching_speed_history_or_billing(self):
+        self.login()
+        nic = Mock(return_value={'eth0': (100, 200)})
+        archive = speed_history.History()
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.dict(self.main, _nic_meter=self.main['nic_traffic'].Meter(Path(tmp) / 'nic.json'),
+                           _speed_cache={'t': None}, _speed_history=archive, _nic_bytes=nic), \
+                patch.object(self.main['billing'], 'save', side_effect=AssertionError('billing write')), \
+                patch.object(time, 'monotonic', return_value=100) as mono, \
+                patch.object(time, 'time', return_value=int(time.time()) // 60 * 60 + 59) as wall:
+            response = self.post('nic/settings', json={'action': 'get'})
+            self.assertTrue(response.cache_control.no_store)
+            status = response.json['nicPeriod']
+            self.assertEqual(status['mode'], 'boot')
+            at = self.main['clock'].stamp(wall.return_value + 1)[11:16]
+            payload = dict(action='save', mode='daily', at=at, revision=status['revision'])
+            self.assertEqual(self.post('nic/settings', json=payload).status_code, 400)  # no sample yet
+            self.main['_speed_sample']()
+            for extra in [{'day': 1}, {'at': '24:00'}, {'revision': 'stale'}, {'mode': 'weekly', 'day': True}]:
+                self.assertEqual(self.post('nic/settings', json={**payload, **extra}).status_code, 400)
+            saved = self.post('nic/settings', json=payload).json
+            self.assertEqual(saved['netTraffic'], dict(sent=200, recv=100))
+            self.assertEqual(saved['nicPeriod']['next'], self.main['clock'].stamp(wall.return_value + 1))
+            self.assertEqual(nic.call_count, 1)
+            for i in (1, 2):
+                mono.return_value += 1
+                wall.return_value += 1
+                nic.return_value = {'eth0': (100 + 15 * i, 200 + 20 * i)}
+                self.main['_speed_sample']()
+                data = self.main['_network_snapshot']()
+                self.assertEqual(data['netTraffic'], dict(sent=20 * (i - 1), recv=15 * (i - 1)))
+                self.assertEqual(data['netIO'], dict(up=20, down=15))
+            speed = self.post('status/speed').json
+            self.assertNotIn('nicPeriod', speed)
+            self.assertEqual(len(speed['history']), 3)
+            self.assertEqual(self.post('nic/settings', json=payload).status_code, 400)
+            reset = dict(action='save', mode='boot', revision=data['nicPeriod']['revision'])
+            self.assertEqual(self.post('nic/settings', json=reset).json['netTraffic'], dict(sent=240, recv=130))
+            self.assertEqual(nic.call_count, 3)
+        self.run.assert_not_called()
+
     def test_requires_admin_and_same_origin(self):
-        paths = ['status/speed','speed/settings','tasks/list','tasks/change','fail2ban/status','fail2ban/manage','firewall/list',
+        paths = ['status/speed','speed/settings','nic/settings','tasks/list','tasks/change','fail2ban/status','fail2ban/manage','firewall/list',
                  'timezone/options','timezone/preview','timezone/change',
                  'firewall/enable/preview','firewall/enable','firewall/reconcile',
                  'update/check','update/seen','update/start','update/status',

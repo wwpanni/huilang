@@ -81,7 +81,7 @@ if [ "$1" = "uninstall" ]; then
     rm -f /etc/systemd/system/{xray,huilang-main,huilang-hysteria@,huilang-limit,huilang-limit-xray,huilang-limit-xray@,huilang-limit-hysteria@,huilang-limit-helper,huilang-limit-firewall}.service
     systemctl daemon-reload >/dev/null 2>&1 || true
     rm -rf /opt/huilang/main /opt/huilang/limit
-    rm -f /opt/huilang/billing.json
+    rm -f /opt/huilang/billing.json /opt/huilang/speed-settings.json
     rm -f /usr/local/bin/huilang
     echo -e "${GREEN}[*] Removed panel files. (xray/hysteria binaries left in place.)${NC}"
     exit 0
@@ -114,6 +114,14 @@ fi
 [ -n "$SRC" ] && [ -f "$SRC/deploy.sh" ] || { echo -e "${RED}Download/extract failed${NC}"; exit 1; }
 
 # Check new release assets before touching the running services; older tags predate the scheduler.
+if grep -q '^import speed_history$' "$SRC/app.py"; then
+    for file in speed_history.py speed_chart.js speed_chart.css; do
+        [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
+    done
+    if grep -q '^import speed_store$' "$SRC/speed_history.py" && [ ! -s "$SRC/speed_store.py" ]; then
+        echo 'Incomplete release: speed_store.py'; exit 1
+    fi
+fi
 if grep -q '^import live_speed$' "$SRC/limit/app.py"; then
     for file in limit/live_speed.py limit/speed_sources.py; do
         [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }

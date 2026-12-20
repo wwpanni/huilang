@@ -211,18 +211,9 @@ scheduleTraffic();
 const restartSpeed = (() => {
   const byId = id => document.getElementById(id);
   const valid = n => Number.isFinite(n) && n >= 0;
-  const units = ['B/s','KB/s','MB/s','GB/s','TB/s'];
-  const unit = n => Math.min(units.length - 1, Math.floor(Math.log2(Math.max(1,n)) / 10));
-  const points = [];
-  let minutes = 1, lastSample = null, received, gap = true;
+  const timeline = new SpeedChart.Timeline(P + '/speed');
+  const rate = SpeedChart.rate;
   let request, timer, staleTimer;
-
-  function rate(n) {
-    if (!valid(n)) return '—';
-    const power = unit(n);
-    if (n > 0 && n < .01) return '< 0.01 B/s';
-    return (n / 1024 ** power).toFixed(power || n % 1 ? 2 : 0) + ' ' + units[power];
-  }
 
   function display(state, label, data) {
     byId('speed-panel').dataset.state = state;
@@ -240,54 +231,22 @@ const restartSpeed = (() => {
   }
 
   function draw() {
-    // The server's monotonic seconds, not polling intervals, determine x spacing.
-    const end = lastSample === null ? 0 : lastSample + (performance.now() - received) / 1000;
-    const span = minutes * 60;
-    const visible = points.filter(p => p.sample >= end - span);
-    const peak = Math.max(1, ...visible.map(p => Math.max(p.up,p.down)));
-    const power = unit(peak), scale = 1024 ** power;
-    const top = Math.ceil(peak / scale * 2) / 2;
-    const ticks = document.querySelectorAll('.speed-axis span');
-    ticks[0].textContent = top + ' ' + units[power];
-    ticks[1].textContent = top / 2;
-    ticks[2].textContent = '0';
-    byId('speed-since').textContent = minutes + ' 分钟前';
-    for (const dir of ['up','down']) {
-      let d = '', connect = false;
-      for (const p of visible) {
-        if (p[dir] === null) { connect = false; continue; }
-        const x = 600 * (1 - (end - p.sample) / span);
-        const y = 100 * (1 - p[dir] / scale / top);
-        const xy = x.toFixed(2) + ' ' + y.toFixed(2);
-        // A zero-length, round-capped subpath shows an isolated sample as a dot.
-        d += connect && !p.gap ? 'L' + xy : 'M' + xy + 'h0';
-        connect = true;
-      }
-      byId('speed-line-' + dir).setAttribute('d', d);
-    }
+    timeline.draw(document.querySelector('.speed-plot'));
   }
 
   function missing(label) {
     clearTimeout(staleTimer);
-    gap = true;
     display(label ? 'error' : 'waiting', label || '等待采样');
     draw();
   }
 
   function accept(data, started) {
+    timeline.accept(data);
     const sample = data?.sample;
-    if (!valid(sample)) { missing(lastSample === null ? '' : '暂无数据'); return; }
+    if (!valid(sample)) { missing(timeline.points.length ? '暂无数据' : ''); return; }
     const age = (valid(data.age) ? data.age * 1000 : 0) + performance.now() - started;
     if (age >= 3000) { missing('更新中断'); return; }
-    // A cache hit must not extend freshness, duplicate a point or restore stale values.
-    if (sample === lastSample) { draw(); return; }
-    if (lastSample !== null && sample < lastSample) points.length = 0; // Server clock restarted.
     const up = valid(data.up) ? data.up : null, down = valid(data.down) ? data.down : null;
-    points.push({sample, up, down, gap:gap || sample - lastSample > 2.5});
-    while (points.length > 360 || points[0].sample < sample - 300) points.shift();
-    lastSample = sample;
-    received = performance.now() - age;
-    gap = false;
     clearTimeout(staleTimer);
     staleTimer = setTimeout(() => missing('更新中断'), Math.max(0,3000-age));
     if (up === null || down === null) display('waiting', '暂无完整数据', data);
@@ -302,10 +261,10 @@ const restartSpeed = (() => {
     const start = performance.now();
     const timeout = setTimeout(() => controller.abort(), 2500);
     try {
-      const r = await fetch(P + '/speed', {cache:'no-store',signal:controller.signal});
+      const r = await fetch(timeline.url(), {cache:'no-store',signal:controller.signal});
       if (request !== controller) return;
       if (r.redirected || r.status === 401 || r.status === 403) {
-        stop(); points.length = 0; missing('登录已失效'); return;
+        stop(); missing('登录已失效'); return;
       }
       if (!r.ok) throw Error();
       const data = await r.json();
@@ -326,7 +285,7 @@ const restartSpeed = (() => {
     clearTimeout(staleTimer);
     request?.abort();
     request = timer = null;
-    gap = true;
+    timeline.clear();
   }
 
   function resume() {
@@ -338,21 +297,12 @@ const restartSpeed = (() => {
     poll();
   }
 
-  document.addEventListener('change', e => {
-    if (e.target.id !== 'speed-range') return;
-    minutes = Number(e.target.value);
-    draw();
-  });
   document.addEventListener('visibilitychange', () => document.hidden ? stop() : resume());
   window.addEventListener('pagehide', stop);
   window.addEventListener('pageshow', e => { if (e.persisted) resume(); });
   return () => {
     // Node changes can replace the entire main element while a request is in flight.
     stop();
-    points.length = 0;
-    lastSample = null;
-    if (!byId('speed-range')) return;
-    byId('speed-range').value = minutes;
     resume();
   };
 })();

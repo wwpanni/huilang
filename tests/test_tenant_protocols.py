@@ -314,6 +314,97 @@ class TenantProtocolTests(unittest.TestCase):
         self.assertEqual(other.status_code, 403)
         self.assertFalse({'rows', 'up_h', 'down_h'} & other.json.keys())
 
+    def speed_round(self, now):
+        monitor = self.panel['_speed_monitor']
+        self.panel['_speed_once'](now + 1)
+        for future in monitor.running.values():
+            future.result(timeout=5)
+
+    def test_speed_history_never_selects_or_leases_another_tenant(self):
+        archive = self.panel['_speed_archive']
+        monitor = self.panel['_speed_monitor']
+        self.addCleanup(monitor.pool.shutdown)
+        live = self.panel['live_speed']
+        self.add('vless')
+        tenants = self.read()
+        tenants[1].update(vless=[dict(port=21002)])
+        self.save(tenants)
+        ledger = Path(self.panel['TENANTS_PATH']).read_bytes()
+        path = URL + 'speed?span=300&points=500&tid=two&action=clear&background=true'
+        clock = Mock(wraps=self.panel['time'])
+        clock.monotonic.return_value = 10
+        with patch.object(live, 'time', clock), patch.dict(self.panel, time=clock), \
+                patch.object(live.speed_sources, 'collect') as collect:
+            archive.change(dict(action='save', background=False, retention=86400))
+            self.assertEqual(self.client.get(path).json['history'], [])  # Before a single poll.
+            for query in ('span=', 'span=-1', 'span=10&points=1001', 'span=300&end=nan'):
+                self.assertEqual(self.client.get(URL + 'speed?' + query).status_code, 400)
+            self.assertEqual(self.panel['app'].test_client().get(path).status_code, 403)
+            self.assertEqual(self.client.get(path, headers={'Sec-Fetch-Site': 'cross-site'}).status_code, 403)
+            self.assertEqual(self.client.get('https://panel.example:41002/other/speed?span=300').status_code, 403)
+            self.assertEqual(self.client.get(URL + 'manage/speed?span=300').status_code, 403)
+            self.assertFalse(archive.active(10))
+            with patch.dict(self.panel, load_tenants=Mock(side_effect=AssertionError('idle ledger read'))):
+                self.speed_round(10)
+            collect.assert_not_called()
+            self.assertEqual(self.client.get(URL + 'speed?tid=two').json, live.empty())
+            for at in (11, 12):
+                clock.monotonic.return_value = at
+                collect.return_value = {('vless', '21001'): (at, at * 17, at * 3)}
+                self.speed_round(at)
+            self.assertEqual(set(monitor.streams), {'one'})
+            clock.monotonic.return_value = 14
+            window = self.client.get(path)
+            self.assertTrue(window.cache_control.no_store)
+            self.assertFalse(window.json['background'])
+            self.assertEqual(window.json['history'][-1][2:], [17, 3])
+            self.speed_round(14)
+            self.assertFalse(monitor.streams)
+            self.assertEqual(collect.call_count, 2)
+            self.assertEqual(Path(self.panel['TENANTS_PATH']).read_bytes(), ledger)
+            self.update(enabled=False)
+            self.assertEqual(self.client.get(path).json, live.empty())
+            self.assertEqual(self.client.get(URL + 'speed').json, live.empty())
+            self.assertFalse(archive.active(14))
+
+    def test_speed_history_persists_across_edits_and_restart_until_cleared(self):
+        self.add('vless')
+        live = self.panel['live_speed']
+        archive = self.panel['_speed_archive']
+        monitor = self.panel['_speed_monitor']
+        self.addCleanup(monitor.pool.shutdown)
+        clock = Mock()
+        clock.time.side_effect = lambda: 1700000000 + clock.monotonic()
+        with patch.object(live, 'time', clock), patch.object(live.speed_history, 'time', clock), \
+                patch.object(live.speed_sources, 'collect') as collect:
+            for at in (10, 11):
+                clock.monotonic.return_value = at
+                collect.return_value = {('vless', '21001'): (at, at * 7, at * 8)}
+                self.speed_round(at)
+            initial = self.client.get(URL + 'speed').json
+            self.update(runtime_epoch=1, api_port=10190)
+            clock.monotonic.return_value = 12
+            self.speed_round(12)
+            edited = self.client.get(URL + 'speed?since=' + initial['cursor']).json
+            self.assertTrue(edited['reset'])
+            self.assertEqual([row[2:] for row in edited['history']], [[None, None]])
+            path = URL + 'speed?span=300&points=500&end=' + str(initial['now_ms'])
+            self.assertEqual(self.client.get(path).json['history'][-1][2:], [7, 8])
+            archive.flush()
+            reopened = live.speed_history.Archive(archive.path, archive.config)
+            reader = live.Monitor(archive=reopened)
+            self.addCleanup(reader.pool.shutdown)
+            with patch.dict(self.panel, _speed_monitor=reader):
+                self.assertEqual(self.client.get(path).json['history'][-1][2:], [7, 8])
+                self.assertFalse(reader.streams)
+            clock.monotonic.return_value = 13
+            archive.change({'action': 'clear'})
+            self.assertEqual(self.client.get(path).json['history'], [])
+            cleared = self.client.get(URL + 'speed?since=' + edited['cursor']).json
+            self.assertTrue(cleared['reset'])
+            self.assertEqual(cleared['history'], [])
+            self.assertNotEqual(cleared['generation'], edited['generation'])
+
     def test_speed_scope_and_metering_are_independent(self):
         for kind in PORTS:
             self.add(kind)
@@ -327,8 +418,10 @@ class TenantProtocolTests(unittest.TestCase):
         clock = Mock()
         clock.monotonic.return_value = 25
         with patch.object(live, 'time', clock), patch.object(live.speed_sources, 'collect') as collect:
+            self.assertEqual(self.client.get(URL + 'speed').json, live.empty())
+            collect.assert_not_called()
             collect.return_value = {('vless', '21001'): (25, 10, 20), ('hy2', h['id']): (25, 0, 10)}
-            self.assertIsNone(self.client.get(URL + 'speed').json['up'])
+            self.speed_round(25)
             xray, vless, hy2 = collect.call_args.args
             self.assertEqual(xray.address, '127.0.0.1:10186')
             self.assertEqual(vless, (('21001', 'tone-v21001', 'tone-vless-21001'),))
@@ -336,31 +429,136 @@ class TenantProtocolTests(unittest.TestCase):
             clock.monotonic.return_value = 26
             collect.return_value = {('vless', '21001'): (26, 15, 25), ('hy2', h['id']): (26, 20, 45),
                                     ('vless', '21002'): (26, 9999, 9999)}
+            self.speed_round(26)
             r = self.client.get(URL + 'speed?tid=two&port=21002')
             self.assertTrue(r.cache_control.no_store)
             self.assertEqual((r.json['up'], r.json['down']), (25, 40))
             self.assertEqual(r.json['rows'], dict(vless={'21001': dict(up=5, down=5)},
                                                   hy2={h['id']: dict(up=20, down=35)}))
-            for private in (h['secret'], h['listen'], t['vless'][0]['uuid'], '21002'):
+            self.assertEqual([row[2:] for row in r.json['history']], [[None, None], [25, 40]])
+            self.assertTrue(r.json['reset'])
+            for private in (h['secret'], h['listen'], t['vless'][0]['uuid'], '"21002"'):
                 self.assertNotIn(private, r.get_data(as_text=True))
             self.assertEqual(self.client.get(URL + 'speed').json, r.json)
+            cursor = r.json['cursor']
+            self.assertEqual(self.client.get(URL + 'speed?since=' + cursor).json['history'], [])
             self.assertEqual(collect.call_count, 2)
+            clock.monotonic.return_value = 27
+            collect.return_value = {('vless', '21001'): (27, 17, 28), ('hy2', h['id']): (27, 22, 47)}
+            self.speed_round(27)
+            delta = self.client.get(URL + 'speed?since=' + cursor).json
+            self.assertFalse(delta['reset'])
+            self.assertEqual([row[2:] for row in delta['history']], [[4, 5]])
             self.assertEqual(path.read_bytes(), ledger)
             self.update(exhausted=True)
-            self.assertIsNone(self.client.get(URL + 'speed').json['sample'])
-            self.assertEqual(collect.call_count, 2)
+            self.assertEqual(self.client.get(URL + 'speed').json, live.empty())
+            self.speed_round(27)
+            self.assertEqual(collect.call_count, 3)
+            self.assertFalse(self.panel['_speed_monitor'].streams)
+
+    def test_speed_window_survives_six_minutes_of_billing_without_viewers(self):
+        self.add('vless')
+        self.update(quota_bytes=100000)
+        live = self.panel['live_speed']
+        self.addCleanup(self.panel['_speed_monitor'].pool.shutdown)
+        clock = Mock()
+        with patch.object(live, 'time', clock), patch.object(live.speed_sources, 'collect') as collect, \
+                patch.dict(self.panel, _recover_runtime=Mock(), _read_counters=Mock()) as panel:
+            for at in range(1, 362):
+                clock.monotonic.return_value = at
+                collect.return_value = {('vless', '21001'): (at, at * 2, at * 7)}
+                self.speed_round(at)
+                if at % 5 == 0:
+                    panel['_read_counters'].return_value = ({'tone-v21001': dict(up=at * 2, down=at * 7)}, {})
+                    panel['_collect_once']()
+            # No requests during the above rounds. The first viewer gets the
+            # complete window, while the ledger only includes the 72 billable ticks.
+            data = self.client.get(URL + 'speed').json
+            self.assertEqual([data['now_ms'] - p[0] for p in data['history']], list(range(300000, -1, -1000)))
+            self.assertTrue(all(p[2:] == [2, 7] for p in data['history']))
+            self.assertEqual(data['rows']['vless']['21001'], dict(up=2, down=7))
+            self.assertEqual(collect.call_count, 361)
+            reads = panel['_read_counters'].call_args_list
+            self.assertEqual(sum(call.args[0]['id'] == 'one' for call in reads), 72)
+            tenant = self.read()[0]
+            self.assertEqual((tenant['used_up'], tenant['used_down']), (1 + 360 * 2, 2 + 360 * 7))
+
+    def test_speed_sources_are_reconciled_without_requests_and_never_share_history(self):
+        self.add('vless')
+        tenants = self.read()
+        tenants[1].update(vless=[dict(port=21002)])
+        self.save(tenants)
+        live = self.panel['live_speed']
+        monitor = self.panel['_speed_monitor']
+        self.addCleanup(monitor.pool.shutdown)
+        clock = Mock()
+
+        def counters(_, vless, hy2):
+            at = clock.monotonic()
+            key = vless[0][0]
+            rate = 3 if key == '21001' else 1000
+            return {('vless', key): (at, at * rate, 0)}
+
+        with patch.object(live, 'time', clock), patch.object(live.speed_sources, 'collect', side_effect=counters) as collect:
+            for at in (10, 11, 12):
+                clock.monotonic.return_value = at
+                self.speed_round(at)
+            self.assertEqual(collect.call_count, 6)
+            self.assertEqual(set(monitor.streams), {'one', 'two'})
+            foreign = monitor.snapshot('two', self.panel['_speed_spec'](tenants[1]))
+            self.assertEqual(foreign['up'], 1000)
+            r = self.client.get(URL + 'speed?since=' + foreign['cursor']).json
+            self.assertTrue(r['reset'])
+            self.assertEqual([row[2:] for row in r['history']], [[None, None], [3, 0], [3, 0]])
+            window = self.client.get(URL + 'speed?span=300&tid=two&port=21002').json
+            self.assertEqual([row[2:] for row in window['history']], [[None, None], [3, 0], [3, 0]])
+            for at, edit in enumerate((dict(api_port=10190), dict(meter_epoch=1), dict(runtime_epoch=2)), 13):
+                self.update(**edit)
+                self.assertEqual(self.client.get(URL + 'speed').json, live.empty())
+                clock.monotonic.return_value = at
+                self.speed_round(at)
+                r = self.client.get(URL + 'speed?since=' + r['cursor']).json
+                self.assertTrue(r['reset'])
+                self.assertEqual([row[2:] for row in r['history']], [[None, None]])
+            self.save(self.read()[1:])
+            self.speed_round(15)
+            self.assertEqual(set(monitor.streams), {'two'})
+            self.assertEqual(self.client.get(URL + 'speed').status_code, 403)
+
+    def test_speed_loop_retries_and_keeps_rounds_bounded(self):
+        clock = self.panel['time'] = Mock()
+        clock.monotonic.side_effect = [10, 10.2, 11, 12.25]
+        clock.sleep.side_effect = [None, StopIteration]
+        poll = self.panel['_speed_once'] = Mock(side_effect=[OSError(), None])
+        with self.assertLogs(self.panel['app'].logger, 'WARNING'), self.assertRaises(StopIteration):
+            self.panel['_speed_collector']()
+        self.assertEqual([call.args[0] for call in poll.call_args_list], [11, 12])
+        self.assertAlmostEqual(clock.sleep.call_args_list[0].args[0], .8)
+        self.assertEqual(clock.sleep.call_args_list[1].args[0], 0)
 
     def test_speed_denied_or_paused_before_collecting(self):
         live = self.panel['live_speed']
+        self.addCleanup(self.panel['_speed_monitor'].pool.shutdown)
         with patch.object(live.speed_sources, 'collect') as collect:
+            self.speed_round(live.time.monotonic())
             self.assertEqual(self.client.get(URL + 'speed').json, live.empty())
             self.add('vless')
             for url, headers in [(URL, {'Sec-Fetch-Site': 'cross-site'}), (URL, {'Origin': 'https://other.example'}),
                                  (URL + 'manage/', {}), ('https://panel.example:41002/other/', {})]:
                 self.assertEqual(self.client.get(url + 'speed', headers=headers).status_code, 403)
             self.update(enabled=False)
+            self.speed_round(live.time.monotonic())
             self.assertEqual(self.client.get(URL + 'speed').json, live.empty())
             self.update(enabled=True, expires_at=1)
+            self.speed_round(live.time.monotonic())
+            self.assertEqual(self.client.get(URL + 'speed').json, live.empty())
+            self.update(expires_at=0)
+            (Path(self.panel['BASE']) / '.paused').touch()
+            self.speed_round(live.time.monotonic())
+            self.assertEqual(self.client.get(URL + 'speed').json, live.empty())
+            (Path(self.panel['BASE']) / '.paused').unlink()
+            self.update(vless=[dict(port=21001, enabled=False)])
+            self.speed_round(live.time.monotonic())
             self.assertEqual(self.client.get(URL + 'speed').json, live.empty())
             self.client.get(URL + 'logout')
             self.assertEqual(self.client.get(URL + 'speed').status_code, 403)
@@ -369,10 +567,12 @@ class TenantProtocolTests(unittest.TestCase):
     def test_speed_discards_response_after_concurrent_change(self):
         self.add('vless')
         def change(*_):
-            self.update(runtime_epoch=20)
-            return {'up': 123, 'down': 456}
+            self.update(runtime_epoch=self.read()[0].get('runtime_epoch', 0) + 1)
+            return {'up': 123, 'down': 456, 'history': [[1, 'time', 123, 456]]}
         with patch.object(self.panel['_speed_monitor'], 'snapshot', side_effect=change):
-            self.assertIsNone(self.client.get(URL + 'speed').json['up'])
+            self.assertEqual(self.client.get(URL + 'speed').json, self.panel['live_speed'].empty())
+        with patch.object(self.panel['_speed_monitor'], 'window', side_effect=change):
+            self.assertEqual(self.client.get(URL + 'speed?span=300').json, self.panel['live_speed'].empty())
 
     def test_quota_uses_tenant_totals_not_current_nodes(self):
         for kind in PORTS:

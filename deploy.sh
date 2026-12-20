@@ -388,7 +388,8 @@ PYEOF
 install -m 0644 "$SCRIPT_DIR/mobile.css" "$SCRIPT_DIR/sidebar.js" "$SCRIPT_DIR/admin.js" "$SCRIPT_DIR/admin.html" \
     "$SCRIPT_DIR/subscriptions.js" "$SCRIPT_DIR/subscriptions.html" "$DEST/"
 install -m 0644 "$SCRIPT_DIR"/{login.html,theme.js,brand.svg,ui.css,console.css,navigation.html,navigation.css} \
-    "$SCRIPT_DIR"/{overview.html,overview.js,overview.css,lists.js,lists.css,ops.css} "$DEST/"
+    "$SCRIPT_DIR"/{overview.html,overview.js,overview.css,lists.js,lists.css,ops.css,speed_chart.js,speed_chart.css} "$DEST/"
+install -m 0600 "$SCRIPT_DIR"/{speed_history.py,speed_store.py} "$DEST/"
 install -m 0600 "$SCRIPT_DIR/limit/VERSION" "$SCRIPT_DIR/panel_update.py" "$DEST/"
 install -m 0600 "$SCRIPT_DIR/huilang_time.py" "$SCRIPT_DIR/timezone_admin.py" "$SCRIPT_DIR/geo_update.py" "$DEST/"
 install -m 0600 "$SCRIPT_DIR/geo_cn.py" "$SCRIPT_DIR/cn_areas.csv" "$SCRIPT_DIR/AreaCity-LICENSE.txt" "$DEST/"
@@ -401,7 +402,8 @@ install -m 0600 "$SCRIPT_DIR/fail2ban_admin.py" "$SCRIPT_DIR/panel_tasks.py" \
     "$SCRIPT_DIR/disk_admin.py" "$SCRIPT_DIR/login_retention.py" \
     "$SCRIPT_DIR/access_log.py" "$SCRIPT_DIR/limit_firewall.py" "$SCRIPT_DIR/node_firewall.py" "$SCRIPT_DIR/ufw_setup.py" \
     "$SCRIPT_DIR/subscriptions.py" "$SCRIPT_DIR/billing.py" "$DEST/"
-# Both panels share only the collection interval. Preserve it on upgrades.
+# Public policy only. Speed monitoring defaults are independent of billing;
+# neither policy nor the two private history databases are replaced on upgrade.
 if [ ! -e /opt/huilang/billing.json ]; then
     python3 -I - "$DEST" <<'BILLING_INIT'
 import sys

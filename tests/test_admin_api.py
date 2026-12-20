@@ -9,6 +9,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import Mock, mock_open, patch
 
+import speed_history
+
 
 ROOT = Path(__file__).resolve().parents[1]
 ORIGIN = 'https://panel.example:15432'
@@ -99,22 +101,34 @@ class AdminAPITests(unittest.TestCase):
         counters = Mock(side_effect=[{'eth0': (100, 200), 'eth1': (20, 10)},
                                      {'eth0': (300, 250), 'eth1': (70, 35)},
                                      {'eth0': (300, 250), 'eth1': (70, 35)}])
-        with patch.dict(self.main, _speed_cache={'t': None}, _nic_bytes=counters,
+        with patch.dict(self.main, _speed_cache={'t': None}, _speed_history=speed_history.History(), _nic_bytes=counters,
                         gather_status=Mock(side_effect=AssertionError('heavy probe'))), \
                 patch.object(time, 'monotonic', return_value=100) as now:
             previous = self.main['_prev_status'].copy()
+            self.assertEqual(self.post('status/speed').json['history'], [])
+            counters.assert_not_called()
+            self.main['_speed_sample']()
             first = self.post('status/speed')
             self.assertTrue(first.cache_control.no_store)
-            self.assertEqual(first.json, dict(ok=True, sample_ms=100000, age_ms=0,
-                                              netIO=dict(up=None, down=None)))
+            self.assertEqual(first.json['netIO'], dict(up=None, down=None))
+            self.assertEqual(first.json['history'][0][2:], [None, None])
             now.return_value += 1.25
-            self.assertEqual(self.post('status/speed').json,
-                             dict(ok=True, sample_ms=101250, age_ms=0, netIO=dict(up=60, down=200)))
+            self.main['_speed_sample']()
             now.return_value += .25
-            self.assertEqual(self.post('status/speed').json,
-                             dict(ok=True, sample_ms=101250, age_ms=250, netIO=dict(up=60, down=200)))
+            result = self.post('status/speed', query_string={'since': first.json['cursor']}).json
+            self.assertEqual((result['sample_ms'], result['age_ms']), (101250, 250))
+            self.assertEqual(result['netIO'], dict(up=60, down=200))
+            self.assertFalse(result['reset'])
+            self.assertEqual(len(result['history']), 1)
+            self.assertEqual(result['history'][0][2:], [60, 200])
+            self.assertEqual(self.main['_network_snapshot']()['netTraffic'], dict(sent=285, recv=370))
             now.return_value += .75
+            self.main['_speed_sample']()
             self.assertEqual(self.post('status/speed').json['netIO'], dict(up=0, down=0))
+            now.return_value += 4
+            stale = self.post('status/speed').json
+            self.assertEqual(stale['netIO'], dict(up=None, down=None))
+            self.assertEqual(len(stale['history']), 3)
             self.assertEqual(counters.call_count, 3)
             self.assertEqual(previous, self.main['_prev_status'])
             self.run.assert_not_called()
@@ -128,17 +142,18 @@ class AdminAPITests(unittest.TestCase):
             (24, {}, None),  # failed read
             (25, {'a': (50000, 70000)}, None),
             (26, {'a': (50005, 70006)}, (6, 5)),
-            (90, {'a': (90000, 80000)}, None),  # inactive dashboard
+            (90, {'a': (90000, 80000)}, None),  # collector paused
             (1, {'a': (90001, 80001)}, None),  # clock reset
             (2, {'a': (90003, 80004)}, (3, 2)),
         ]
-        with patch.dict(self.main, _speed_cache={'t': None}, _nic_bytes=Mock()), \
+        with patch.dict(self.main, _speed_cache={'t': None}, _speed_history=speed_history.History(), _nic_bytes=Mock()), \
                 patch.object(time, 'monotonic') as now:
             for t, snapshot, expected in series:
                 now.return_value = t
                 self.main['_nic_bytes'].return_value = snapshot
                 up, down = expected or (None, None)
-                self.assertEqual(self.main['_speed_sample']()['netIO'], dict(up=up, down=down), t)
+                self.main['_speed_sample']()
+                self.assertEqual(self.main['_network_snapshot']()['netIO'], dict(up=up, down=down), t)
 
     def test_dashboard_speed_simultaneous_tabs_share_one_sample(self):
         barrier = threading.Barrier(6, timeout=5)
@@ -146,14 +161,34 @@ class AdminAPITests(unittest.TestCase):
 
         def sample(_):
             barrier.wait()
-            return self.main['_speed_sample']()
+            return self.main['_network_snapshot'](include_history=True)
 
         with patch.dict(self.main, _speed_cache={'t': 10, 'nic': {'eth0': (30, 50)}},
-                        _nic_bytes=counters), patch.object(time, 'monotonic', return_value=11), \
+                        _speed_history=speed_history.History(), _nic_bytes=counters), \
+                patch.object(time, 'monotonic', return_value=11), \
                 ThreadPoolExecutor(max_workers=6) as pool:
+            self.main['_speed_sample']()
             results = list(pool.map(sample, range(6)))
             counters.assert_called_once_with()
-            self.assertEqual(results, [dict(sample_ms=11000, age_ms=0, netIO=dict(up=30, down=20))] * 6)
+            self.assertEqual(results, [results[0]] * 6)
+            self.assertEqual(results[0]['netIO'], dict(up=30, down=20))
+            self.assertEqual(results[0]['history'][0][2:], [30, 20])
+
+    def test_dashboard_history_after_six_minutes_without_clients(self):
+        self.login()
+        ticks = iter(range(1, 362))
+        def advance(delay):
+            self.assertEqual(delay, 1)
+            now.return_value = next(ticks)
+
+        with patch.dict(self.main, _speed_cache={'t': None}, _speed_history=speed_history.History(),
+                        _nic_bytes=lambda: {'eth0': (now.return_value * 50, now.return_value * 5)}), \
+                patch.object(time, 'monotonic', return_value=0) as now, patch.object(time, 'sleep', advance):
+            with self.assertRaises(StopIteration):
+                self.main['_speed_loop']()
+            points = self.post('status/speed').json['history']
+            self.assertEqual([p[0] for p in points], list(range(61000, 361001, 1000)))
+            self.assertTrue(all(p[2:] == [5, 50] for p in points))
 
     def test_dashboard_skips_loopback_and_rejects_incomplete_nic_snapshot(self):
         sample = ('header\nheader\n  lo: 999 0 0 0 0 0 0 0 999\n'
@@ -163,8 +198,51 @@ class AdminAPITests(unittest.TestCase):
                 self.assertEqual(self.main['_nic_bytes'](), expected)
                 read.assert_called_once_with('/proc/net/dev')
 
+    def test_speed_settings_history_and_demand_do_not_touch_billing(self):
+        self.login()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = speed_history.Archive(root / 'main.sqlite3', root / 'speed-settings.json')
+            history = archive.history('nic')
+            counters = Mock(side_effect=lambda: {'eth0': (now.return_value * 50, now.return_value * 5)})
+            with patch.dict(self.main, _speed_archive=archive, _speed_history=history, _nic_bytes=counters,
+                            LIMIT_DATA_DIR=str(root), _speed_cache={'t': None}), \
+                    patch.object(self.main['billing'], 'save', side_effect=AssertionError('billing write')), \
+                    patch.object(time, 'monotonic', return_value=100) as now:
+                get = self.post('speed/settings', json={'action': 'get'})
+                self.assertTrue(get.cache_control.no_store)
+                self.assertEqual((get.json['retention'], get.json['background'], get.json['bytes']), (86400, True, 0))
+                for data in [dict(action='clear', stream='other'), dict(action='save', retention=30, background=True),
+                             dict(action='save', retention=300, background=0), dict(action='save', retention='300', background=False)]:
+                    self.assertEqual(self.post('speed/settings', json=data).status_code, 400)
+                self.assertFalse(archive.config.exists())
+                result = self.post('speed/settings', json=dict(action='save', retention=1800, background=False))
+                self.assertEqual((result.json['retention'], result.json['background']), (1800, False))
+                for query in [dict(span=9), dict(span=605000), dict(span='10', points=1001), dict(span=300, end='nan')]:
+                    self.assertEqual(self.post('status/speed', query_string=query).status_code, 400)
+                self.assertEqual(self.post('status/speed?span=86400').json['retention'], 1800)
+                self.assertFalse(archive.active(100))
+                self.post('status/speed')
+                self.assertTrue(archive.active(100))
+                ticks = iter(range(101, 108))
+                with patch.object(time, 'sleep', side_effect=lambda delay: setattr(now, 'return_value', next(ticks))):
+                    with self.assertRaises(StopIteration):
+                        self.main['_speed_loop']()
+                self.assertEqual(counters.call_count, 4)
+                self.assertIsNone(self.main['_speed_cache']['t'])
+                archive.flush()
+                self.assertGreater(self.post('speed/settings', json={'action':'get'}).json['bytes'], 0)
+                before = self.post('status/speed?span=300').json
+                self.assertEqual([row[2:] for row in before['history']], [[None, None]] + [[5, 50]] * 3)
+                self.assertTrue(self.post('speed/settings', json={'action':'clear'}).json['ok'])
+                after = self.post('status/speed?span=300').json
+                self.assertNotEqual(before['generation'], after['generation'])
+                self.assertFalse(after['history'])
+                self.assertFalse(archive.active(107))
+        self.run.assert_not_called()
+
     def test_requires_admin_and_same_origin(self):
-        paths = ['status/speed','tasks/list','tasks/change','fail2ban/status','fail2ban/manage','firewall/list',
+        paths = ['status/speed','speed/settings','tasks/list','tasks/change','fail2ban/status','fail2ban/manage','firewall/list',
                  'timezone/options','timezone/preview','timezone/change',
                  'firewall/enable/preview','firewall/enable','firewall/reconcile',
                  'update/check','update/seen','update/start','update/status',

@@ -5,7 +5,7 @@
   'cpu':'M6 5h12q1 0 1 1v12q0 1-1 1H6q-1 0-1-1V6q0-1 1-1ZM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
   'mem':'M3 6h18v11H3zM7 10v3m5-3v3m5-3v3M7 17v2m5-2v2m5-2v2',
   'disk':'M3 14 5 5h14l2 9v4q0 2-2 2H5q-2 0-2-2zM3 14h18M7 17h.5m3 0h.5',
-  'connections':'M2.5 9.2Q12 1 21.5 9.2M5.7 12.8q6.3-5.5 12.6 0M9 16q3-2.6 6 0M12 19h.1',
+  'traffic':'M7 3v18M2 8l5-5 5 5m5 13V3m-5 13 5 5 5-5',
   'xray':'M12 2 2.5 7.3v9.4L12 22l9.5-5.3V7.3ZM2.5 7.3 12 13l9.5-5.7M12 13v9',
   'hy2':'M14 2 4 14h7l-1 8 10-12h-7z',
   'ufw':'M2 5h20v14H2zM2 9.7h20M2 14.4h20M8 5v4.7m8-4.7v4.7m-4 0v4.7m-4 0V19m8-4.6V19',
@@ -16,31 +16,41 @@
 {%- endmacro %}
 
 {% macro ov_trend(prefix) -%}
-<section class="ov-card ov-trend" aria-label="当前会话网卡速率">
+<section class="ov-card ov-trend" aria-label="服务器网卡速率">
   <div class="ov-head">
-    <h2>{{ '实时网速' if prefix == 'sv' else '当前会话网速' }} <small class="ov-cadence">等待采样</small></h2>
-    <select class="ov-range" aria-label="网速趋势时间范围">
-      {% for minutes in (1, 3, 5) %}<option value="{{ minutes }}" {% if minutes == 5 %}selected{% endif %}>最近 {{ minutes }} 分钟</option>{% endfor %}
-    </select>
+    <h2>{{ '实时网速' if prefix == 'sv' else '网卡实时网速' }} <small class="ov-cadence">等待采样</small></h2>
+    <div class="speed-tools" role="group" aria-label="网速图表缩放">
+      <span class="speed-window">—</span>
+      <button type="button" data-speed="out" aria-label="缩小网速图表" disabled>−</button>
+      <button type="button" data-speed="in" aria-label="放大网速图表" disabled>+</button>
+      <button type="button" data-speed="reset" title="重置范围并回到实时" disabled>重置</button>
+    </div>
   </div>
   <div class="ov-speeds">
     <span>下载 <strong id="{{ prefix }}-net-down">—</strong></span>
     <span>上传 <strong id="{{ prefix }}-net-up">—</strong></span>
   </div>
-  <div class="ov-chart" role="img" aria-label="等待网卡采样">
-    <div class="ov-y"></div>
+  <div class="ov-chart">
+    <div class="ov-y" aria-hidden="true"></div>
+    <div class="speed-scope" tabindex="0" role="group" aria-label="网卡网速，左右方向键查看采样">
     <svg class="ov-lines" viewBox="0 0 640 160" preserveAspectRatio="none" aria-hidden="true">
       {% for direction in ('down','up') %}
       <defs><linearGradient id="{{ prefix }}-area-{{ direction }}" x1="0" y1="0" x2="0" y2="1">
         <stop offset="0" stop-color="currentColor" stop-opacity=".19"/><stop offset="1" stop-color="currentColor" stop-opacity=".015"/>
       </linearGradient></defs>
-      <path class="ov-fill" fill="url(#{{ prefix }}-area-{{ direction }})"/>
-      <path class="ov-stroke" vector-effect="non-scaling-stroke" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4"/>
+      <path class="ov-fill" data-fill="{{ direction }}" fill="url(#{{ prefix }}-area-{{ direction }})"/>
+      <path class="ov-stroke" data-rate="{{ direction }}" vector-effect="non-scaling-stroke" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4"/>
       {% endfor %}
     </svg>
+    </div>
     <div class="ov-x"></div>
     <div class="ov-empty">等待网卡采样…</div>
   </div>
+  <div class="speed-meta">
+    <span class="speed-detail">服务器时间</span><span class="speed-retention"></span>
+    <span class="speed-guide">滚轮或双指缩放，拖动平移</span>
+  </div>
+  <div class="speed-notice" role="status"></div>
 </section>
 {%- endmacro %}
 
@@ -80,11 +90,10 @@
       </svg>
     </div>
     {% endfor %}
-    <div class="ov-card ov-stat">
-      <div class="ov-row">{{ ov_icon('connections',17) }}当前连接</div>
-      <strong id="ov-connections">—</strong>
-      <small>TCP <span id="sv-tcp">—</span> · UDP <span id="sv-udp">—</span></small>
-      <div class="ov-stat-graphic" id="ov-bars" aria-hidden="true"></div>
+    <div class="ov-card ov-stat ov-nic">
+      <div class="ov-row">{{ ov_icon('traffic',17) }}网卡总流量 <span>自开机</span></div>
+      <strong id="sv-nic-total">—</strong>
+      <small><span title="累计上传">↑ <b id="sv-nic-up">—</b></span><span title="累计下载">↓ <b id="sv-nic-down">—</b></span></small>
     </div>
   </div>
 
@@ -132,7 +141,7 @@
       <div id="g-swap">Swap <b id="g-swap-t">—</b><strong id="g-swap-sub">—</strong></div>
       <div>负载 · 1 / 5 / 15 分钟<strong id="sv-load">—</strong></div>
       <div>主面板用户流量 · <a href="#billing" class="ov-link">流量统计</a><strong id="sv-total">—</strong>↑ <span id="sv-tot-up">—</span> · ↓ <span id="sv-tot-down">—</span></div>
-      <div>网卡总流量 · 自开机<strong>↑ <span id="sv-nic-up">—</span> · ↓ <span id="sv-nic-down">—</span></strong></div>
+      <div>当前连接<strong id="ov-connections">—</strong>TCP <span id="sv-tcp">—</span> · UDP <span id="sv-udp">—</span></div>
     </div>
   </details>
 </section>
@@ -158,6 +167,30 @@
       <p>流量合计 = 上传 + 下载。租户的所有节点共用一个配额，网卡流量不计入配额。<a class="ov-link" href="#tenants">调整租户配额</a></p>
     </form>
   </div>
+  <form id="speed-settings" class="ov-card" aria-labelledby="speed-settings-title" method="post">
+    <div class="ov-head">
+      <h2 id="speed-settings-title">实时网速设置</h2>
+      <span id="speed-storage">历史占用 —</span>
+    </div>
+    <div class="speed-policy">
+      <label class="speed-switch" for="speed-background">
+        后台采集<input type="checkbox" role="switch" id="speed-background" aria-describedby="speed-policy-help" disabled>
+      </label>
+      <label for="speed-retention">历史保留时长
+        <select id="speed-retention" disabled>
+          {% for seconds, text in [(300,'5 分钟'), (1800,'30 分钟'), (3600,'1 小时'), (10800,'3 小时'), (21600,'6 小时'), (43200,'12 小时'), (86400,'1 天（默认）'), (259200,'3 天'), (604800,'7 天')] %}
+          <option value="{{ seconds }}"{% if seconds == 86400 %} selected{% endif %}>{{ text }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <button type="submit" class="ov-btn ov-primary" id="speed-save" disabled>保存网速设置</button>
+      <button type="button" class="ov-btn" id="speed-clear" disabled>清空网速历史</button>
+    </div>
+    <p id="speed-policy-help">适用于服务器网卡和所有租户。开启后，即使无人查看也会持续采集。关闭后，只在有人查看时采集，最后一位查看者离开约 4 秒后暂停。</p>
+    <p>缩短保留时间会删除超期记录。网速设置和清空历史均不影响计费、已用流量或配额。</p>
+    <div id="speed-settings-status" role="status">正在读取设置…</div>
+    <button type="button" id="speed-retry" class="ov-link" hidden>重新读取</button>
+  </form>
   <section class="ov-card ov-ranking">
     <div class="ov-head"><h2>用户流量排行</h2><span>主面板 · 前 10 名</span></div>
     <div class="ov-rank ov-labels" id="ov-rank-head" hidden><span>用户</span><span>上传</span><span>下载</span><span>合计</span></div>

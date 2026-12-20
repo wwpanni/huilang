@@ -1,5 +1,5 @@
 // The page body is replaced after form submissions. Look up current elements
-// on each render; retain only the short, in-memory history across updates.
+// on each render; share one live timeline between the two dashboard routes.
 function setGauge(id, pct, text) {
   const card = $(id);
   if (!card) return;
@@ -12,7 +12,8 @@ function setGauge(id, pct, text) {
 }
 
 const overview = (() => {
-  const history = [], connections = [];
+  const speedOptions = {method:'POST', headers:adminHeaders};
+  const timeline = new SpeedChart.Timeline(APIBASE + 'status/speed', speedOptions);
   let pending, serverDate, sawActiveXray = false;
   const valid = value => Number.isFinite(value) && value >= 0;
   const bytes = value => valid(value) ? fmtB(value) : '—';
@@ -23,58 +24,32 @@ const overview = (() => {
     setT('ov-connections', count ?? '—');
     setT('sv-tcp', data.tcpCount ?? '—');
     setT('sv-udp', data.udpCount ?? '—');
-    connections.push(count);
-    if (connections.length > 15) connections.shift();
-    const counts = connections.filter(valid);
-    const peak = Math.max(1, ...counts);
-    $('ov-bars').replaceChildren(...counts.map(n => {
-      const bar = document.createElement('i');
-      bar.style.height = n / peak * 100 + '%';
-      return bar;
-    }));
   }
 
   // Keep one request in flight for both dashboard routes. The slower /status
   // response must never overwrite these values or insert extra data points.
   const monitoring = () => !document.hidden && (!$('sys-status').hidden || !$('billing-panel').hidden);
-  let timer, inFlight, lastSample, current, caption = '等待采样';
+  let timer, inFlight, current, caption = '等待采样';
 
   function showSpeed() {
     for (const prefix of ['sv', 'ov-bill']) {
-      setT(prefix + '-net-up', current ? fmtB(current.up) + '/s' : '—');
-      setT(prefix + '-net-down', current ? fmtB(current.down) + '/s' : '—');
+      setT(prefix + '-net-up', SpeedChart.rate(current?.up));
+      setT(prefix + '-net-down', SpeedChart.rate(current?.down));
     }
     for (const card of document.querySelectorAll('.ov-trend')) {
       if (card.closest('.ov-page').hidden) continue;
       card.querySelector('.ov-cadence').textContent = caption;
-      drawChart(card);
+      timeline.draw(card.querySelector('.ov-chart'));
     }
   }
 
   function acceptSpeed(data, started) {
-    const {sample_ms:sample, age_ms:age, netIO} = data;
-    const received = performance.now();
-    if (!data.ok || !valid(sample) || !valid(age) || received - started + age > 2000) throw Error();
-    if (sample === lastSample) {
-      // Do not extend a cached reading's lifetime or draw the same point twice.
-      if (current && received - current.at > 2000) throw Error();
-      return;
-    }
-    const delta = sample - lastSample;
-    lastSample = sample;
-    if (delta < 0 || !valid(netIO?.up) || !valid(netIO?.down)) {
-      current = null;
-      caption = '等待采样';
-      return;
-    }
-    // Measure spacing on the server's monotonic clock, not by browser ticks.
-    // Anchor each new segment locally; a cached sample predates its receipt.
-    const join = !!current && delta <= 1800 && received - current.at <= 2500;
-    const at = join ? Math.min(current.at + delta, received - age) : received - age;
-    current = {at, up:netIO.up, down:netIO.down, join};
-    caption = '网卡 · 约 1 秒';
-    history.push(current);
-    while (history.length > 380 || history[0].at < received - 300000) history.shift();
+    if (!data.ok) throw Error();
+    timeline.accept(data);
+    const {age_ms:age, netIO} = data;
+    if (valid(age) && performance.now() - started + age > 2500) throw Error();
+    current = valid(netIO?.up) && valid(netIO?.down) ? netIO : null;
+    caption = current ? '网卡 · 约 1 秒' : '等待采样';
   }
 
   async function pollSpeed() {
@@ -83,9 +58,11 @@ const overview = (() => {
     const controller = inFlight = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 1900);
     try {
-      const response = await fetch(APIBASE + 'status/speed', {
-        method:'POST', headers:adminHeaders, signal:controller.signal, cache:'no-store'
+      const response = await fetch(timeline.url(), {
+        ...speedOptions, signal:controller.signal, cache:'no-store'
       });
+      if (controller !== inFlight) return;
+      if (response.redirected || response.status === 401 || response.status === 403) timeline.clear();
       if (!response.ok || response.redirected) throw Error();
       const data = await response.json();
       if (controller === inFlight && monitoring()) acceptSpeed(data, started);
@@ -106,6 +83,7 @@ const overview = (() => {
   function stopSpeed() {
     clearInterval(timer);
     inFlight?.abort();
+    timeline.clear();
     timer = inFlight = current = null;
     caption = '等待采样';
   }
@@ -122,43 +100,74 @@ const overview = (() => {
   window.addEventListener('pagehide', stopSpeed);
   window.addEventListener('pageshow', syncSpeed);
 
-  function drawChart(card) {
-    const chart = card.querySelector('.ov-chart');
-    const minutes = Number(card.querySelector('.ov-range').value);
-    const span = minutes * 60000;
-    const end = performance.now();
-    const points = history.filter(p => end - p.at <= span);
-    const peak = Math.max(0, ...points.map(p => Math.max(p.up, p.down)));
-    const power = Math.min(4, Math.floor(Math.log(Math.max(peak, 1)) / Math.log(1024)));
-    const unit = ['B','KB','MB','GB','TB'][power] + '/s';
-    const step = Math.max(.1, Math.ceil(peak / 1024 ** power * 2.5) / 10);
-    const ceiling = step * 4 * 1024 ** power;
-    const ticks = Array.from({length:5}, (_, i) => +(step * (4 - i)).toFixed(1));
-    const labels = [minutes + ' 分钟前', '现在'];
-    for (const [axis, values] of [['.ov-y', ticks], ['.ov-x', labels]]) {
-      chart.querySelector(axis).replaceChildren(...values.map(value => element('span', value)));
+  // This form updates only the speed archive. Never submit it through the
+  // billing form handler, which replaces the panel and reloads quota data.
+  let sizeRefresh;
+  function scheduleSizeRefresh(delay) {
+    clearTimeout(sizeRefresh);
+    sizeRefresh = setTimeout(async () => {
+      const form = $('speed-settings');
+      if (!form || $('billing-panel').hidden || document.hidden) return;
+      if (form.dataset.busy) return;
+      // The two writers reclaim space asynchronously. Refresh only the size,
+      // not the controls, so editing a selection is safe during a refresh.
+      const saved = form.dataset.revision;
+      try {
+        const result = await adminRequest('speed/settings', {action:'get'});
+        if (form.isConnected && !form.dataset.busy && form.dataset.revision === saved)
+          setT('speed-storage', '历史占用 ' + bytes(result.bytes));
+      } catch (_) { /* Keep the last known size while offline. */ }
+      if (form.isConnected && form.dataset.revision === saved) scheduleSizeRefresh(60000);
+    }, delay);
+  }
+
+  async function speedSettings(action) {
+    const form = $('speed-settings');
+    if (!form || form.dataset.busy || (action !== 'get' && !form.dataset.loaded)) return;
+    if (action === 'clear' && !confirm('确定清空服务器网卡和所有租户的网速历史？操作不可撤销，不会清零计费流量。')) return;
+    const background = $('speed-background'), retention = $('speed-retention');
+    const status = $('speed-settings-status'), retry = $('speed-retry');
+    const payload = {action};
+    if (action === 'save') {
+      payload.background = background.checked;
+      payload.retention = Number(retention.value);
+      if (payload.retention < Number(form.dataset.retention) &&
+          !confirm('缩短保留时长将删除服务器和所有租户的超期网速记录，之后延长也无法恢复。确定保存？')) return;
     }
-    chart.querySelector('.ov-y').firstChild.append(' ' + unit);
-    // Don't join samples across hidden tabs, failed requests or other pauses.
-    const segments = [];
-    points.forEach((p, i) => {
-      if (!i || !p.join) segments.push([]);
-      segments[segments.length - 1].push(p);
-    });
-    const x = p => (640 * (1 - (end - p.at) / span)).toFixed(1);
-    for (const [i, key] of ['down', 'up'].entries()) {
-      const lines = [], fills = [];
-      for (const segment of segments) {
-        const line = 'M' + segment.map(p => x(p) + ' ' + (160 * (1 - p[key] / ceiling)).toFixed(1)).join('L');
-        lines.push(line + (segment.length === 1 ? 'h.1' : ''));
-        fills.push(line + `L${x(segment[segment.length - 1])} 160L${x(segment[0])} 160Z`);
+    form.dataset.busy = '1';
+    for (const control of form.elements) control.disabled = true;
+    retry.hidden = true;
+    status.dataset.state = 'busy';
+    status.textContent = {get:'正在读取设置…', save:'正在保存设置…', clear:'正在清空历史…'}[action];
+    try {
+      const result = await adminRequest('speed/settings', payload);
+      if (action !== 'get') {
+        // Invalidate older live and range responses even if the page was
+        // replaced while the settings operation was in flight.
+        stopSpeed();
+        syncSpeed();
       }
-      chart.querySelectorAll('.ov-stroke')[i].setAttribute('d', lines.join(''));
-      chart.querySelectorAll('.ov-fill')[i].setAttribute('d', fills.join(''));
+      if (!form.isConnected) return;
+      form.dataset.loaded = '1';
+      form.dataset.retention = String(result.retention);
+      form.dataset.revision = String(Number(form.dataset.revision || 0) + 1);
+      scheduleSizeRefresh(action === 'get' ? 60000 : 3000);
+      if (action !== 'clear') {
+        background.checked = result.background;
+        retention.value = String(result.retention);
+      }
+      setT('speed-storage', '历史占用 ' + bytes(result.bytes));
+      const summary = (result.background ? '后台采集中' : '仅查看时采集') + ' · 保留 ' + SpeedChart.duration(result.retention);
+      status.dataset.state = result.warning ? 'warning' : 'success';
+      status.textContent = [result.message || summary, result.warning].filter(Boolean).join(' ');
+    } catch (err) {
+      status.dataset.state = 'warning';
+      status.textContent = err.message || '操作失败，请刷新重试';
+      retry.hidden = false;
+    } finally {
+      delete form.dataset.busy;
+      for (const control of form.elements) control.disabled = !form.dataset.loaded && control !== retry;
     }
-    const blank = chart.querySelector('.ov-empty');
-    blank.hidden = segments.some(segment => segment.length > 1);
-    chart.setAttribute('aria-label', blank.hidden ? `近 ${minutes} 分钟，当前会话 ${points.length} 次采样，网卡峰值 ${fmtB(peak)}/s` : '等待连续网卡采样');
   }
 
   function services(data) {
@@ -218,7 +227,9 @@ const overview = (() => {
     setT('sv-total', total); setT('ov-total', total);
     setT('sv-tot-up', bytes(up)); setT('ov-upload', bytes(up));
     setT('sv-tot-down', bytes(down)); setT('ov-download', bytes(down));
-    setT('sv-nic-up', bytes(data.netTraffic?.sent)); setT('sv-nic-down', bytes(data.netTraffic?.recv));
+    const {sent, recv} = data.netTraffic || {};
+    setT('sv-nic-total', valid(sent) && valid(recv) ? fmtB(sent + recv) : '—');
+    setT('sv-nic-up', bytes(sent)); setT('sv-nic-down', bytes(recv));
     services(data);
     connectionStats(data);
     if (serverDate !== before && !$('sys-status').hidden) reminders();
@@ -341,11 +352,19 @@ const overview = (() => {
     }));
   }
 
-  // Delegation keeps menus and time ranges functional after updatePanel().
-  document.addEventListener('change', e => {
-    if (e.target.matches('.ov-range')) drawChart(e.target.closest('.ov-trend'));
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && !$('billing-panel').hidden) scheduleSizeRefresh(1000);
+  });
+
+  // Delegation keeps settings and menus functional after updatePanel().
+  document.addEventListener('submit', e => {
+    if (e.target.id !== 'speed-settings') return;
+    e.preventDefault();
+    speedSettings('save');
   });
   document.addEventListener('click', e => {
+    if (e.target.id === 'speed-clear') speedSettings('clear');
+    if (e.target.id === 'speed-retry') speedSettings('get');
     for (const menu of document.querySelectorAll('.ov-menu[open]')) {
       if (!menu.querySelector('summary').contains(e.target)) menu.open = false;
     }
@@ -365,7 +384,11 @@ const overview = (() => {
     refresh() {
       syncSpeed();
       if (!$('sys-status').hidden) reminders();
-      if (!$('billing-panel').hidden) ranking();
+      if (!$('billing-panel').hidden) {
+        ranking();
+        if (!$('speed-settings').dataset.loaded) speedSettings('get');
+        else scheduleSizeRefresh(1000);
+      }
     }
   };
 })();

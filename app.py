@@ -25,6 +25,7 @@ import billing
 import huilang_time as clock
 import timezone_admin
 import traffic_store
+import speed_history
 import fail2ban_admin
 import panel_tasks
 import cert_admin
@@ -541,12 +542,12 @@ UI_CSS = _asset('ui.css')
 THEME_JS = _asset('theme.js')
 BRAND = _asset('brand.svg')
 BASE_CSS = (_asset('console.css') + _asset('mobile.css') + UI_CSS + _asset('navigation.css')
-            + _asset('overview.css') + _asset('lists.css') + _asset('ops.css'))
+            + _asset('overview.css') + _asset('lists.css') + _asset('ops.css') + _asset('speed_chart.css'))
 LOGIN_HTML = _asset('login.html').replace('/*THEME_JS*/', THEME_JS).replace('<!--BRAND-->', BRAND)
 NAVIGATION = _asset('navigation.html').replace('<!--BRAND-->', BRAND)
 SIDEBAR_JS = _asset('sidebar.js')
 ADMIN_JS = _asset('admin.js')
-OVERVIEW_JS = _asset('overview.js')
+OVERVIEW_JS = _asset('speed_chart.js') + '\n' + _asset('overview.js')
 OVERVIEW = _asset('overview.html')
 LISTS_JS = _asset('lists.js')
 SUBSCRIPTION_JS = _asset('subscriptions.js')
@@ -2170,13 +2171,15 @@ def access_logs():
     response.headers['Cache-Control'] = 'no-store'
     return response
 
-_prev_status = {"t": None, "busy": 0, "total": 0, "net": None}
+_prev_status = {"t": None, "busy": 0, "total": 0}
 _xray_ver_cache = {"t": 0, "v": None}
 _xray_run_cache = {"t": 0, "v": None}
 _service_cache = {"until": 0, "values": {}}
 _service_lock = threading.Lock()
 _speed_lock = threading.Lock()
 _speed_cache = {'t': None, 'nic': None, 'netIO': None}
+_speed_archive = speed_history.Archive('/opt/huilang/main/speed.sqlite3', '/opt/huilang/speed-settings.json')
+_speed_history = _speed_archive.history('nic')
 
 def _sys_uptime():
     try:
@@ -2229,19 +2232,47 @@ def _nic_rates(previous, current, elapsed):
 
 
 def _speed_sample():
-    """One read per short window across tabs, only while dashboards poll."""
+    """Single writer: sample the NICs independently of HTTP and billing."""
+    nic = _nic_bytes()
+    now = time.monotonic()
+    with _speed_lock:
+        last = _speed_cache['t']
+        elapsed = now - last if last is not None else 0
+        previous = _speed_cache['nic'] if .25 <= elapsed <= 2.5 else None
+        rates = _nic_rates(previous, nic, elapsed)
+        _speed_cache.update(t=now, nic=nic, netIO=rates)
+        _speed_history.append(now, rates['up'], rates['down'])
+
+
+def _speed_loop():
+    while True:
+        start = time.monotonic()
+        try:
+            if _speed_archive.wanted('nic', start):
+                _speed_sample()
+            else:
+                # Never average an unobserved interval into the first live rate.
+                with _speed_lock:
+                    _speed_cache.update(t=None, nic=None, netIO=None)
+        except Exception:
+            app.logger.warning('NIC speed sample unavailable')
+        time.sleep(max(.1, 1 - (time.monotonic() - start)))
+
+
+def _network_snapshot(since=None, *, include_history=False):
     with _speed_lock:
         now = time.monotonic()
         last = _speed_cache['t']
-        elapsed = now - last if last is not None else None
-        # Leave some slack for network jitter around the 1 s polling period.
-        if elapsed is None or not 0 <= elapsed < 0.8:
-            nic = _nic_bytes()
-            # Do not average over an inactive dashboard's idle period.
-            previous = _speed_cache['nic'] if elapsed is not None and 0 < elapsed <= 2.5 else None
-            _speed_cache.update(t=now, nic=nic, netIO=_nic_rates(previous, nic, elapsed))
-        return dict(sample_ms=round(_speed_cache['t'] * 1000),
-                    age_ms=round((now - _speed_cache['t']) * 1000), netIO=_speed_cache['netIO'])
+        age = now - last if last is not None else None
+        fresh = age is not None and 0 <= age <= 2.5
+        rates = _speed_cache['netIO'] if fresh else dict(up=None, down=None)
+        if include_history:
+            return dict(sample_ms=round(last * 1000) if last is not None else None,
+                        age_ms=round(age * 1000) if age is not None else None, netIO=rates,
+                        **_speed_history.payload(now, since))
+        nic = _speed_cache['nic'] if fresh else None
+    return dict(netIO=rates, netTraffic=dict(sent=sum(v[1] for v in nic.values()) if nic else None,
+                                             recv=sum(v[0] for v in nic.values()) if nic else None))
 
 
 def _proc_count(path):
@@ -2341,8 +2372,6 @@ def gather_status():
         "uptime": 0.0,
         "tcpCount": 0,
         "udpCount": 0,
-        "netIO": {"up": None, "down": None},
-        "netTraffic": {"sent": 0, "recv": 0},
         "totTraffic": {"up": 0, "down": 0},
         "xray": {"running": _xray_running(), "version": _xray_version()},
         "services": _service_states(),
@@ -2388,13 +2417,8 @@ def gather_status():
             if dtotal > 0:
                 st["cpu"] = max(0.0, min(100.0, db / dtotal * 100.0))
 
-    # Legacy /status clients keep their own slower measurement baseline.
-    nic = _nic_bytes()
-    if _prev_status["t"] is not None:
-        st["netIO"] = _nic_rates(_prev_status["net"], nic, now - _prev_status["t"])
-    st["netTraffic"]["sent"] = sum(v[1] for v in nic.values()) if nic else None
-    st["netTraffic"]["recv"] = sum(v[0] for v in nic.values()) if nic else None
-    _prev_status.update(t=now, busy=busy, total=total, net=nic)
+    st.update(_network_snapshot())
+    _prev_status.update(t=now, busy=busy, total=total)
 
     tot = traffic_store.read_totals()
     st["totTraffic"]["up"] = sum(v.get("up", 0) for v in tot.values())
@@ -4280,7 +4304,25 @@ def status():
 @panel.route('/status/speed', methods=['POST'])
 @admin_api
 def status_speed():
-    response = jsonify(ok=True, **_speed_sample())
+    if 'span' in request.args:
+        data = _speed_history.window(time.monotonic(), request.args)
+    else:
+        _speed_archive.watch('nic', time.monotonic())
+        data = _network_snapshot(request.args.get('since'), include_history=True)
+    response = jsonify(ok=True, **data)
+    response.headers['Cache-Control'] = 'private, no-store'
+    return response
+
+
+@panel.route('/speed/settings', methods=['POST'])
+@admin_api
+def speed_settings():
+    data = _admin_data(flags=('background',))
+    _speed_archive.change(data)
+    message = {'get': '', 'save': '网速监控设置已保存',
+               'clear': '已清空网速历史，后台将回收存档空间，计费流量不变。'}[data['action']]
+    response = jsonify(ok=True, message=message,
+                       **_speed_archive.status(Path(LIMIT_DATA_DIR) / 'speed.sqlite3'))
     response.headers['Cache-Control'] = 'private, no-store'
     return response
 
@@ -4767,6 +4809,8 @@ def _firewall_loop():
 
 _collector = threading.Thread(target=_start_collector, daemon=True)
 _collector.start()
+_speed_archive.start()
+threading.Thread(target=_speed_loop, name='nic-speed', daemon=True).start()
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=14325)

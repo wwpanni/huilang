@@ -20,6 +20,7 @@ from flask import Flask, abort, g, has_request_context, request, session, redire
 from flask.sessions import SecureCookieSessionInterface
 import traffic_store
 import live_speed
+import speed_history
 import access_log
 import billing
 import huilang_time as clock
@@ -80,7 +81,8 @@ UI_CSS = MOBILE_CSS.with_name('ui.css').read_text(encoding='utf-8')
 THEME_JS = MOBILE_CSS.with_name('theme.js').read_text(encoding='utf-8')
 BRAND = MOBILE_CSS.with_name('brand.svg').read_text(encoding='utf-8')
 BASE_CSS = '\n'.join(((APP_DIR / 'base.css').read_text(encoding='utf-8'), MOBILE_CSS.read_text(encoding='utf-8'),
-                      UI_CSS, MOBILE_CSS.with_name('tenant.css').read_text(encoding='utf-8')))
+                      UI_CSS, MOBILE_CSS.with_name('tenant.css').read_text(encoding='utf-8'),
+                      MOBILE_CSS.with_name('speed_chart.css').read_text(encoding='utf-8')))
 SUBSCRIPTION_DIALOG = MOBILE_CSS.with_name('subscriptions.html').read_text(encoding='utf-8')
 SUBSCRIPTION_JS = MOBILE_CSS.with_name('subscriptions.js').read_text(encoding='utf-8')
 
@@ -807,9 +809,6 @@ def _recover_runtime():
         marker.unlink(missing_ok=True)
 
 
-_speed_monitor = live_speed.Monitor()
-
-
 def _collector():
     try:
         _recover_runtime()
@@ -821,10 +820,6 @@ def _collector():
             _collect_once()
         except Exception:
             app.logger.exception("Limit collection or recovery failed, retrying")
-        try:
-            _speed_monitor.prune()
-        except Exception:
-            app.logger.warning('Could not release idle speed channels')
         time.sleep(billing.interval())
 
 
@@ -1035,7 +1030,8 @@ DASH_TPL = (MOBILE_CSS.with_name('tenant.html').read_text(encoding='utf-8')
             .replace('/*THEME_JS*/', THEME_JS).replace('<!--BRAND-->', BRAND)
             .replace('<!--SUBSCRIPTION_DIALOG-->', SUBSCRIPTION_DIALOG)
             .replace('/*SUBSCRIPTION_JS*/', SUBSCRIPTION_JS)
-            .replace('/*TENANT_JS*/', MOBILE_CSS.with_name('tenant.js').read_text(encoding='utf-8')))
+            .replace('/*TENANT_JS*/', MOBILE_CSS.with_name('speed_chart.js').read_text(encoding='utf-8')
+                     + '\n' + MOBILE_CSS.with_name('tenant.js').read_text(encoding='utf-8')))
 
 
 def _page_login(pt, err=None):
@@ -1156,6 +1152,31 @@ def _speed_spec(t):
     return _sample_epoch(t), port, vless, hy2
 
 
+_speed_archive = speed_history.Archive(DATA_DIR + '/speed.sqlite3', '/opt/huilang/speed-settings.json')
+_speed_monitor = live_speed.Monitor(archive=_speed_archive)
+
+
+def _speed_once(deadline):
+    if not _speed_archive.active(time.monotonic()):
+        # Release probes without reading the billing ledger while nobody watches.
+        _speed_monitor.poll(None, deadline)
+        return
+    # Read the atomically replaced file, without a request context, billing
+    # transaction or any service changes. Only keep the immutable source specs.
+    specs = {t['id']: spec for t in load_tenants() if (spec := _speed_spec(t))}
+    _speed_monitor.poll(specs, deadline)
+
+
+def _speed_collector():
+    while True:
+        deadline = time.monotonic() + 1
+        try:
+            _speed_once(deadline)
+        except Exception:
+            app.logger.warning('Could not refresh tenant speed samples, retrying')
+        time.sleep(max(0., deadline - time.monotonic()))
+
+
 @app.route('/<pt>/manage/speed')
 @app.route('/<pt>/speed')
 def speed(pt):
@@ -1169,7 +1190,15 @@ def speed(pt):
     if not t or not _authed(t):
         return jsonify(ok=False), 403
     spec = _speed_spec(t)
-    result = _speed_monitor.snapshot(t['id'], spec)
+    if not spec:
+        return jsonify(live_speed.empty())
+    if 'span' in request.args:
+        try:
+            result = _speed_monitor.window(t['id'], request.args)
+        except ValueError:
+            return jsonify(ok=False), 400
+    else:
+        result = _speed_monitor.snapshot(t['id'], spec, request.args.get('since'))
     current = os.stat(TENANTS_PATH)
     if (current.st_ino, current.st_mtime_ns) != (revision.st_ino, revision.st_mtime_ns):
         t2 = _tenant_by_req(pt)
@@ -1558,6 +1587,10 @@ def export_yaml(pt, kind, key):
     body = subscriptions.proxy_yaml([_proxy(kind, n)])
     return Response(body, mimetype="text/plain",
                     headers={"Content-Disposition": "attachment; filename=%s-%s.yaml" % (kind, key)})
+
+
+_speed_archive.start()
+threading.Thread(target=_speed_collector, name='tenant-speed-poller', daemon=True).start()
 
 
 if __name__ == "__main__":

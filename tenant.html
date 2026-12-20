@@ -102,23 +102,34 @@
     <div class="speed-header">
       <h2 id="speed-title">实时网速</h2>
       <span id="speed-status" role="status">等待采样</span>
-      <select id="speed-range" aria-label="网速曲线时间范围">
-        {% for minutes in [1,3,5] %}<option value="{{ minutes }}">最近 {{ minutes }} 分钟</option>{% endfor %}
-      </select>
+      <div class="speed-tools" role="group" aria-label="网速图表缩放">
+        <span class="speed-window">—</span>
+        <button type="button" data-speed="out" aria-label="缩小网速图表" disabled>−</button>
+        <button type="button" data-speed="in" aria-label="放大网速图表" disabled>+</button>
+        <button type="button" data-speed="reset" title="重置范围并回到实时" disabled>重置</button>
+      </div>
     </div>
     <div class="speed-summary">
       <div class="rate-up"><span>{{ icon('up',15) }}上传速度</span><strong id="speed-up">—</strong></div>
       <div class="rate-down"><span>{{ icon('down',15) }}下载速度</span><strong id="speed-down">—</strong></div>
     </div>
-    <div class="speed-plot" aria-hidden="true">
-      <div class="speed-axis"><span></span><span></span><span></span></div>
-      <svg id="speed-chart" viewBox="0 0 600 100" preserveAspectRatio="none" fill="none">
+    <div class="speed-plot">
+      <div class="speed-axis" aria-hidden="true"></div>
+      <div class="speed-scope" tabindex="0" role="group" aria-label="租户网速，左右方向键查看采样">
+      <svg id="speed-chart" viewBox="0 0 600 100" preserveAspectRatio="none" fill="none" aria-hidden="true">
         <path class="speed-grid" d="M0 0H600M0 25H600M0 50H600M0 75H600M0 100H600"/>
-        <path id="speed-line-up" class="rate-up"/>
-        <path id="speed-line-down" class="rate-down"/>
+        <path id="speed-line-up" data-rate="up" class="rate-up"/>
+        <path id="speed-line-down" data-rate="down" class="rate-down"/>
       </svg>
-      <div class="speed-time"><span id="speed-since">1 分钟前</span><span>现在</span></div>
+      </div>
+      <div class="speed-time"></div>
+      <span class="speed-empty">等待采样…</span>
     </div>
+    <div class="speed-meta">
+      <span class="speed-detail">服务器时间</span><span class="speed-retention"></span>
+      <span class="speed-guide">滚轮或双指缩放，拖动平移</span>
+    </div>
+    <div class="speed-notice" role="status"></div>
   </section>
   {% if not blocked and not allowed %}
     <div class="tenant-note" role="status">暂未获得新增节点的权限。如需开通，请联系管理员。</div>

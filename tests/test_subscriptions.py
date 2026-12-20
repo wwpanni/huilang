@@ -130,6 +130,9 @@ class SubscriptionTests(unittest.TestCase):
         self.assertIn('short-id: "00001234"', text)
         self.assertIn('port: 443\n', text)
         self.assertIn('tls: true\n', text)
+        self.assertIn('proxy-groups:', text)
+        self.assertIn('type: select', text)
+        self.assertIn('MATCH,🚀 节点选择', text)
         for field in ['demo-private', 'demo/pw', 'other-user', 'hysteria2', 'private-panel']:
             self.assertNotIn(field, text)
         self.assertTrue(response.cache_control.no_store)

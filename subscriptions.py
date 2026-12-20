@@ -41,6 +41,83 @@ def proxy_yaml(proxies):
     return '\n'.join(lines) + '\n'
 
 
+def clash_config(proxies):
+    """Return a complete Mihomo config: proxies, policy groups and basic rules.
+
+    The subscription endpoint used to return only a ``proxies:`` block, which
+    OpenClash users had to merge into their own template.  A complete config
+    can be imported as-is while proxy-provider users still ignore the extra
+    keys and read only ``proxies``.
+    """
+    prepared = []
+    for proxy in proxies:
+        if proxy.get('type') == 'vless' and isinstance(proxy.get('reality-opts'), dict):
+            proxy = dict(proxy)
+            reality = dict(proxy['reality-opts'])
+            # Xray-core >= v26.9.8 rejects REALITY ClientHello without the
+            # X25519MLKEM768 key share.  Keep the option in subscription YAML
+            # so a directly imported config works with current servers.
+            reality['support-x25519mlkem768'] = True
+            proxy['reality-opts'] = reality
+        prepared.append(proxy)
+    proxies = prepared
+    names = [proxy['name'] for proxy in proxies]
+    used = set(names)
+
+    def unique(name):
+        candidate = name
+        while candidate in used:
+            candidate += ' (策略)'
+        used.add(candidate)
+        return candidate
+
+    select_name = unique('🚀 节点选择')
+    auto_name = unique('♻️ 自动选择')
+    fallback_name = unique('🔯 故障转移')
+
+    lines = [proxy_yaml(proxies).rstrip('\n')]
+    lines += [
+        'proxy-groups:',
+        '  - name: ' + json.dumps(select_name, ensure_ascii=False),
+        '    type: select',
+        '    proxies:',
+    ]
+    for name in [auto_name, fallback_name, 'DIRECT', *names]:
+        lines.append('      - ' + json.dumps(name, ensure_ascii=False))
+    for group, group_type in ((auto_name, 'url-test'), (fallback_name, 'fallback')):
+        lines += [
+            '  - name: ' + json.dumps(group, ensure_ascii=False),
+            '    type: ' + group_type,
+            '    proxies:',
+        ]
+        for name in names:
+            lines.append('      - ' + json.dumps(name, ensure_ascii=False))
+        lines += [
+            '    url: "http://www.gstatic.com/generate_204"',
+            '    interval: 300',
+        ]
+        if group_type == 'url-test':
+            lines.append('    tolerance: 50')
+    lines.append('rules:')
+    for rule in (
+        'IP-CIDR,127.0.0.0/8,DIRECT,no-resolve',
+        'IP-CIDR,10.0.0.0/8,DIRECT,no-resolve',
+        'IP-CIDR,172.16.0.0/12,DIRECT,no-resolve',
+        'IP-CIDR,192.168.0.0/16,DIRECT,no-resolve',
+        'DOMAIN-SUFFIX,cn,DIRECT',
+        'DOMAIN-SUFFIX,local,DIRECT',
+        'MATCH,' + select_name,
+    ):
+        lines.append('  - ' + json.dumps(rule, ensure_ascii=False))
+    lines += [
+        'mode: rule',
+        'mixed-port: 7890',
+        'allow-lan: false',
+        'log-level: info',
+    ]
+    return '\n'.join(lines) + '\n'
+
+
 def token(secret, grant_id):
     # Use an independent domain from Flask's signed sessions. Authenticate the
     # random selector before doing any disk I/O on the public endpoint.

@@ -3719,7 +3719,7 @@ def subscription_feed(token):
         if not entries:
             return '', 404
         if fmt == 'clash':
-            body = subscriptions.proxy_yaml([proxy for proxy, _ in entries])
+            body = subscriptions.clash_config([proxy for proxy, _ in entries])
         else:
             links = '\n'.join(_proxy_link(entry) for _, entry in entries) + '\n'
             body = base64.b64encode(links.encode('utf-8'))

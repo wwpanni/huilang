@@ -182,27 +182,6 @@ def gen_reality_keys():
     return m1.group(1), m2.group(1)
 
 
-def _reality_public_key(private_key):
-    """Derive the REALITY public key from a stored private key (xray x25519 -i).
-
-    Older tenant records may only carry the private key. Without this fallback a
-    Clash/Mihomo subscription would publish an empty public-key and every
-    VLESS-REALITY node would fail the handshake (visible in OpenClash as every
-    node timing out on latency tests).
-    """
-    if not private_key:
-        return ""
-    try:
-        r = _run([XRAY_BIN, "x25519", "-i", private_key])
-        out = (r.stdout or "") + "\n" + (r.stderr or "")
-        m = re.search(r"^\s*(?:Password(?: *\(PublicKey\))?|Public *Key):[ \t]*(\S+)", out, re.I | re.M)
-        if r.returncode == 0 and m:
-            return m.group(1)
-    except Exception:
-        pass
-    return ""
-
-
 def _load_secret():
     try:
         s = Path(SECRET_FILE).read_text().strip()
@@ -1024,9 +1003,8 @@ def vless_link(node):
         if node.get("sni"):
             q.append(("sni", node["sni"]))
         q.append(("fp", "chrome"))
-        pub = node.get("reality_public") or _reality_public_key(node.get("reality_private", ""))
-        if pub:
-            q.append(("pbk", pub))
+        if node.get("reality_public"):
+            q.append(("pbk", node["reality_public"]))
         if node.get("short_id"):
             q.append(("sid", node["short_id"]))
     elif sec == "tls":
@@ -1529,15 +1507,7 @@ def _proxy(kind, n):
         proxy['servername'] = n.get('sni', '')
     if sec == 'reality':
         proxy['client-fingerprint'] = 'chrome'
-        pub = n.get('reality_public') or _reality_public_key(n.get('reality_private', ''))
-        proxy['reality-opts'] = {
-            'public-key': pub,
-            'short-id': n.get('short_id', ''),
-            # Xray-core >= v26.9.8 REALITY servers reject ClientHello without
-            # the X25519MLKEM768 key share. Mihomo needs this option (recent kernel, e.g.
-            # v1.19.34+) to send it; v2rayN/Xray clients already do.
-            'support-x25519mlkem768': True,
-        }
+        proxy['reality-opts'] = {'public-key': n.get('reality_public', ''), 'short-id': n.get('short_id', '')}
         if _vless_flow(n):
             proxy['flow'] = _vless_flow(n)
     return proxy

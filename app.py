@@ -3620,11 +3620,6 @@ def _user_proxy_entries(rec, *, metadata_only=False, server=None):
                 p["reality-opts"] = {
                     "public-key": pub,
                     "short-id": short_id,
-                    # Xray-core >= v26.9.8 REALITY servers reject ClientHello
-                    # without the X25519MLKEM768 key share. Mihomo needs this
-                    # option (recent kernel, e.g. v1.19.34+) to send it; v2rayN/Xray clients
-                    # already do so automatically.
-                    "support-x25519mlkem768": True,
                 }
             else:
                 p = {

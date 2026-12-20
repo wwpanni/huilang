@@ -92,24 +92,65 @@ class TenantProtocolTests(unittest.TestCase):
         self.assertNotIn('id="sidebar"', html)
         self.assertIn("replaceWith(dom.getElementById('tenant-content'))", html)
         for kind in PORTS:
-            self.assertIn('id="%s-panel"' % kind, html)
+            self.assertIn('aria-controls="%s"' % MODALS[kind], html)
             self.assertIn('action="/tenant/add/%s"' % kind, html)
         for selected in itertools.product((False, True), repeat=len(PORTS)):
             allowed = list(itertools.compress(PORTS, selected))
             self.update(allowed_protocols=allowed)
             html = self.page()
-            self.assertIn('id="quota-panel"', html)
-            self.assertNotIn('复制订阅', html.split('class="quota-body"', 1)[0].split('id="quota-panel"', 1)[1])
-            self.assertEqual(html.count('>复制订阅</button>'), max(1, len(allowed)))
-            self.assertEqual(html.count('>添加节点</button>'), 2 * len(allowed))
+            self.assertLess(html.index('id="quota-panel"'), html.index('id="node-guide"'))
+            self.assertNotIn('id="speed-panel"', html)
+            self.assertNotIn('>复制订阅</button>', html)
+            self.assertNotIn('>管理已有订阅</button>', html)
+            self.assertEqual('创建你的第一个节点' in html, bool(allowed))
+            self.assertEqual(html.count('>添加节点</button>'), len(allowed))
             for kind, modal in MODALS.items():
                 with self.subTest(allowed=allowed, kind=kind):
-                    self.assertEqual('id="%s-panel"' % kind in html, kind in allowed)
-                    self.assertEqual(modal in html, kind in allowed)
+                    self.assertEqual('aria-controls="%s"' % modal in html, kind in allowed)
+                    self.assertEqual("openAdd('%s')" % modal in html, kind in allowed)
+                    self.assertEqual('id="%s"' % modal in html, kind in allowed)
                     self.assertEqual('action="/tenant/add/%s"' % kind in html, kind in allowed)
-                    if kind in allowed:
-                        actions = html.split('id="%s-panel"' % kind, 1)[1].split('class="node-actions">', 1)[1].split('</div>', 1)[0]
-                        self.assertLess(actions.index('>复制订阅</button>'), actions.index('>添加节点</button>'))
+
+    def test_guide_returns_only_after_last_node_is_deleted(self):
+        self.assertIn('id="node-guide"', self.add('vless', port=1).get_data(as_text=True))
+        html = self.add('vless').get_data(as_text=True)
+        self.assertNotIn('id="node-guide"', html)
+        self.assertIn('id="speed-panel"', html)
+        for kind in PORTS:
+            actions = html.split('id="%s-panel"' % kind, 1)[1].split('class="node-actions">', 1)[1].split('</div>', 1)[0]
+            self.assertLess(actions.index('>复制订阅</button>'), actions.index('>添加节点</button>'))
+        self.add('hy2')
+        key = self.read()[0]['hy2'][0]['id']
+        self.client.post(URL + 'toggle/hy2/' + key, data={'enabled': '0', 'request_id': '1' * 32})
+        self.update(subscriptions=[dict(id='a' * 32, nodes='all')])
+        paused = self.client.post(URL + 'del/vless/21001', follow_redirects=True).get_data(as_text=True)
+        self.assertIn('class="node-card paused"', paused)
+        self.assertNotIn('id="node-guide"', paused)
+        empty = self.client.post(URL + 'del/hy2/' + key, follow_redirects=True).get_data(as_text=True)
+        self.assertIn('id="node-guide"', empty)
+        self.assertIn('>管理已有订阅</button>', empty)
+        self.assertNotIn('id="speed-panel"', empty)
+        self.assertNotIn('id="node-guide"', self.add('hy2').get_data(as_text=True))
+
+    def test_empty_guide_respects_node_limits_and_holds(self):
+        self.update(node_limits={'vless': 0, 'hy2': 1})
+        html = self.page()
+        self.assertIn('aria-controls="addHy2Modal"', html)
+        self.assertNotIn('addVlessModal', html)
+        for state, reason in ((dict(node_limits={'vless': 0, 'hy2': 0}), '调整节点上限'),
+                              (dict(allowed_protocols=[]), '暂未获得新增'),
+                              (dict(enabled=False), '账号已停用'),
+                              (dict(expires_at=1), '账号已到期'),
+                              (dict(used_down=1023), '流量已用尽')):
+            with self.subTest(state=state):
+                defaults = dict(node_limits={}, allowed_protocols=list(PORTS), enabled=True, expires_at=0)
+                self.update(**{**defaults, **state})
+                html = self.page()
+                guide = html.split('id="node-guide"', 1)[1].split('</section>', 1)[0]
+                self.assertIn(reason, guide)
+                self.assertNotIn('openAdd(', guide)
+                self.assertNotIn('/tenant/add/', html)
+        self.apply.assert_not_called()
 
     def test_old_grants_keep_only_node_permissions_and_retired_endpoints_are_gone(self):
         self.update(allowed_protocols=['fwd', 'hy2'], fwd=[dict(id='demo', listen_port=22001, target_ip='unused.example')])

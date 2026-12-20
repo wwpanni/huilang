@@ -80,6 +80,17 @@ html[data-theme=light] .tenant-console #quota-panel { --sea:#336bb6; --tide:#8fc
 .tenant-console #q-warning:empty { display:none; }
 .tenant-console .tenant-note { color:var(--muted); font-size:13px; margin:14px 2px 0; }
 
+.tenant-console #node-guide {
+  margin-top:18px; padding:24px 26px; border:1px solid var(--line); border-radius:16px;
+  background:var(--surface); box-shadow:var(--shadow);
+}
+.tenant-console #guide-title { margin:0; font-size:18px; }
+.tenant-console #node-guide p { margin:6px 0 0; color:var(--muted); line-height:1.7; }
+.tenant-console .guide-actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:18px; }
+.tenant-console #node-guide .btn-sm { display:flex; align-items:center; justify-content:center; gap:7px; min-height:44px; font-size:14px; }
+.tenant-console .guide-limit { font-size:12px; white-space:nowrap; border-left:1px solid #ffffff66; padding-left:8px; }
+.tenant-console .guide-subscriptions { margin-top:16px; }
+
 /* The same colors identify directions on the chart, its legend and each node. */
 .tenant-console .rate-up { color:var(--rate-up); }
 .tenant-console .rate-down { color:var(--rate-down); }
@@ -218,6 +229,8 @@ html.dark .tenant-console #hy2-panel .protocol-icon { background:#233650; color:
   .tenant-console .node-commands button { min-height:44px; }
 }
 @media(max-width:540px) {
+  .tenant-console #node-guide { margin-top:14px; padding:18px; }
+  .tenant-console .guide-actions { flex-direction:column; }
   .tenant-console .tenant-user { display:none; }
   .tenant-console .quota-stats,.tenant-console #q-expiry,.tenant-console #q-term { font-size:12.5px; }
   .tenant-console .quota-dates { align-items:flex-start; }

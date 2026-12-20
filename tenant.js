@@ -170,9 +170,11 @@ async function pollTraffic(){
     if(trafficRequest!==controller || !panel) return;
     if(!d.rows) throw Error();
     if(Number.isInteger(d.interval) && d.interval>0) trafficInterval=d.interval;
-    // A hold changes which actions and forms are available. Render them from
-    // the current grants rather than enabling buttons that may no longer apply.
-    if (typeof d.blocked==='boolean' && d.blocked !== (panel.dataset.blocked==='1')) {
+    // Re-render actions on a hold or when another session adds the first node
+    // or deletes the last. Don't discard a form being edited in this tab.
+    const empty = Object.values(d.rows).every(rows => !Object.keys(rows).length);
+    if ((typeof d.blocked==='boolean' && d.blocked !== (panel.dataset.blocked==='1')) ||
+        (empty !== !!document.getElementById('node-guide') && !document.querySelector('.modal-backdrop.open, form[data-busy]'))) {
       location.reload(); return;
     }
     for(const [kind,rows] of Object.entries(d.rows)){
@@ -328,9 +330,9 @@ const restartSpeed = (() => {
   }
 
   function resume() {
-    if (document.hidden || request || timer) return;
+    if (document.hidden || request || timer || !byId('speed-panel')) return;
     if (!document.querySelector('.node-card:not(.paused)')) {
-      display('off', document.querySelector('.node-card') ? '已暂停' : '暂无节点'); return;
+      display('off', '已暂停'); return;
     }
     missing();
     poll();
@@ -349,6 +351,7 @@ const restartSpeed = (() => {
     stop();
     points.length = 0;
     lastSample = null;
+    if (!byId('speed-range')) return;
     byId('speed-range').value = minutes;
     resume();
   };

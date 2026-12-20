@@ -1,4 +1,4 @@
-/* The chart owns horizontal drags and two-finger zoom, not vertical scrolling. */
+/* The plot inspects samples and zooms; only the rail scrolls through time. */
 .speed-tools, .speed-meta {
   display:flex; gap:5px; align-items:center; flex-wrap:wrap; color:var(--muted); font-size:12px;
   font-variant-numeric:tabular-nums;
@@ -18,14 +18,41 @@
 .speed-tools button[data-speed]:enabled:hover { border-color:var(--accent); color:var(--accent); }
 .speed-tools button[data-speed]:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 .speed-meta { grid-column:1 / -1; gap:3px 12px; font-size:11.5px; }
-.speed-guide { display:inline-flex; align-items:center; gap:5px; margin-left:auto; }
-.speed-guide svg { flex:none; color:var(--accent); }
+.speed-guide { margin-left:auto; }
+.ov-trend > .speed-rail { margin:5px 5px 0 64px; }
+.speed-plot > .speed-rail { grid-column:2; }
+.speed-rail {
+  position:relative; height:34px; flex:none; min-width:0; cursor:pointer;
+  touch-action:pan-y; -webkit-user-select:none; user-select:none; -webkit-touch-callout:none;
+}
+.speed-rail::before {
+  content:''; position:absolute; inset:50% 0 auto; height:6px; transform:translateY(-50%);
+  border-radius:8px; background:var(--edge);
+}
+.speed-thumb {
+  position:absolute; inset-block:0; left:var(--position,100%); transform:translateX(calc(-1 * var(--position,100%)));
+  width:var(--window,100%); min-width:min(44px,100%); display:grid; place-items:center; cursor:grab;
+}
+.speed-thumb::before {
+  content:''; position:absolute; inset:6px 0; border-radius:99px; background:var(--accent);
+  box-shadow:0 1px 3px #071f321f;
+}
+.speed-thumb svg { position:relative; color:var(--surface); pointer-events:none; }
+.speed-rail:focus-visible { outline:none; }
+.speed-rail:focus-visible .speed-thumb::before { outline:2px solid var(--accent); outline-offset:2px; }
+.speed-rail.dragging, .speed-rail.dragging .speed-thumb { cursor:grabbing; }
+.speed-rail.dragging .speed-thumb::before { box-shadow:0 0 0 4px var(--glow); }
+.speed-rail[aria-disabled=true], .speed-rail[aria-disabled=true] .speed-thumb { cursor:default; }
+.speed-rail[aria-disabled=true] .speed-thumb::before { background:var(--line); box-shadow:none; }
+.speed-rail[aria-disabled=true] .speed-thumb svg { color:var(--muted); }
 .tenant-console #speed-panel #speed-chart { height:144px; }
 .speed-notice { grid-column:1 / -1; font-size:12px; color:var(--ov-warning,var(--warn)); overflow-wrap:anywhere; }
 .speed-notice:empty { display:none; }
 :is(.ov-x,.speed-time) span { white-space:pre; line-height:1.15; }
 @media (pointer:coarse), (max-width:560px) {
   .speed-tools :is(select[data-speed=range],button[data-speed]) { min-width:40px; min-height:40px; }
+  .speed-rail { height:44px; }
+  .speed-thumb::before { inset-block:8px; }
 }
 @media (max-width:560px) {
   .speed-tools { width:100%; margin-left:0; }
@@ -37,7 +64,6 @@
   -webkit-user-select:none; user-select:none; -webkit-touch-callout:none;
   --probe-down:var(--rate-down,var(--ov-green)); --probe-up:var(--rate-up,var(--ov-blue));
 }
-.speed-scope.panning { cursor:grabbing; }
 .speed-scope:focus-visible { outline:2px solid var(--accent); outline-offset:5px; }
 .speed-scope > svg { pointer-events:none; }
 .speed-probe, .speed-tip { position:absolute; z-index:1; pointer-events:none; }

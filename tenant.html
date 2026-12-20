@@ -17,7 +17,7 @@
     <path id="ti-calendar" d="M4 5h16v16H4zM8 3v4m8-4v4M4 10h16M8 14h2m4 0h2M8 17h2"/>
     <path id="ti-copy" d="M10 8h9q2 0 2 2v9q0 2-2 2h-9q-2 0-2-2v-9q0-2 2-2ZM4 16q-1 0-1-2V5q0-2 2-2h9q2 0 2 1"/>
     <path id="ti-plus" d="M12 4v16M4 12h16"/>
-    <path id="ti-pan" d="M3 12h18M8 7l-5 5 5 5m8-10 5 5-5 5"/>
+    <path id="ti-pan" d="m6 8-4 4 4 4m12-8 4 4-4 4M10 6v12m4-12v12"/>
     <path id="ti-link" d="M10 14l4-4m-5 1L6 14a4.2 4.2 0 1 0 6 6l3-3m0-4 3-3a4.2 4.2 0 1 0-6-6L9 7"/>
     <path id="ti-qr" d="M3 3h6v6H3zM15 3h6v6h-6zM3 15h6v6H3zM15 15v2h2v4m4 0h-1m1-6v1m-9 5v-1m0-8h2m-11 0h2"/>
     <path id="ti-more" d="M4.5 12H5m6.8 0h.4m6.8 0h.5" stroke-width="3.1"/>
@@ -129,10 +129,13 @@
       </div>
       <div class="speed-time"></div>
       <span class="speed-empty">等待采样…</span>
+      <div class="speed-rail" role="slider" aria-label="网速历史时间窗口" aria-valuenow="100" aria-disabled="true">
+        <span class="speed-thumb">{{ icon('pan',22) }}</span>
+      </div>
     </div>
     <div class="speed-meta">
       <span class="speed-detail">服务器时间</span><span class="speed-retention"></span>
-      <span class="speed-guide">{{ icon('pan',16) }}左右拖动查看历史，滚轮或双指缩放</span>
+      <span class="speed-guide">拖动滑块查看历史 · 滚轮或双指缩放</span>
     </div>
     <div class="speed-notice" role="status"></div>
   </section>

@@ -53,6 +53,92 @@ const SpeedChart = (() => {
     }
   }
 
+  // Map the thumb's actual travel (including its minimum touch width) to the
+  // time outside the visible window. The right edge always means live.
+  function historyRail(card, timeline) {
+    const rail = card.querySelector('.speed-rail');
+    const thumb = rail.querySelector('.speed-thumb');
+    const guide = card.querySelector('.speed-guide');
+    const travel = () => timeline.retention * 1000 - timeline.span;
+    const position = () => timeline.live() || !travel() ? 1 :
+      clamp(1 - (timeline.now() - timeline.pinned) / travel(), 0, 1);
+    let drag;
+    function seek(value) {
+      const fraction = clamp(value, 0, 1);
+      if (fraction === 1 && timeline.live()) return;
+      timeline.pinned = fraction === 1 ? null : Math.round(timeline.now() - (1 - fraction) * travel());
+      timeline.loadRange(160);
+      timeline.redraw();
+    }
+    function cancel() {
+      if (!drag) return;
+      if (rail.hasPointerCapture(drag.id)) rail.releasePointerCapture(drag.id);
+      drag = null;
+      rail.classList.remove('dragging');
+    }
+    rail.addEventListener('pointerdown', e => {
+      if (drag || !e.isPrimary || e.button !== 0 || !timeline.clock || timeline.full()) return;
+      const track = rail.getBoundingClientRect(), handle = thumb.getBoundingClientRect();
+      const room = track.width - handle.width;
+      if (room <= 0) return;
+      const onThumb = thumb.contains(e.target);
+      const offset = onThumb ? e.clientX - handle.left : handle.width / 2;
+      drag = {id:e.pointerId, start:e.clientX, top:e.clientY, origin:track.left + offset, room, onThumb};
+      rail.setPointerCapture(e.pointerId);
+      rail.classList.add('dragging');
+    });
+    function slide(e) {
+      if (drag?.id !== e.pointerId) return;
+      // Wait for a horizontal gesture before claiming a touch on the track.
+      // A cancelled vertical scroll must not change the time window.
+      if (!drag.moved) {
+        const dx = Math.abs(e.clientX - drag.start), dy = Math.abs(e.clientY - drag.top);
+        if (e.pointerType === 'touch' && dy > dx && dy > 5) return cancel();
+        if (dx < 3 && (e.type !== 'pointerup' || drag.onThumb)) return;
+      }
+      if (drag.last === e.clientX) return;
+      drag.last = e.clientX;
+      drag.moved = true;
+      const x = e.clientX - drag.origin;
+      seek(x >= drag.room - .5 ? 1 : x <= .5 ? 0 : x / drag.room);
+    }
+    rail.addEventListener('pointermove', slide);
+    rail.addEventListener('pointerup', e => {
+      if (drag?.id !== e.pointerId) return;
+      slide(e);
+      cancel();
+    });
+    for (const type of ['pointercancel','lostpointercapture']) {
+      rail.addEventListener(type, e => { if (drag?.id === e.pointerId) cancel(); });
+    }
+    rail.addEventListener('keydown', e => {
+      if (!timeline.clock || timeline.full() || drag) return;
+      const step = timeline.span / travel(), p = position();
+      const keys = {Home:0, End:1, ArrowLeft:p-step/10, ArrowRight:p+step/10,
+        ArrowDown:p-step/10, ArrowUp:p+step/10, PageDown:p-step, PageUp:p+step};
+      if (!Number.isFinite(keys[e.key])) return;
+      e.preventDefault();
+      seek(keys[e.key]);
+    });
+    return {cancel, update(frame) {
+      const disabled = !frame.clock || timeline.full();
+      if (disabled) cancel();
+      const percent = position() * 100;
+      thumb.style.setProperty('--window', frame.span / (timeline.retention * 1000) * 100 + '%');
+      thumb.style.setProperty('--position', percent + '%');
+      rail.tabIndex = disabled ? -1 : 0;
+      rail.setAttribute('aria-disabled', String(disabled));
+      rail.setAttribute('aria-valuenow', percent.toFixed(3));
+      const text = !frame.clock ? '等待采样' : timeline.full() ? '已显示全部保留时段' :
+        timeline.live() ? '实时 · 最近 ' + duration(frame.span / 1000) :
+        frame.clock.format(frame.start) + ' 至 ' + frame.clock.format(frame.end);
+      rail.setAttribute('aria-valuetext', text);
+      rail.title = text;
+      const hint = (disabled ? text : '拖动滑块查看历史') + ' · 滚轮或双指缩放';
+      if (guide.textContent !== hint) guide.textContent = hint;
+    }};
+  }
+
   // Position HTML markers in CSS pixels so they stay round on non-uniform SVGs.
   function inspection(scope, timeline) {
     const card = scope.closest('.ov-trend,#speed-panel');
@@ -60,6 +146,7 @@ const SpeedChart = (() => {
     const range = tools.querySelector('select[data-speed="range"]');
     const custom = range.options[0];
     const reset = tools.querySelector('[data-speed=reset]');
+    const rail = historyRail(card, timeline);
     const line = node('div','speed-probe',scope);
     const down = node('i','probe-down',line), up = node('i','probe-up',line);
     const tip = node('div','speed-tip',scope);
@@ -129,29 +216,25 @@ const SpeedChart = (() => {
     }
 
     const pointers = new Map();
-    let drag;
-    function gesture() {
+    let pinch;
+    function distance() {
       const [a, b] = pointers.values();
-      const x = b ? (a.clientX + b.clientX) / 2 : a.clientX;
-      const distance = b ? Math.max(8, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)) : 1;
-      return {x, distance};
-    }
-    function begin() {
-      const {x, distance} = gesture();
-      drag = {x, distance, span:timeline.span, at:timeline.end() - (1 - fraction(x)) * timeline.span};
+      return Math.max(8, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY));
     }
     function cancel() {
       pointers.clear();
-      scope.classList.remove('panning');
+      rail.cancel();
       hide();
     }
     scope.addEventListener('pointerdown', e => {
       if (!frame?.clock || e.button !== 0 || pointers.size >= 2) return;
       pointers.set(e.pointerId, e);
       if (e.isTrusted) scope.setPointerCapture(e.pointerId);
-      begin();
-      if (pointers.size === 1) pick(e);
-      else hide();
+      if (pointers.size === 1) return pick(e);
+      hide();
+      const [a, b] = pointers.values();
+      const x = fraction((a.clientX + b.clientX) / 2);
+      pinch = {x, distance:distance(), span:timeline.span, at:timeline.end() - (1 - x) * timeline.span};
     });
     scope.addEventListener('pointermove', e => {
       if (!pointers.has(e.pointerId)) {
@@ -159,18 +242,13 @@ const SpeedChart = (() => {
         return;
       }
       pointers.set(e.pointerId, e);
-      const {x, distance} = gesture();
-      // At full extent a one-finger sweep inspects points instead of panning.
-      if (pointers.size === 1 && (timeline.full() || Math.abs(x - drag.x) < 5 && !drag.moved)) return pick(e);
-      drag.moved = true;
-      hide();
-      scope.classList.add('panning');
-      timeline.move(drag.span * drag.distance / distance, drag.at, fraction(x));
+      if (pointers.size === 1) return pick(e);
+      // Zoom around the original midpoint, not a moving drag anchor.
+      timeline.move(pinch.span * pinch.distance / distance(), pinch.at, pinch.x);
     });
     scope.addEventListener('pointerup', e => {
       if (!pointers.delete(e.pointerId)) return;
-      if (pointers.size) return begin();
-      scope.classList.remove('panning');
+      if (pointers.size) return;
       if (e.pointerType !== 'mouse') dismiss = setTimeout(hide, 3000);
     });
     scope.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse' && !pointers.size) hide(); });
@@ -211,6 +289,7 @@ const SpeedChart = (() => {
     const view = {hide, cancel, update(next) {
       if (frame?.span !== next.span) hide();
       frame = next;
+      rail.update(frame);
       // Keep the selected instant, not its screen coordinate, during live ticks.
       if (selected !== null) show(selected, frame.points.find(p => p.at === selected));
       range.disabled = !frame.clock;

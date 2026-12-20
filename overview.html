@@ -6,7 +6,7 @@
   'mem':'M3 6h18v11H3zM7 10v3m5-3v3m5-3v3M7 17v2m5-2v2m5-2v2',
   'disk':'M3 14 5 5h14l2 9v4q0 2-2 2H5q-2 0-2-2zM3 14h18M7 17h.5m3 0h.5',
   'traffic':'M7 3v18M2 8l5-5 5 5m5 13V3m-5 13 5 5 5-5',
-  'pan':'M3 12h18M8 7l-5 5 5 5m8-10 5 5-5 5',
+  'pan':'m6 8-4 4 4 4m12-8 4 4-4 4M10 6v12m4-12v12',
   'xray':'M12 2 2.5 7.3v9.4L12 22l9.5-5.3V7.3ZM2.5 7.3 12 13l9.5-5.7M12 13v9',
   'hy2':'M14 2 4 14h7l-1 8 10-12h-7z',
   'ufw':'M2 5h20v14H2zM2 9.7h20M2 14.4h20M8 5v4.7m8-4.7v4.7m-4 0v4.7m-4 0V19m8-4.6V19',
@@ -52,9 +52,12 @@
     <div class="ov-x"></div>
     <div class="ov-empty">等待网卡采样…</div>
   </div>
+  <div class="speed-rail" role="slider" aria-label="网速历史时间窗口" aria-valuenow="100" aria-disabled="true">
+    <span class="speed-thumb">{{ ov_icon('pan',22) }}</span>
+  </div>
   <div class="speed-meta">
     <span class="speed-detail">服务器时间</span><span class="speed-retention"></span>
-    <span class="speed-guide">{{ ov_icon('pan',16) }}左右拖动查看历史，滚轮或双指缩放</span>
+    <span class="speed-guide">拖动滑块查看历史 · 滚轮或双指缩放</span>
   </div>
   <div class="speed-notice" role="status"></div>
 </section>

@@ -1564,8 +1564,8 @@ def tenant_subscription(pt):
 def subscription_feed(token):
     # A feed is independent of the private login path and accepts no tenant ID.
     grant_id = subscriptions.verified_id(app.secret_key, token)
-    fmt = request.args.get('format', 'base64')
-    if not grant_id or fmt not in ('base64', 'clash'):
+    fmt = subscriptions.resolve_format(request.args.get('format'), request.headers.get('User-Agent', ''))
+    if not grant_id or not fmt:
         return '', 404
     try:
         t = _tenant_by_req()
@@ -1593,7 +1593,9 @@ def subscription_feed(token):
         else:
             links = [vless_link(n) if kind == 'vless' else hy2_link(n) for kind, n in nodes]
             body = base64.b64encode(('\n'.join(links) + '\n').encode('utf-8'))
-        return Response(body, mimetype='text/plain')
+        response = Response(body, mimetype='text/plain')
+        response.headers['Vary'] = 'User-Agent'
+        return response
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
         return '', 503
 

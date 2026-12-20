@@ -137,6 +137,24 @@ class SubscriptionTests(unittest.TestCase):
             self.assertNotIn(field, text)
         self.assertTrue(response.cache_control.no_store)
 
+    def test_format_auto_detection(self):
+        path = self.issue(['vless:443'])
+        for agent in ('clash-verge/v1.0', 'Mihomo/1.19', 'OpenClash/0.46', 'Stash/2.0'):
+            response = self.reader.get(path, base_url=ORIGIN, headers={'User-Agent': agent})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.headers.get('Vary'), 'User-Agent')
+            self.assertTrue(response.get_data(as_text=True).startswith('proxies:\n'))
+        for agent in ('v2rayN/7.0', 'sing-box/1.0', 'Werkzeug/3.0', ''):
+            response = self.reader.get(path, base_url=ORIGIN, headers={'User-Agent': agent})
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(base64.b64decode(response.data, validate=True).decode().startswith('vless://'))
+        response = self.reader.get(path + '?format=base64', base_url=ORIGIN,
+                                   headers={'User-Agent': 'clash-verge/v1.0'})
+        self.assertTrue(base64.b64decode(response.data, validate=True).decode().startswith('vless://'))
+        response = self.reader.get(path + '?format=clash', base_url=ORIGIN,
+                                   headers={'User-Agent': 'v2rayN/7.0'})
+        self.assertTrue(response.get_data(as_text=True).startswith('proxies:\n'))
+
     def test_pause_unbind_and_rebind(self):
         fixed = self.issue(['hy2:h1'])
         auto = self.issue()

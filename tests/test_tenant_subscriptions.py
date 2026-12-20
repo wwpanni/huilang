@@ -179,3 +179,16 @@ class TenantSubscriptionTests(unittest.TestCase):
             self.assertEqual(self.reader.get(A + link).status_code, 404)
         self.assertEqual(len(self.links(new_v)), 1)
         self.assertIn('changed', self.links(self.issue())[1])
+
+    def test_format_auto_detection(self):
+        path = self.issue()
+        response = self.reader.get(A + path, headers={'User-Agent': 'clash-verge/v1.0'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers.get('Vary'), 'User-Agent')
+        self.assertTrue(response.get_data(as_text=True).startswith('proxies:\n'))
+        response = self.reader.get(A + path, headers={'User-Agent': 'v2rayN/7.0'})
+        self.assertTrue(base64.b64decode(response.data, validate=True).decode().startswith('vless://'))
+        response = self.reader.get(A + path + '?format=base64', headers={'User-Agent': 'Mihomo/1.19'})
+        self.assertTrue(base64.b64decode(response.data, validate=True).decode().startswith('vless://'))
+        response = self.reader.get(A + path + '?format=clash', headers={'User-Agent': 'v2rayN/7.0'})
+        self.assertTrue(response.get_data(as_text=True).startswith('proxies:\n'))

@@ -11,10 +11,11 @@
         <p id="sub-scope-info" class="hint"></p>
         <div class="node-check-list" id="sub-nodes"></div>
         <label class="sub-format">订阅格式<select id="sub-format">
+          <option value="auto">自动识别（推荐）</option>
           <option value="base64">通用订阅（Base64）</option>
           <option value="clash">Clash / Mihomo（节点 YAML）</option>
         </select></label>
-        <p class="hint">持有链接即可获取节点配置，请勿公开分享。撤销链接不会清除客户端已下载的配置。</p>
+        <p class="hint">自动识别会根据客户端 User-Agent 输出 Clash YAML 或通用 Base64。持有链接即可获取节点配置，请勿公开分享。撤销链接不会清除客户端已下载的配置。</p>
       </fieldset>
       <details id="sub-grants" hidden>
         <summary></summary><div id="sub-grant-list"></div>

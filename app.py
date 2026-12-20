@@ -3728,8 +3728,8 @@ def subscription_template():
 @app.route('/sub/<token>')
 def subscription_feed(token):
     grant_id = subscriptions.verified_id(app.secret_key, token)
-    fmt = request.args.get('format', 'base64')
-    if not grant_id or fmt not in ('base64', 'clash'):
+    fmt = subscriptions.resolve_format(request.args.get('format'), request.headers.get('User-Agent', ''))
+    if not grant_id or not fmt:
         return '', 404
     try:
         store = load_users()  # Never migrate or rewrite files on a subscription request.
@@ -3751,7 +3751,7 @@ def subscription_feed(token):
         else:
             links = '\n'.join(_proxy_link(entry) for _, entry in entries) + '\n'
             body = base64.b64encode(links.encode('utf-8'))
-        return body, 200, {'Content-Type': 'text/plain; charset=utf-8'}
+        return body, 200, {'Content-Type': 'text/plain; charset=utf-8', 'Vary': 'User-Agent'}
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
         # Do not include request paths, grant contents or node secrets in errors.
         return '', 503

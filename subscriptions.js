@@ -97,7 +97,8 @@ function subscriptionDialog(button, name, send, showError) {
       } else if (action === 'create') {
         const url = new URL(data.path, location.origin);
         if (url.origin !== location.origin || url.protocol !== 'https:') throw Error('请使用 HTTPS 登录面板后复制订阅');
-        if ($('sub-format').value === 'clash') url.searchParams.set('format','clash');
+        const format = $('sub-format').value;
+        if (format === 'clash' || format === 'base64') url.searchParams.set('format', format);
         copyText(url.href,'已复制订阅链接');
       } else showToast('已撤销订阅');
       renderGrants(data.grants);

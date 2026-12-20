@@ -64,6 +64,22 @@ def server_host(host):
     return ''
 
 
+_CLASH_CLIENT_UA = re.compile(
+    r'(clash|mihomo|openclash|clashmeta|clash-verge|clashx|stash|flclash)',
+    re.I,
+)
+
+
+def resolve_format(requested, user_agent=''):
+    """Resolve an explicit format, or detect Clash clients from User-Agent."""
+    requested = (requested or '').strip().lower()
+    if requested in ('clash', 'base64'):
+        return requested
+    if requested in ('', 'auto'):
+        return 'clash' if _CLASH_CLIENT_UA.search(user_agent or '') else 'base64'
+    return None
+
+
 def proxy_yaml(proxies):
     # JSON-quoted strings are YAML scalars too. In particular, preserve leading
     # zeroes in short IDs and prevent names/newlines becoming extra YAML keys.

@@ -4,8 +4,16 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import os
 import re
 import secrets
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+
+MAX_TEMPLATE_BYTES = 256 * 1024
 
 
 def server_host(host):
@@ -41,8 +49,233 @@ def proxy_yaml(proxies):
     return '\n'.join(lines) + '\n'
 
 
-def clash_config(proxies):
-    """Return a complete Mihomo config: proxies, policy groups and basic rules.
+def _match_nodes(names, pattern):
+    try:
+        rx = re.compile(pattern)
+    except re.error:
+        return []
+    return [name for name in names if rx.search(name)]
+
+
+def parse_template(text, node_names=()):
+    """Parse an ACL4SSR/subconverter .ini template into Mihomo config parts."""
+    groups = []
+    rules = []
+    rule_targets = []
+    providers = []
+    provider_by_url = {}
+
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith((';', '#', '[')):
+            continue
+        if line.startswith('ruleset='):
+            value = line[len('ruleset='):]
+            if ',' not in value:
+                continue
+            group, target = (part.strip() for part in value.split(',', 1))
+            if not group or not target:
+                continue
+            if target.startswith('[]'):
+                body = target[2:].strip()
+                if not body:
+                    continue
+                if body.upper() in ('FINAL', 'MATCH'):
+                    rules.append('MATCH,' + group)
+                else:
+                    rules.append(body + ',' + group)
+                rule_targets.append(group)
+            elif re.match(r'^https?://', target, re.I):
+                if target not in provider_by_url:
+                    provider = 'hl_rule_%d' % (len(providers) + 1)
+                    provider_by_url[target] = provider
+                    providers.append({'name': provider, 'url': target})
+                rules.append('RULE-SET,%s,%s' % (provider_by_url[target], group))
+                rule_targets.append(group)
+        elif line.startswith('custom_proxy_group='):
+            value = line[len('custom_proxy_group='):]
+            parts = [part.strip() for part in value.split('`')]
+            if len(parts) < 3 or not parts[0] or not parts[1]:
+                continue
+            name, group_type = parts[0], parts[1]
+            options = parts[2:]
+            group = {'name': name, 'type': group_type}
+            if group_type in ('url-test', 'fallback', 'load-balance'):
+                pattern = options[0] if options and options[0] else '.*'
+                url = options[1] if len(options) > 1 and options[1] else 'http://www.gstatic.com/generate_204'
+                settings = options[2] if len(options) > 2 else ''
+                numbers = [int(item) for item in settings.split(',') if item.strip().isdigit()]
+                group['proxies'] = _match_nodes(node_names, pattern) or ['DIRECT']
+                group['url'] = url
+                group['interval'] = numbers[0] if numbers else 300
+                if group_type == 'url-test':
+                    group['tolerance'] = numbers[-1] if len(numbers) > 1 else 50
+                if group_type == 'load-balance':
+                    group['strategy'] = 'consistent-hashing'
+            else:
+                # ACL4SSR uses select; treat other unknown group types as select.
+                group['type'] = 'select'
+                refs = []
+                for item in options:
+                    if not item:
+                        continue
+                    if item.startswith('[]'):
+                        ref = item[2:].strip()
+                        if ref and ref not in refs:
+                            refs.append(ref)
+                    else:
+                        for node in _match_nodes(node_names, item):
+                            if node not in refs:
+                                refs.append(node)
+                group['proxies'] = refs or ['DIRECT']
+            groups.append(group)
+
+    group_names = {group['name'] for group in groups}
+    builtins = {'DIRECT', 'REJECT', 'REJECT-DROP', 'PASS'}
+    known = group_names | builtins | set(node_names)
+    for group in groups:
+        group['proxies'] = [name for name in group['proxies'] if name in known]
+        if not group['proxies']:
+            group['proxies'] = ['DIRECT']
+    for target in rule_targets:
+        if target not in group_names and target not in builtins:
+            raise ValueError('模板规则引用了不存在的策略组：%s' % target)
+    return {'groups': groups, 'rules': rules, 'rule_providers': providers}
+
+
+def fetch_template(url):
+    url = (url or '').strip()
+    if not re.match(r'^https?://', url, re.I):
+        raise ValueError('模板链接必须以 http:// 或 https:// 开头')
+    request = urllib.request.Request(url, headers={'User-Agent': 'HuiLang subscription template'})
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            data = response.read(MAX_TEMPLATE_BYTES + 1)
+    except Exception as exc:
+        raise RuntimeError('模板下载失败：%s' % exc) from exc
+    if len(data) > MAX_TEMPLATE_BYTES:
+        raise ValueError('模板文件超过 256 KB，未保存')
+    try:
+        return data.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        return data.decode('gb18030', errors='replace')
+
+
+def load_template_settings(path):
+    try:
+        data = json.loads(Path(path).read_text(encoding='utf-8'))
+    except (OSError, ValueError, TypeError):
+        return {}
+    if not isinstance(data, dict) or not isinstance(data.get('content'), str):
+        return {}
+    return data
+
+
+def template_text(path):
+    return load_template_settings(path).get('content', '')
+
+
+def template_summary(path):
+    data = load_template_settings(path)
+    summary = {
+        'url': data.get('url', ''),
+        'updated_at': data.get('updated_at', 0),
+        'group_count': 0,
+        'rule_count': 0,
+        'rule_provider_count': 0,
+        'groups': [],
+        'rules': [],
+    }
+    content = data.get('content', '')
+    if content:
+        try:
+            parsed = parse_template(content, ['node'])
+        except ValueError as exc:
+            summary['error'] = str(exc)
+        else:
+            summary.update(
+                group_count=len(parsed['groups']),
+                rule_count=len(parsed['rules']),
+                rule_provider_count=len(parsed['rule_providers']),
+                groups=[group['name'] for group in parsed['groups']],
+                rules=parsed['rules'][:50],
+            )
+    return summary
+
+
+def save_template_settings(path, url, content):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = {'url': url, 'content': content, 'updated_at': int(time.time())}
+    fd, temp = tempfile.mkstemp(prefix='.subscription-template.', dir=str(path.parent))
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            json.dump(data, handle, ensure_ascii=False)
+        os.chmod(temp, 0o644)
+        os.replace(temp, path)
+    except Exception:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+
+
+def _default_groups(names):
+    used = set(names)
+
+    def unique(name):
+        candidate = name
+        while candidate in used:
+            candidate += ' (策略)'
+        used.add(candidate)
+        return candidate
+
+    select_name = unique('🚀 节点选择')
+    auto_name = unique('♻️ 自动选择')
+    fallback_name = unique('🔯 故障转移')
+    return [
+        {'name': select_name, 'type': 'select',
+         'proxies': [auto_name, fallback_name, 'DIRECT', *names]},
+        {'name': auto_name, 'type': 'url-test', 'proxies': list(names),
+         'url': 'http://www.gstatic.com/generate_204', 'interval': 300, 'tolerance': 50},
+        {'name': fallback_name, 'type': 'fallback', 'proxies': list(names),
+         'url': 'http://www.gstatic.com/generate_204', 'interval': 300},
+    ]
+
+
+def _default_rules(select_name):
+    return [
+        'IP-CIDR,127.0.0.0/8,DIRECT,no-resolve',
+        'IP-CIDR,10.0.0.0/8,DIRECT,no-resolve',
+        'IP-CIDR,172.16.0.0/12,DIRECT,no-resolve',
+        'IP-CIDR,192.168.0.0/16,DIRECT,no-resolve',
+        'DOMAIN-SUFFIX,cn,DIRECT',
+        'DOMAIN-SUFFIX,local,DIRECT',
+        'MATCH,' + select_name,
+    ]
+
+
+def _groups_yaml(groups):
+    lines = ['proxy-groups:']
+    for group in groups:
+        lines.append('  - name: ' + json.dumps(group['name'], ensure_ascii=False))
+        lines.append('    type: ' + json.dumps(group['type'], ensure_ascii=False))
+        lines.append('    proxies:')
+        for name in group['proxies']:
+            lines.append('      - ' + json.dumps(name, ensure_ascii=False))
+        if group['type'] in ('url-test', 'fallback', 'load-balance'):
+            lines.append('    url: ' + json.dumps(group.get('url', 'http://www.gstatic.com/generate_204'), ensure_ascii=False))
+            lines.append('    interval: ' + json.dumps(int(group.get('interval', 300))))
+        if group['type'] == 'url-test':
+            lines.append('    tolerance: ' + json.dumps(int(group.get('tolerance', 50))))
+        if group['type'] == 'load-balance':
+            lines.append('    strategy: ' + json.dumps(group.get('strategy', 'consistent-hashing'), ensure_ascii=False))
+    return lines
+
+
+def clash_config(proxies, template=''):
+    """Return a complete Mihomo config: proxies, policy groups and rules.
 
     The subscription endpoint used to return only a ``proxies:`` block, which
     OpenClash users had to merge into their own template.  A complete config
@@ -62,52 +295,36 @@ def clash_config(proxies):
         prepared.append(proxy)
     proxies = prepared
     names = [proxy['name'] for proxy in proxies]
-    used = set(names)
 
-    def unique(name):
-        candidate = name
-        while candidate in used:
-            candidate += ' (策略)'
-        used.add(candidate)
-        return candidate
-
-    select_name = unique('🚀 节点选择')
-    auto_name = unique('♻️ 自动选择')
-    fallback_name = unique('🔯 故障转移')
+    groups = None
+    rules = None
+    providers = []
+    if template and template.strip():
+        try:
+            parsed = parse_template(template, names)
+        except ValueError:
+            parsed = None
+        if parsed and parsed['groups'] and parsed['rules']:
+            groups = parsed['groups']
+            rules = parsed['rules']
+            providers = parsed['rule_providers']
+    if groups is None:
+        groups = _default_groups(names)
+        rules = _default_rules(groups[0]['name'])
 
     lines = [proxy_yaml(proxies).rstrip('\n')]
-    lines += [
-        'proxy-groups:',
-        '  - name: ' + json.dumps(select_name, ensure_ascii=False),
-        '    type: select',
-        '    proxies:',
-    ]
-    for name in [auto_name, fallback_name, 'DIRECT', *names]:
-        lines.append('      - ' + json.dumps(name, ensure_ascii=False))
-    for group, group_type in ((auto_name, 'url-test'), (fallback_name, 'fallback')):
-        lines += [
-            '  - name: ' + json.dumps(group, ensure_ascii=False),
-            '    type: ' + group_type,
-            '    proxies:',
-        ]
-        for name in names:
-            lines.append('      - ' + json.dumps(name, ensure_ascii=False))
-        lines += [
-            '    url: "http://www.gstatic.com/generate_204"',
-            '    interval: 300',
-        ]
-        if group_type == 'url-test':
-            lines.append('    tolerance: 50')
+    lines += _groups_yaml(groups)
+    if providers:
+        lines.append('rule-providers:')
+        for provider in providers:
+            lines.append('  ' + json.dumps(provider['name'], ensure_ascii=False) + ':')
+            lines.append('    type: "http"')
+            lines.append('    behavior: "classical"')
+            lines.append('    format: "text"')
+            lines.append('    url: ' + json.dumps(provider['url'], ensure_ascii=False))
+            lines.append('    interval: 86400')
     lines.append('rules:')
-    for rule in (
-        'IP-CIDR,127.0.0.0/8,DIRECT,no-resolve',
-        'IP-CIDR,10.0.0.0/8,DIRECT,no-resolve',
-        'IP-CIDR,172.16.0.0/12,DIRECT,no-resolve',
-        'IP-CIDR,192.168.0.0/16,DIRECT,no-resolve',
-        'DOMAIN-SUFFIX,cn,DIRECT',
-        'DOMAIN-SUFFIX,local,DIRECT',
-        'MATCH,' + select_name,
-    ):
+    for rule in rules:
         lines.append('  - ' + json.dumps(rule, ensure_ascii=False))
     lines += [
         'mode: rule',

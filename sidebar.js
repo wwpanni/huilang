@@ -18,7 +18,7 @@ const renderSection = (() => {
     ['tasks','计划任务','tasks-panel'],
     ['security','安全中心', [['firewall','防火墙','fw-panel'], ['fail2ban','Fail2ban','guard-panel'],
       ['logs','访问日志','access-panel']]],
-    ['system','系统管理', [['disk','磁盘清理','disk-panel'], ['retention','日志设置','retention-panel']]]
+    ['system','系统管理', [['subscription','订阅模板','subscription-panel'], ['disk','磁盘清理','disk-panel'], ['retention','日志设置','retention-panel']]]
   ];
   const pages = new Map();
   const icon = key => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[key]}"/></svg>`;
@@ -129,6 +129,7 @@ const renderSection = (() => {
     if (key === 'fail2ban') loadGuard();
     if (key === 'logs') loadAccessLogs();
     if (key === 'disk' || key === 'retention') loadDisk();
+    if (key === 'subscription') loadSubscriptionTemplate();
   }
   window.addEventListener('hashchange', () => {
     drawer(false);

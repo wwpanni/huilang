@@ -43,6 +43,7 @@ SECRET_FILE = BASE + "/secret_key"
 LOGIN_LOCK_PATH = DATA_DIR + "/login_lock.json"
 PANEL_PORT_FILE = BASE + "/panel_port"
 SERVER_IP_FILE = BASE + "/server_ip"
+SUBSCRIPTION_TEMPLATE_PATH = "/opt/huilang/subscription-template.json"
 XRAY_API_BASE = 10185
 XRAY_API_MAX = 10999
 XRAY_UNIT = "huilang-limit-xray@%s"                   # one xray process per tenant
@@ -1585,7 +1586,10 @@ def subscription_feed(token):
                 while proxy['name'] in names:
                     proxy['name'] += ' :%d' % proxy['port']
                 names.add(proxy['name'])
-            body = subscriptions.clash_config(proxies)
+            body = subscriptions.clash_config(
+                proxies,
+                template=subscriptions.template_text(SUBSCRIPTION_TEMPLATE_PATH),
+            )
         else:
             links = [vless_link(n) if kind == 'vless' else hy2_link(n) for kind, n in nodes]
             body = base64.b64encode(('\n'.join(links) + '\n').encode('utf-8'))

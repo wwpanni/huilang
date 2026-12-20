@@ -166,6 +166,7 @@ def _security_headers(resp):
 
 PANEL_PREFIX_FILE = "/opt/huilang/main/url_prefix"
 SERVER_IP_FILE = "/opt/huilang/main/server_ip"
+SUBSCRIPTION_TEMPLATE_PATH = "/opt/huilang/subscription-template.json"
 
 def _load_panel_prefix():
     try:
@@ -3698,6 +3699,30 @@ def user_subscription():
     return jsonify(ok=True, path=path, grants=user['subscriptions'])
 
 
+@panel.route('/subscription/template', methods=['POST'])
+@admin_api
+def subscription_template():
+    """Read, validate and store the Clash/ACL4SSR template used by subscriptions."""
+    data = _admin_data()
+    action = data.get('action')
+    if action == 'get':
+        return jsonify(ok=True, **subscriptions.template_summary(SUBSCRIPTION_TEMPLATE_PATH))
+    if action != 'save':
+        raise ValueError('无效的订阅模板操作')
+    url = str(data.get('url') or '').strip()
+    if url:
+        content = subscriptions.fetch_template(url)
+        parsed = subscriptions.parse_template(content, ['node'])
+        if not parsed['groups'] or not parsed['rules']:
+            raise ValueError('模板中没有解析到代理组或规则，请检查模板链接')
+        subscriptions.save_template_settings(SUBSCRIPTION_TEMPLATE_PATH, url, content)
+        message = '订阅模板已保存并应用'
+    else:
+        subscriptions.save_template_settings(SUBSCRIPTION_TEMPLATE_PATH, '', '')
+        message = '订阅模板已清除，恢复使用内置策略'
+    return jsonify(ok=True, msg=message, **subscriptions.template_summary(SUBSCRIPTION_TEMPLATE_PATH))
+
+
 # Separate from the secret panel prefix. This read-only endpoint accepts no
 # user name, node selector, or admin session as proof of access.
 @app.route('/sub/<token>')
@@ -3719,7 +3744,10 @@ def subscription_feed(token):
         if not entries:
             return '', 404
         if fmt == 'clash':
-            body = subscriptions.clash_config([proxy for proxy, _ in entries])
+            body = subscriptions.clash_config(
+                [proxy for proxy, _ in entries],
+                template=subscriptions.template_text(SUBSCRIPTION_TEMPLATE_PATH),
+            )
         else:
             links = '\n'.join(_proxy_link(entry) for _, entry in entries) + '\n'
             body = base64.b64encode(links.encode('utf-8'))

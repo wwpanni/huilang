@@ -226,6 +226,27 @@
   <div id="disk-rotation"></div>
 </section>
 
+<section class="panel ops-panel" id="subscription-panel" hidden>
+  <div class="panel-head">
+    <span>订阅模板</span>
+    <div class="ph-actions"><button type="button" class="btn-sm-reset" onclick="loadSubscriptionTemplate()">重新读取</button></div>
+  </div>
+  <div class="ops-note">填写 Clash 模板地址（例如 ACL4SSR_Online.ini），保存后会下载并解析其中的策略组和规则，用于生成 Clash / Mihomo 订阅 YAML。留空则使用内置策略。</div>
+  <form id="subscription-template-form">
+    <div class="form-grid">
+      <div class="full"><label for="subscription-template-url">模板链接</label>
+        <input type="url" id="subscription-template-url" name="url" placeholder="https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/config/ACL4SSR_Online.ini" autocomplete="off" spellcheck="false">
+      </div>
+    </div>
+    <div class="ops-bar">
+      <button type="submit" class="btn-sm">保存并应用</button>
+      <button type="button" class="btn-sm-danger" id="subscription-template-clear">清除模板</button>
+    </div>
+  </form>
+  <div class="ops-note" id="subscription-template-status" role="status"></div>
+  <pre id="subscription-template-preview" style="white-space:pre-wrap;word-break:break-word;max-height:320px;overflow:auto;margin:12px 0 0;"></pre>
+</section>
+
 <section class="panel ops-panel" id="guard-panel" hidden>
   <div class="panel-head"><span>Fail2ban</span><span id="guard-state" class="tag"></span>
     <div class="ph-actions"><button type="button" class="btn-sm-reset" onclick="loadGuard()">刷新状态</button></div>

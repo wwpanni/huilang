@@ -1325,3 +1325,71 @@ $('disk-run').onclick = async () => {
     await loadDisk();
   }
 };
+
+let subscriptionTemplateRequest = 0;
+function renderSubscriptionTemplate(data) {
+  const status = $('subscription-template-status');
+  const preview = $('subscription-template-preview');
+  status.classList.remove('ops-warning');
+  if (!data.url) {
+    status.textContent = '未设置模板，当前订阅使用内置策略。';
+    preview.textContent = '';
+    return;
+  }
+  const updated = data.updated_at ? new Date(data.updated_at * 1000).toLocaleString() : '未知时间';
+  status.textContent = `已保存：${data.url} · 更新于 ${updated} · ${data.group_count} 个策略组 · ${data.rule_count} 条规则 · ${data.rule_provider_count} 个规则集`;
+  if (data.error) {
+    status.textContent += ' · 解析错误：' + data.error;
+    status.classList.add('ops-warning');
+  }
+  const lines = [];
+  if (data.groups && data.groups.length) lines.push('策略组：' + data.groups.join(' / '));
+  if (data.rules && data.rules.length) lines.push('规则：\n' + data.rules.join('\n'));
+  preview.textContent = lines.join('\n\n');
+}
+async function loadSubscriptionTemplate() {
+  const status = $('subscription-template-status');
+  const request = ++subscriptionTemplateRequest;
+  status.textContent = '正在读取模板设置…';
+  status.classList.remove('ops-warning');
+  try {
+    const data = await adminRequest('subscription/template', {action:'get'});
+    if (request !== subscriptionTemplateRequest) return;
+    $('subscription-template-url').value = data.url || '';
+    renderSubscriptionTemplate(data);
+  } catch (e) {
+    if (request !== subscriptionTemplateRequest) return;
+    status.textContent = '读取失败：' + e.message;
+    status.classList.add('ops-warning');
+  }
+}
+$('subscription-template-form').onsubmit = async e => {
+  e.preventDefault();
+  const status = $('subscription-template-status');
+  const url = $('subscription-template-url').value.trim();
+  status.textContent = '正在下载并解析模板…';
+  status.classList.remove('ops-warning');
+  try {
+    const data = await adminRequest('subscription/template', {action:'save', url});
+    renderSubscriptionTemplate(data);
+    showToast(data.msg || '订阅模板已保存');
+  } catch (err) {
+    status.textContent = '保存失败：' + err.message;
+    status.classList.add('ops-warning');
+    showToastErr(err.message);
+  }
+};
+$('subscription-template-clear').onclick = async () => {
+  if (!confirm('清除订阅模板？订阅将恢复使用内置策略。')) return;
+  const status = $('subscription-template-status');
+  try {
+    const data = await adminRequest('subscription/template', {action:'save', url:''});
+    $('subscription-template-url').value = '';
+    renderSubscriptionTemplate(data);
+    showToast(data.msg || '订阅模板已清除');
+  } catch (err) {
+    status.textContent = '清除失败：' + err.message;
+    status.classList.add('ops-warning');
+    showToastErr(err.message);
+  }
+};

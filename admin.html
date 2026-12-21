@@ -410,6 +410,30 @@
   </div>
 </section>
 
+<section class="panel ops-panel" id="nodepool-panel" hidden>
+  <div class="panel-head">
+    <div class="subscription-title">
+      <span>节点域名池</span>
+      <small>管理新建节点时「换」按钮随机使用的 SNI / 伪装域名</small>
+    </div>
+    <div class="ph-actions"><button type="button" class="btn-sm-reset" onclick="loadNodePool()">重新读取</button></div>
+  </div>
+  <div class="subscription-body">
+    <div class="ops-note">一个域名一行。管理端和租户端共用此域名池，只影响以后新建的节点，已建好的节点不受影响。留空保存则恢复内置默认域名。</div>
+    <form id="nodepool-form" class="subscription-form">
+      <label for="nodepool-input" class="subscription-section-label">域名列表</label>
+      <textarea id="nodepool-input" rows="14" spellcheck="false" autocomplete="off"
+        style="width:100%;box-sizing:border-box;padding:11px 13px;background:var(--surface);border:1px solid var(--edge);border-radius:10px;color:var(--ink);font:12.5px/1.7 ui-monospace,SFMono-Regular,Consolas,monospace;resize:vertical;"></textarea>
+      <div class="ops-bar" style="padding-inline:0;">
+        <button type="submit" class="btn-sm" id="nodepool-save">保存域名池</button>
+        <button type="button" class="btn-sm-reset" id="nodepool-reset">恢复内置默认</button>
+        <span class="ops-badge" id="nodepool-count" data-tone="active">—</span>
+      </div>
+    </form>
+    <div class="subscription-status" id="nodepool-status" role="status"></div>
+  </div>
+</section>
+
 <section class="panel ops-panel" id="guard-panel" hidden>
   <div class="panel-head"><span>Fail2ban</span><span id="guard-state" class="tag"></span>
     <div class="ph-actions"><button type="button" class="btn-sm-reset" onclick="loadGuard()">刷新状态</button></div>

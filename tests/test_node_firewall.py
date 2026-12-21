@@ -199,6 +199,29 @@ class AdminInstallTests(unittest.TestCase):
         self.assertEqual(reply.status_code, 200)
         return reply.json
 
+    def test_node_pool_api_read_save_and_affects_rand_site(self):
+        base = self.main['PANEL_PREFIX'] + '/node-template'
+        headers = {'X-HuiLang-Admin': '1'}
+        initial = self.client.post(base, base_url=ORIGIN, headers=headers, json={'action': 'get'}).json
+        self.assertTrue(initial['ok'])
+        self.assertEqual(initial['sites'], initial['defaults'])
+
+        bad = self.client.post(base, base_url=ORIGIN, headers=headers,
+                               json={'action': 'save', 'sites': 'a.example.com\n127.0.0.1\nbad host!'})
+        self.assertTrue(bad.json['ok'])
+        self.assertEqual(bad.json['sites'], ['a.example.com'])
+
+        after = self.client.post(base, base_url=ORIGIN, headers=headers, json={'action': 'get'}).json
+        self.assertEqual(after['sites'], ['a.example.com'])
+        # _rand_site now draws only from the saved pool
+        for _ in range(5):
+            self.assertEqual(self.main['_rand_site'](), 'a.example.com')
+
+        cleared = self.client.post(base, base_url=ORIGIN, headers=headers,
+                                   json={'action': 'save', 'sites': ''}).json
+        self.assertTrue(cleared['ok'])
+        self.assertIn(self.main['_rand_site'](), initial['defaults'])
+
     def test_admin_add_node_labels_and_empty_states(self):
         response = self.client.get(self.main['PANEL_PREFIX'] + '/', base_url=ORIGIN)
         self.assertEqual(response.status_code, 200)

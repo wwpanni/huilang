@@ -1645,3 +1645,50 @@ $('subscription-template-clear').onclick = async () => {
     showToastErr(err.message);
   }
 };
+
+// Shared SNI / masquerade domain pool for new nodes (main + tenant panels).
+let nodePoolDefaults = [];
+function renderNodePool(data) {
+  nodePoolDefaults = data.defaults || [];
+  $('nodepool-input').value = (data.sites || []).join('\n');
+  const count = (data.sites || []).length;
+  const usingDefault = !count || (data.sites.length === nodePoolDefaults.length &&
+    data.sites.every((s,i) => s === nodePoolDefaults[i]));
+  $('nodepool-count').textContent = usingDefault ? ('内置默认 ' + (nodePoolDefaults.length) + ' 个') : (count + ' 个域名');
+  $('nodepool-count').dataset.tone = usingDefault ? 'ok' : 'active';
+}
+async function loadNodePool() {
+  const status = $('nodepool-status');
+  status.textContent = '正在读取域名池…';
+  status.classList.remove('ops-warning');
+  try {
+    const data = await adminRequest('node-template', {action:'get'});
+    renderNodePool(data);
+    status.textContent = data.sites && data.sites.length ?
+      '当前使用自定义域名池；留空保存可恢复内置默认。' :
+      '当前使用内置默认域名；修改后点「保存域名池」生效。';
+  } catch (e) {
+    status.textContent = '读取失败：' + e.message;
+    status.classList.add('ops-warning');
+  }
+}
+$('nodepool-form').onsubmit = async e => {
+  e.preventDefault();
+  const status = $('nodepool-status');
+  const sites = $('nodepool-input').value;
+  status.textContent = '正在保存…';
+  status.classList.remove('ops-warning');
+  try {
+    const data = await adminRequest('node-template', {action:'save', sites});
+    renderNodePool(data);
+    status.textContent = data.msg || '域名池已保存';
+    showToast(data.msg || '域名池已保存');
+  } catch (err) {
+    status.textContent = '保存失败：' + err.message;
+    status.classList.add('ops-warning');
+    showToastErr(err.message);
+  }
+};
+$('nodepool-reset').onclick = () => {
+  $('nodepool-input').value = nodePoolDefaults.join('\n');
+};

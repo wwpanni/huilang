@@ -24,6 +24,7 @@ import sqlite3
 import billing
 import huilang_time as clock
 import timezone_admin
+import node_template
 import traffic_store
 import nft_meter
 import port_usage
@@ -87,41 +88,18 @@ def _xray_json_opts():
         return 0o640, (0, gid)
     return 0o644, None
 
-# Masquerade / REALITY target pool (50 entries, v1.0.5).
-# Keep in sync with deploy.sh SITES and the REALITY_SITES JS array below.
+# Masquerade / REALITY target pool. The admin-managed, editable pool lives in
+# node_template.py; SITES here is only the built-in fallback (see deploy.sh too).
 # Every entry answers TLS 1.3 + ALPN h2, belongs to a large and long-lived
 # global brand, and is NOT filtered from mainland China (the client sends this
 # SNI in the clear, so a blocked one would make the node unusable).
 # Deliberately excluded: Google- and Apple-owned domains (Xray warns that their
 # shared REALITY fingerprint is blocked faster) and CN-blocked domains.
-SITES = [
-    # big tech, cloud and enterprise software
-    "www.microsoft.com", "www.bing.com", "www.cloudflare.com", "www.adobe.com",
-    "www.oracle.com", "www.ibm.com", "www.cisco.com", "www.salesforce.com",
-    "www.sap.com", "www.atlassian.com", "www.jetbrains.com", "www.autodesk.com",
-    # hardware and consumer electronics
-    "www.intel.com", "www.nvidia.com", "www.amd.com", "www.samsung.com",
-    "www.sony.com", "www.lg.com", "www.lenovo.com", "www.dell.com", "www.hp.com",
-    # automotive
-    "www.tesla.com", "www.toyota.com", "www.honda.com", "www.bmw.com",
-    "www.mercedes-benz.com", "www.volkswagen.com",
-    # retail and consumer brands
-    "www.walmart.com", "www.target.com", "www.costco.com", "www.homedepot.com",
-    "www.bestbuy.com", "www.ikea.com", "www.nike.com", "www.adidas.com",
-    # travel
-    "www.booking.com", "www.airbnb.com", "www.expedia.com",
-    # industrial / healthcare
-    "www.siemens.com", "www.bosch.com", "www.philips.com",
-    # SaaS and developer tools
-    "www.zoom.us", "www.mongodb.com", "www.elastic.co", "www.gitlab.com",
-    "www.docker.com",
-    # payments, marketplaces and gaming
-    "www.paypal.com", "www.ebay.com", "www.stripe.com", "www.xbox.com",
-]
+SITES = node_template.DEFAULT_SITES
 
 def _rand_site():
-    """Random masquerade/SNI for new nodes so every install/node doesn't share one target."""
-    return secrets.choice(SITES)
+    """Random masquerade/SNI for new nodes, drawn from the admin-managed pool."""
+    return node_template.rand_site(NODE_TEMPLATE_PATH)
 
 app = Flask(__name__)
 
@@ -167,6 +145,7 @@ def _security_headers(resp):
 PANEL_PREFIX_FILE = "/opt/huilang/main/url_prefix"
 SERVER_IP_FILE = "/opt/huilang/main/server_ip"
 SUBSCRIPTION_TEMPLATE_PATH = "/opt/huilang/subscription-template.json"
+NODE_TEMPLATE_PATH = "/opt/huilang/node-template.json"
 
 def _load_panel_prefix():
     try:
@@ -1181,7 +1160,7 @@ const APIBASE = '{{ url_for("panel.index") }}';
 var svXrayWasRunning = 0;
 // Masquerade / REALITY target pool - keep in sync with SITES (app.py) and deploy.sh.
 // v1.0.5: 50 targets, all TLS1.3+h2 and reachable from mainland China.
-const REALITY_SITES = ["www.microsoft.com","www.bing.com","www.cloudflare.com","www.adobe.com","www.oracle.com","www.ibm.com","www.cisco.com","www.salesforce.com","www.sap.com","www.atlassian.com","www.jetbrains.com","www.autodesk.com","www.intel.com","www.nvidia.com","www.amd.com","www.samsung.com","www.sony.com","www.lg.com","www.lenovo.com","www.dell.com","www.hp.com","www.tesla.com","www.toyota.com","www.honda.com","www.bmw.com","www.mercedes-benz.com","www.volkswagen.com","www.walmart.com","www.target.com","www.costco.com","www.homedepot.com","www.bestbuy.com","www.ikea.com","www.nike.com","www.adidas.com","www.booking.com","www.airbnb.com","www.expedia.com","www.siemens.com","www.bosch.com","www.philips.com","www.zoom.us","www.mongodb.com","www.elastic.co","www.gitlab.com","www.docker.com","www.paypal.com","www.ebay.com","www.stripe.com","www.xbox.com"];
+const REALITY_SITES = {{ reality_sites|tojson }};
 const LINKED_SNI_ROW = 'vl-sni';
 function randomOpenPort(){
   const used = new Set([10085, Number(location.port)]);
@@ -3741,6 +3720,27 @@ def subscription_template():
     return jsonify(ok=True, msg=message, **subscriptions.template_summary(SUBSCRIPTION_TEMPLATE_PATH))
 
 
+@panel.route('/node-template', methods=['POST'])
+@admin_api
+def node_template_api():
+    """Read or update the shared SNI/masquerade pool used by new nodes."""
+    data = _admin_data()
+    action = data.get('action')
+    if action == 'get':
+        return jsonify(ok=True, sites=node_template.sites(NODE_TEMPLATE_PATH),
+                       defaults=node_template.DEFAULT_SITES)
+    if action != 'save':
+        raise ValueError('无效的域名池操作')
+    raw = data.get('sites', '')
+    if not isinstance(raw, str):
+        raise ValueError('无效的域名列表')
+    values = [line.strip() for line in raw.splitlines() if line.strip()]
+    saved = node_template.save(NODE_TEMPLATE_PATH, values)
+    app.logger.info('HUILANG-NODE-TEMPLATE %s %d sites', (session.get('user') or '-'), len(saved))
+    message = ('域名池已保存，%d 个域名' % len(saved)) if saved else '域名池已清空，将使用内置默认域名'
+    return jsonify(ok=True, msg=message, sites=saved)
+
+
 # Separate from the secret panel prefix. This read-only endpoint accepts no
 # user name, node selector, or admin session as proof of access.
 @app.route('/sub/<token>')
@@ -4610,6 +4610,7 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
             allowlist_hint=(not os.path.exists(ALLOWLIST_HINT_FILE)),
             last_update=clock.stamp(time.time()), server_zone=clock.zone_name(),
             panel_username=panel_username, version=panel_update.CURRENT,
+            reality_sites=node_template.sites(NODE_TEMPLATE_PATH),
         )
         return html, {"nodes": nodes_json, "hy2": hy2_json}
     except Exception as e:
@@ -4619,7 +4620,8 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
                                       flash_msg=flash_msg, flash_type=flash_type,
                                       nodes=[], hy2_nodes=[], protocol_labels=TENANT_PROTOCOLS,
                                       nodes_json="[]", hy2_json="[]", clients=[], tenants=[],
-                                      panel_username=panel_username, version=panel_update.CURRENT)
+                                      panel_username=panel_username, version=panel_update.CURRENT,
+                                      reality_sites=node_template.sites(NODE_TEMPLATE_PATH))
         return html, {"nodes": [], "hy2": []}
 
 def _revoke_delegations(*, all_sessions=False):

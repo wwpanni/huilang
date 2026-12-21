@@ -27,6 +27,7 @@ import huilang_time as clock
 import node_firewall
 import login_retention
 import subscriptions
+import node_template
 
 BASE = "/opt/huilang/limit"
 DATA_DIR = BASE + "/data"
@@ -43,6 +44,7 @@ SECRET_FILE = BASE + "/secret_key"
 LOGIN_LOCK_PATH = DATA_DIR + "/login_lock.json"
 PANEL_PORT_FILE = BASE + "/panel_port"
 SERVER_IP_FILE = BASE + "/server_ip"
+NODE_TEMPLATE_PATH = "/opt/huilang/node-template.json"
 SUBSCRIPTION_TEMPLATE_PATH = "/opt/huilang/subscription-template.json"
 XRAY_API_BASE = 10185
 XRAY_API_MAX = 10999
@@ -52,12 +54,11 @@ HY2_UNIT = "huilang-limit-hysteria@%s"
 UFW_TRACK = DATA_DIR + "/ufw_ports.json"
 HY2_USER = "u"
 HY2_SNI = "www.amazon.com"
-SITES = ["www.amazon.com", "www.microsoft.com", "www.bing.com", "www.apple.com",
-         "www.cloudflare.com", "www.wikipedia.org", "www.samsung.com", "www.icloud.com"]
+SITES = node_template.DEFAULT_SITES  # built-in fallback; live pool is shared via node_template
 
 def _rand_site():
-    """Random masquerade/SNI for new nodes so tenants don't all share one target."""
-    return secrets.choice(SITES)
+    """Random masquerade/SNI for new nodes from the admin-managed shared pool."""
+    return node_template.rand_site(NODE_TEMPLATE_PATH)
 
 PROTOCOL_PORTS = node_firewall.TENANT_PORTS
 SESSION_TTL = 3600
@@ -1109,7 +1110,8 @@ def index(pt):
     installable = {kind for kind in allowed if len(t.get(kind, [])) < limits[kind]}
     return render_template_string(DASH_TPL, version=version, css=BASE_CSS, t=t, P=_panel_path(pt),
                                   allowed=allowed, limits=limits, installable=installable, ports=PROTOCOL_PORTS,
-                                  **view, used_bytes=billing.used_bytes, sites=SITES,
+                                  **view, used_bytes=billing.used_bytes,
+                                  sites=node_template.sites(NODE_TEMPLATE_PATH),
                                   qrlib=QRLIB, human=human, flash_msg=flash_msg, flash_ok=flash_ok)
 
 

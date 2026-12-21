@@ -104,6 +104,20 @@ class TenantProtocolTests(unittest.TestCase):
         self.assertEqual(len(tenants[0]['vless']), 1)
         self.assertEqual(len(tenants[1]['vless']), 1)
 
+    def test_tenant_sni_pool_comes_from_shared_template(self):
+        import node_template as nt
+        path = self.panel['NODE_TEMPLATE_PATH']
+        nt.save(path, ['www.example.com'])
+        # The dashboard renders the shared pool for the "换" button.
+        html = self.page()
+        self.assertIn('const SITES = ["www.example.com"]', html)
+        self.assertNotIn('"www.microsoft.com"', html.split('const SITES =')[1].split(';')[0])
+        # _rand_site also draws from the shared pool.
+        for _ in range(5):
+            self.assertEqual(self.panel['_rand_site'](), 'www.example.com')
+        # Tenant panel has no write endpoint for the pool.
+        self.assertFalse(any(r.rule == '/<pt>/node-template' for r in self.panel['app'].url_map.iter_rules()))
+
     def test_legacy_dashboard_and_all_grant_combinations(self):
         html = self.page()
         self.assertIn('class="console tenant-console"', html)

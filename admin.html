@@ -78,6 +78,69 @@
   </footer>
 </dialog>
 
+<div class="modal-backdrop fw-rule-modal" id="fw-allow-modal" role="dialog" aria-modal="true" aria-labelledby="fw-allow-title">
+  <div class="modal-box fw-rule-box">
+    <header class="fw-modal-head">
+      <div>
+        <h3 id="fw-allow-title">放行端口</h3>
+        <p>为指定端口添加 UFW 入站放行规则</p>
+      </div>
+      <button type="button" class="fw-modal-close" data-close-modal="fw-allow-modal" aria-label="关闭">×</button>
+    </header>
+    <form id="fw-allow-form">
+      <div class="form-grid">
+        <div><label for="fw-allow-proto">协议</label>
+          <select id="fw-allow-proto" name="proto">
+            <option value="tcp">TCP</option>
+            <option value="udp">UDP</option>
+            <option value="both">TCP + UDP</option>
+          </select>
+        </div>
+        <div><label for="fw-allow-port">端口</label>
+          <input type="number" id="fw-allow-port" name="port" min="1" max="65535" required
+            inputmode="numeric" placeholder="1-65535" autocomplete="off">
+        </div>
+        <div class="full"><label for="fw-allow-ip">来源 IP（选填）</label>
+          <input type="text" id="fw-allow-ip" name="ip" maxlength="64"
+            placeholder="留空表示所有来源；可填单个 IP 或 CIDR" autocomplete="off" spellcheck="false">
+        </div>
+      </div>
+      <p class="fw-modal-hint">留空来源 IP 会放行所有来源。删除会锁死当前 IP 的规则将被拒绝，面板端口由系统自动保护。</p>
+      <p class="fw-modal-error" id="fw-allow-error" role="alert" hidden></p>
+      <div class="modal-actions">
+        <button type="button" class="btn-cancel" data-close-modal="fw-allow-modal">取消</button>
+        <button type="submit" class="btn-sm" id="fw-allow-submit">确认放行</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="modal-backdrop fw-rule-modal" id="fw-block-modal" role="dialog" aria-modal="true" aria-labelledby="fw-block-title">
+  <div class="modal-box fw-rule-box">
+    <header class="fw-modal-head">
+      <div>
+        <h3 id="fw-block-title">封禁 IP</h3>
+        <p>在 UFW 顶部添加拒绝规则，阻止该 IP 访问全部端口</p>
+      </div>
+      <button type="button" class="fw-modal-close" data-close-modal="fw-block-modal" aria-label="关闭">×</button>
+    </header>
+    <form id="fw-block-form">
+      <div class="form-grid">
+        <div class="full"><label for="fw-block-ip">IP 地址</label>
+          <input type="text" id="fw-block-ip" name="ip" maxlength="64" required
+            placeholder="IPv4 或 IPv6 地址" autocomplete="off" spellcheck="false">
+        </div>
+      </div>
+      <p class="fw-modal-hint">封禁后会立即拒绝该 IP 的所有入站连接。同一 IP 的 Fail2ban 封禁记录请到「安全中心 → Fail2ban」管理。</p>
+      <p class="fw-modal-error" id="fw-block-error" role="alert" hidden></p>
+      <div class="modal-actions">
+        <button type="button" class="btn-cancel" data-close-modal="fw-block-modal">取消</button>
+        <button type="submit" class="btn-sm-danger" id="fw-block-submit">确认封禁</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <section class="panel ops-panel" id="tasks-panel" hidden>
   <div class="panel-head">
     <span>计划任务</span><span id="task-count" class="count"></span>

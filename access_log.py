@@ -258,6 +258,42 @@ def _location(ip, lookup):
     return lookup(ip) or '未知'
 
 
+_LOCATION_CACHE = {}
+
+
+def locations(values):
+    """Look up display locations for UFW/Fail2ban IP values, with a small cache."""
+    result = {}
+    missing = []
+    for value in values or ():
+        text = str(value or '').strip()
+        if not text:
+            continue
+        if text in _LOCATION_CACHE:
+            result[text] = _LOCATION_CACHE[text]
+        else:
+            missing.append(text)
+    if not missing:
+        return result
+    if len(_LOCATION_CACHE) > 4096:
+        _LOCATION_CACHE.clear()
+    with ExitStack() as stack:
+        _, lookup = _database(stack)
+        for text in set(missing):
+            if 'Anywhere' in text:
+                label = '全部来源'
+            elif '/' in text:
+                label = '网段'
+            else:
+                try:
+                    label = _location(_address(text), lookup)
+                except Exception:
+                    label = '未知'
+            _LOCATION_CACHE[text] = label
+            result[text] = label
+    return result
+
+
 def query(data):
     """仅供主面板管理员：每来源限定最近的日志窗口，按服务器本地时间显示。"""
     if not isinstance(data, dict):

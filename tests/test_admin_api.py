@@ -643,6 +643,20 @@ class AdminAPITests(unittest.TestCase):
         which.return_value = None
         self.assertEqual(self.post('firewall/list').json['state'],'missing')
 
+    @patch('shutil.which', return_value='/usr/sbin/ufw')
+    def test_firewall_and_fail2ban_include_locations(self, which):
+        self.login()
+        with patch.object(self.main['access_log'], 'locations',
+                          side_effect=lambda values: {value: '测试归属地' for value in values}):
+            data = self.post('firewall/list').json
+            self.assertEqual(data['blocked_locations']['192.0.2.9'], '测试归属地')
+            with patch.object(self.guard, 'status', return_value=dict(
+                    installed=True, running=True, enabled=True, version='1.0',
+                    jails=[dict(name='sshd', banned=['203.0.113.5'], failed=0, total_banned=1)],
+                    warning='')):
+                data = self.post('fail2ban/status').json
+                self.assertEqual(data['locations']['203.0.113.5'], '测试归属地')
+
     def test_ufw_protects_connected_ip(self):
         self.login()
         response = self.post('firewall/block',data={'ip':'198.51.100.1'})

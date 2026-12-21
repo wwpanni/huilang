@@ -272,6 +272,20 @@ class AccessLogTests(unittest.TestCase):
             self.assertEqual(log._location(log._address(address), lookup), '内网或保留地址')
         lookup.assert_not_called()
 
+    def test_locations_handles_single_ip_ranges_and_anywhere(self):
+        log._LOCATION_CACHE.clear()
+        self.addCleanup(log._LOCATION_CACHE.clear)
+        with patch.object(log, '_database',
+                          return_value=('测试库', lambda ip: '中国 · 广东 · 深圳' if str(ip) == '1.1.1.1' else '')):
+            result = log.locations(['Anywhere', 'Anywhere (v6)', '192.168.1.0/24', '1.1.1.1', 'bad'])
+        self.assertEqual(result, {
+            'Anywhere': '全部来源',
+            'Anywhere (v6)': '全部来源',
+            '192.168.1.0/24': '网段',
+            '1.1.1.1': '中国 · 广东 · 深圳',
+            'bad': '未知',
+        })
+
     def test_iso_codes_fallback_without_babel_and_without_chinese_translations(self):
         for standard, item in [('3166-1', {'alpha_2': 'US', 'name': 'United States'}),
                                ('3166-2', {'code': 'US-CA', 'name': 'California'})]:

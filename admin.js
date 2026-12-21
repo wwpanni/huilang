@@ -438,6 +438,109 @@ function opsFilter(id, target, view, placeholder, categories) {
   search.oninput = select.onchange = apply;
   apply();
 }
+
+const opsPagedState = new Map();
+function opsPagerNumbers(current, total) {
+  if (total <= 7) return Array.from({length: total}, (_, i) => i + 1);
+  const pages = [1];
+  const start = Math.max(2, current - 1), end = Math.min(total - 1, current + 1);
+  if (start > 2) pages.push('…');
+  for (let i = start; i <= end; i++) pages.push(i);
+  if (end < total - 1) pages.push('…');
+  pages.push(total);
+  return pages;
+}
+// Filter and paginate rows already rendered by opsTable/renderRules.
+function opsPagedFilter(id, target, view, placeholder, categories, options = {}) {
+  const bar = $(id), box = $(target);
+  const table = box.querySelector('table');
+  const rows = table ? [...table.querySelectorAll('tbody tr')] : [];
+  box.querySelectorAll('.ops-pager, .ops-paged-empty').forEach(el => el.remove());
+  if (!rows.length) {
+    bar.hidden = true; bar.replaceChildren();
+    return;
+  }
+  let state = opsPagedState.get(id);
+  if (!state || state.view !== view) {
+    state = {view, page: 1, pageSize: options.pageSize || 10, search: '', category: ''};
+    opsPagedState.set(id, state);
+    bar.replaceChildren();
+  }
+  if (!bar.firstChild) {
+    const search = element('input'), select = element('select');
+    search.type = 'search'; search.placeholder = placeholder; search.autocomplete = 'off';
+    search.setAttribute('aria-label', placeholder);
+    select.setAttribute('aria-label', '在当前列表筛选分类');
+    const count = element('span', undefined, 'ops-matches');
+    count.setAttribute('role', 'status');
+    bar.replaceChildren(search, select, count);
+  }
+  bar.hidden = false;
+  const [search, select, count] = bar.children;
+  search.value = state.search;
+  const choices = [...new Set((categories || []).filter(Boolean))];
+  select.replaceChildren(new Option('全部分类', ''), ...choices.map(name => new Option(name, name)));
+  select.value = choices.includes(state.category) ? state.category : '';
+  if (!choices.includes(state.category)) state.category = '';
+  select.hidden = choices.length < 2;
+  const empty = element('div', '未找到匹配项，请尝试其他关键词或分类。', 'empty-state ops-paged-empty');
+  box.append(empty);
+  function apply(resetPage = false) {
+    state.search = search.value.trim();
+    state.category = select.value;
+    if (resetPage) state.page = 1;
+    const query = state.search.toLowerCase();
+    const filtered = rows.filter((row, i) => {
+      const hit = !query || [...row.cells].some(cell =>
+        cell.textContent.toLowerCase().includes(query) ||
+        (cell.querySelector('.fw-cmt-input')?.value || '').toLowerCase().includes(query));
+      return hit && (!state.category || categories[i] === state.category);
+    });
+    const total = filtered.length;
+    const pages = Math.max(1, Math.ceil(total / state.pageSize));
+    state.page = Math.min(Math.max(1, state.page), pages);
+    const start = (state.page - 1) * state.pageSize;
+    const visible = new Set(filtered.slice(start, start + state.pageSize));
+    rows.forEach(row => { row.hidden = !visible.has(row); });
+    table.hidden = !total;
+    empty.hidden = !!total;
+    count.textContent = `显示 ${total} / ${rows.length} 条`;
+    box.querySelectorAll('.ops-pager').forEach(el => el.remove());
+    if (!total) return;
+    const pager = element('div', undefined, 'ops-pager');
+    pager.append(element('span', `共 ${total} 条`, 'ops-pager-total'));
+    const sizeLabel = element('label', '每页 ', 'ops-pager-size');
+    const size = element('select');
+    for (const n of (options.pageSizes || [10, 20, 50])) {
+      size.append(new Option(n + ' 条', String(n), false, n === state.pageSize));
+    }
+    size.setAttribute('aria-label', '每页条数');
+    size.onchange = () => { state.pageSize = Number(size.value); state.page = 1; apply(); };
+    sizeLabel.append(size);
+    pager.append(sizeLabel);
+    const nav = element('div', undefined, 'ops-pager-nav');
+    const prev = actionButton('上一页', () => { state.page -= 1; apply(); });
+    prev.disabled = state.page <= 1;
+    nav.append(prev);
+    for (const page of opsPagerNumbers(state.page, pages)) {
+      if (page === '…') { nav.append(element('span', '…', 'ops-pager-gap')); continue; }
+      const button = actionButton(String(page), () => { state.page = page; apply(); });
+      if (page === state.page) {
+        button.classList.add('active');
+        button.setAttribute('aria-current', 'page');
+      }
+      nav.append(button);
+    }
+    const next = actionButton('下一页', () => { state.page += 1; apply(); });
+    next.disabled = state.page >= pages;
+    nav.append(next);
+    pager.append(nav);
+    box.append(pager);
+  }
+  search.oninput = () => apply(true);
+  select.onchange = () => apply(true);
+  apply();
+}
 function selectTab(id, tab) {
   for (const btn of $(id).querySelectorAll('[data-tab]')) {
     btn.setAttribute('aria-pressed', String(btn.dataset.tab === tab));
@@ -678,13 +781,13 @@ $('task-form').onsubmit = e => {
 };
 
 // A single IP can be blocked by multiple jails and by UFW. Remove only the selected source.
-function guardBans(guard, refresh) {
+function guardBans(guard, refresh, locations = {}) {
   const rows = [];
   for (const jail of guard.jails) {
     for (const ip of jail.banned) {
       const button = actionButton('解封', btn => changeHost(btn,'fail2ban/manage',
         {action:'unban',jail:jail.name,ip},refresh,`仅从 Fail2ban 的 ${jail.name} 解封 ${ip}？`),'resume');
-      rows.push([ip, 'Fail2ban', jail.name, [button]]);
+      rows.push([ip, locations[ip] || '未知', 'Fail2ban', jail.name, [button]]);
     }
   }
   return rows;
@@ -736,9 +839,9 @@ async function loadGuard() {
     if (d.jails.some(j => j.name === selection)) select.value = selection;
     $('guard-ban').hidden = !d.jails.length;
     if (d.jails.length) {
-      const rows = guardBans(d,loadGuard);
-      opsTable('guard-bans',['封禁 IP','来源','防护规则组','操作'],rows,'当前没有 Fail2ban 封禁');
-      opsFilter('guard-filter','guard-bans','bans','搜索封禁 IP 或规则组',rows.map(row => row[2]));
+      const rows = guardBans(d,loadGuard,d.locations || {});
+      opsTable('guard-bans',['封禁 IP','归属地','来源','防护规则组','操作'],rows,'当前没有 Fail2ban 封禁');
+      opsPagedFilter('guard-filter','guard-bans','bans','搜索封禁 IP、归属地或规则组',rows.map(row => row[3]));
     }
   } catch (e) {
     if (number === guardRequest) {
@@ -1120,25 +1223,60 @@ document.addEventListener('click', e => {
   if (e.target.id === 'fw-enable') return enableFirewall();
   if (e.target.id === 'fw-reconcile') return changeHost(e.target,'firewall/reconcile',{},loadFirewall,
     '按运行状态核对节点端口：恢复缺失的托管放行规则，清理已停用节点的托管规则。不会启用 UFW 或覆盖手动规则。继续？');
+  if (e.target.id === 'fw-allow-open') return openFirewallModal('fw-allow-modal');
+  if (e.target.id === 'fw-block-open') return openFirewallModal('fw-block-modal');
+  const close = e.target.closest('[data-close-modal]');
+  if (close) return $(close.dataset.closeModal).classList.remove('open');
+  if (e.target.classList.contains('fw-rule-modal')) e.target.classList.remove('open');
   const button = e.target.closest('#fw-tabs button');
   if (button) { fwTab = button.dataset.tab; loadFirewall(); }
 });
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  const open = document.querySelector('.fw-rule-modal.open');
+  if (open) open.classList.remove('open');
+});
+function openFirewallModal(id) {
+  const modal = $(id);
+  modal.classList.add('open');
+  const form = modal.querySelector('form');
+  if (form) form.reset();
+  const error = modal.querySelector('.fw-modal-error');
+  if (error) { error.hidden = true; error.textContent = ''; }
+  const input = modal.querySelector('input');
+  if (input) input.focus();
+}
+function firewallModalError(form, message) {
+  const error = form.querySelector('.fw-modal-error');
+  if (!error) return;
+  error.textContent = message || '';
+  error.hidden = !message;
+}
 document.addEventListener('submit', e => {
-  if (e.target.id !== 'fw-block') return;
+  const form = e.target;
+  if (form.id !== 'fw-allow-form' && form.id !== 'fw-block-form') return;
   e.preventDefault();
-  const payload = new FormData(e.target);
-  changeHost(e.target.querySelector('button'),'firewall/block',payload,() => {
-    e.target.reset(); return loadFirewall();
-  }, `在 UFW 顶部添加规则，拒绝 ${payload.get('ip')} 访问全部端口？`);
+  const modal = form.closest('.modal-backdrop');
+  const submit = form.querySelector('[type=submit]');
+  const payload = new FormData(form);
+  const path = form.id === 'fw-allow-form' ? 'firewall/allow' : 'firewall/block';
+  firewallModalError(form, '');
+  submit.disabled = true;
+  adminRequest(path, payload).then(data => {
+    modal.classList.remove('open');
+    form.reset();
+    showToast(data.msg || (form.id === 'fw-allow-form' ? '端口已放行' : 'IP 已封禁'));
+    return loadFirewall();
+  }).catch(error => {
+    firewallModalError(form, error.message);
+  }).finally(() => { submit.disabled = false; });
 });
 async function loadFirewall(result = '') {
   const number = ++fwRequest;
   const tab = fwTab;
   activationResult(result);
   selectTab('fw-tabs',tab);
-  const add = document.querySelector('#fw-panel .fw-add');
-  const allow = $('fw-allow-me');
-  add.hidden = allow.hidden = $('fw-reconcile').hidden = $('fw-block').hidden = $('fw-limit').hidden = true;
+  $('fw-reconcile').hidden = $('fw-allow-open').hidden = $('fw-block-open').hidden = $('fw-limit').hidden = true;
   $('fw-activation').hidden = true;
   $('fw-metrics').hidden = $('fw-filter').hidden = true;
   $('fw-summary').classList.remove('ops-warning');
@@ -1167,39 +1305,40 @@ async function loadFirewall(result = '') {
     if (d?.setup_warning) messages.push('上次安装或升级：' + d.setup_warning);
     $('fw-activation').hidden = d?.state !== 'inactive';
     $('fw-enable').disabled = fwEnabling;
-    allow.hidden = $('fw-reconcile').hidden = FW.off;
+    $('fw-reconcile').hidden = FW.off;
     if (tab === 'listen') {
       messages.push('本机 TCP / UDP 监听地址，包含本地回环。监听不代表防火墙或云安全组已放行。');
       if (sockets.value) {
         const rows = sockets.value.listeners.map(l => [l.port,l.proto.toUpperCase(),l.address]);
         setT('fw-count', rows.length);
         opsTable('fw-body',['端口','协议','本机地址'],rows,'没有检测到监听端口');
-        opsFilter('fw-filter','fw-body',tab,'搜索端口或本机地址',rows.map(row => row[1]));
+        opsPagedFilter('fw-filter','fw-body',tab,'搜索端口或本机地址',rows.map(row => row[1]));
       } else messages.push('监听读取失败：' + sockets.reason.message);
     } else if (tab === 'blocked') {
-      $('fw-block').hidden = FW.off;
+      $('fw-block-open').hidden = FW.off;
+      const locations = d?.blocked_locations || {};
       const rows = blocked.map(r => {
         const btn = actionButton('解封', () => fwDelete(r.num), 'resume');
-        return [r.from,'UFW · ' + r.action, r.to, [btn]];
+        return [r.from, locations[r.from] || '未知', 'UFW · ' + r.action, r.to, [btn]];
       });
       const g = guard.value;
       if (!g) messages.push('Fail2ban 读取失败：' + guard.reason.message);
       else {
         if (!g.installed || !g.running) messages.push(g.installed?'Fail2ban 未运行':'Fail2ban 未安装');
         if (g.warning) messages.push(g.warning);
-        rows.push(...guardBans(g,loadFirewall));
+        rows.push(...guardBans(g,loadFirewall,g.locations || {}));
       }
       messages.push('同一 IP 可能有多个封禁来源，解封仅作用于所选记录。');
       setT('fw-count', rows.length);
-      opsTable('fw-body',['来源 IP / 范围','封禁来源','目标 / 规则组','操作'],rows,'已读取的数据中没有封禁记录');
-      opsFilter('fw-filter','fw-body',tab,'搜索 IP、目标或规则组',rows.map(row => row[1] === 'Fail2ban' ? 'Fail2ban' : 'UFW'));
+      opsTable('fw-body',['来源 IP / 范围','归属地','封禁来源','目标 / 规则组','操作'],rows,'已读取的数据中没有封禁记录');
+      opsPagedFilter('fw-filter','fw-body',tab,'搜索 IP、归属地、目标或规则组',rows.map(row => row[2].startsWith('Fail2ban') ? 'Fail2ban' : 'UFW'));
     } else if (!FW.off) {
-      add.hidden = false;
+      $('fw-allow-open').hidden = false;
       const rules = tab === 'ports' ? allowed : FW.rules;
       if (tab === 'ports') messages.push('仅列出入站放行和限速规则，实际访问还受规则顺序、封禁和云安全组影响。');
       setT('fw-count', rules.length);
       renderRules(rules);
-      opsFilter('fw-filter','fw-body',tab,'搜索端口、来源或备注',rules.map(r => r.action + ' ' + r.direction));
+      opsPagedFilter('fw-filter','fw-body',tab,'搜索端口、来源或备注',rules.map(r => r.action + ' ' + r.direction));
     }
     setT('fw-summary', messages.join(' · '));
   } catch (e) { if (fwRequest === number) setT('fw-summary', '刷新失败：' + e.message); }

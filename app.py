@@ -868,7 +868,8 @@ PANEL_HTML = METER_HTML + r"""
       <span style="flex:1;"></span>
       <button type="button" class="btn-sm-reset" id="fw-reconcile" hidden>同步节点端口</button>
       <button type="button" class="btn-sm-reset" onclick="loadFirewall()">刷新</button>
-      <button type="button" class="btn-sm" id="fw-allow-me" hidden onclick="allowMyIp()" title="放行当前访问 IP 访问面板端口，避免误删规则把面板锁掉">放行当前 IP</button>
+      <button type="button" class="btn-sm" id="fw-allow-open" hidden>+ 放行端口</button>
+      <button type="button" class="btn-sm-danger" id="fw-block-open" hidden>+ 封禁 IP</button>
     </div>
     <div id="fw-metrics" class="ops-metrics" hidden></div>
     <div class="ops-bar limit-access" id="fw-activation" hidden>
@@ -887,28 +888,9 @@ PANEL_HTML = METER_HTML + r"""
     </div>
     <div id="fw-summary" class="ops-note" role="status"></div>
     <div id="fw-limit" class="ops-bar limit-access" hidden></div>
-    <form id="fw-block" class="ops-bar" hidden>
-      <input required type="text" name="ip" placeholder="IPv4 或 IPv6 地址" aria-label="封禁 IP" maxlength="45" autocomplete="off">
-      <button class="btn-sm-danger">UFW 封禁 IP</button>
-      <a href="#fail2ban">管理 Fail2ban →</a>
-    </form>
     <div id="fw-filter" class="ops-filter" hidden></div>
     <div id="fw-body">
       <div class="empty-state">正在读取 ufw 规则…</div>
-    </div>
-    <div class="fw-add">
-      <span style="font-size:12px;color:#8a929e;">放行</span>
-      <input type="number" id="fw-port" inputmode="numeric" min="1" max="65535" placeholder="端口" autocomplete="off">
-      <select id="fw-proto" aria-label="协议">
-        <option value="tcp">tcp</option>
-        <option value="udp">udp</option>
-        <option value="both">tcp+udp</option>
-      </select>
-      <button type="button" class="btn-sm" onclick="fwAllowPort()">+ 放行端口</button>
-      <span style="font-size:12px;color:#8a929e;">或</span>
-      <input type="text" id="fw-ip" placeholder="来源 IP" autocomplete="off">
-      <button type="button" class="btn-sm" onclick="fwAllowIp()">+ 放行 IP→端口</button>
-      <span class="hint" style="margin-left:auto;font-size:11.5px;">删除会锁死当前 IP 的规则将被拒绝，面板端口由系统自动保护</span>
     </div>
   </div>
 
@@ -1862,28 +1844,6 @@ function fwPost(path, body, okMsg){
     })
     .catch(function(){ showToastErr('连接失败，请重试'); });
 }
-function fwAllowPort(){
-  const p = $('fw-port').value;
-  if (!p || !(Number(p) >= 1 && Number(p) <= 65535)) { showToastErr('请填写 1-65535 的端口'); return; }
-  const fd = new FormData();
-  fd.append('port', p); fd.append('proto', $('fw-proto').value);
-  fwPost('firewall/allow', fd, '端口已放行');
-}
-function fwAllowIp(){
-  const ip = $('fw-ip').value.trim(), p = $('fw-port').value;
-  if (!ip) { showToastErr('请填写来源 IP'); return; }
-  if (!p || !(Number(p) >= 1 && Number(p) <= 65535)) { showToastErr('请填写 1-65535 的端口'); return; }
-  const fd = new FormData();
-  fd.append('port', p); fd.append('proto', $('fw-proto').value); fd.append('ip', ip);
-  fwPost('firewall/allow', fd, '已放行 ' + ip + ' → 端口 ' + p);
-}
-function allowMyIp(){
-  if (!FW.port) { loadFirewall(); return; }
-  if (!FW.ip) { showToastErr('未能获取当前 IP'); return; }
-  const fd = new FormData();
-  fd.append('port', FW.port); fd.append('proto', 'tcp'); fd.append('ip', FW.ip);
-  fwPost('firewall/allow', fd, '已放行当前 IP 访问面板端口');
-}
 function fwDelete(n){
   const rule = FW.rules.find(r => r.num === n);
   if (!rule) return loadFirewall();
@@ -2147,7 +2107,11 @@ def tasks_change():
 @panel.route('/fail2ban/status', methods=['POST'])
 @admin_api
 def fail2ban_status():
-    return jsonify(ok=True, **fail2ban_admin.status())
+    result = fail2ban_admin.status()
+    result['locations'] = access_log.locations(
+        ip for jail in result.get('jails', []) for ip in jail.get('banned', [])
+    )
+    return jsonify(ok=True, **result)
 
 
 @panel.route('/fail2ban/manage', methods=['POST'])
@@ -4180,8 +4144,11 @@ def firewall_list():
         warning = UFW_NOTICE.read_text(encoding='utf-8')[:500] if state != 'active' else ''
     except OSError:
         warning = ''
+    blocked = [r.get('from', '') for r in rules
+               if r.get('direction') == 'IN' and r.get('action') in ('DENY', 'REJECT')]
     return jsonify(ok=True, state=state, ufw_off=state != 'active', rules=rules, limit=limit,
-                   setup_warning=warning, current_ip=request.remote_addr or '', panel_port=_panel_port())
+                   setup_warning=warning, current_ip=request.remote_addr or '', panel_port=_panel_port(),
+                   blocked_locations=access_log.locations(blocked))
 
 
 def _panel_ufw_setup(*, preview, expected=None):

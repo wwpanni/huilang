@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" role="img" aria-label="HuiLang">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b3b3c"/>
+      <stop offset="0.55" stop-color="#0d2b36"/>
+      <stop offset="1" stop-color="#0a1f2c"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#26d5be"/>
+      <stop offset="1" stop-color="#5eead4"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.2" cy="0.2" r="0.9">
+      <stop offset="0" stop-color="#26d5be" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#26d5be" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1200" height="300" rx="24" fill="url(#bg)"/>
+  <rect width="1200" height="300" rx="24" fill="url(#glow)"/>
+  <g opacity="0.18" fill="none" stroke="#5eead4" stroke-width="1.6">
+    <path d="M-40 210 C 160 130 300 270 520 200 S 900 120 1240 200"/>
+    <path d="M-40 232 C 160 152 300 292 520 222 S 900 142 1240 222"/>
+    <path d="M-40 254 C 160 174 300 314 520 244 S 900 164 1240 244"/>
+  </g>
+  <g transform="translate(72 84) scale(3.2)">
+    <path fill="#26d5be" d="M10 4h9l-4 14q-6-1-11 5z"/>
+    <path fill="#f8fafc" d="M25 4h9l-4 14c-3 10-13 3-19 11l-2 7H0l3-10c5-13 18-2 20-14Z"/>
+    <path fill="#26d5be" d="M30 21q-4 5-10 5l-3 10h9z"/>
+  </g>
+  <text x="228" y="138" font-family="Segoe UI, PingFang SC, Microsoft YaHei, sans-serif" font-size="72" font-weight="700" fill="#f8fafc" letter-spacing="1">HuiLang</text>
+  <text x="232" y="186" font-family="Segoe UI, PingFang SC, Microsoft YaHei, sans-serif" font-size="25" fill="#a7f3eb">多租户 Xray（VLESS-REALITY）+ Hysteria2 管理面板</text>
+  <g transform="translate(232 218)">
+    <rect width="150" height="36" rx="18" fill="#26d5be" fill-opacity="0.16" stroke="#26d5be" stroke-opacity="0.55"/>
+    <text x="75" y="24" text-anchor="middle" font-family="Segoe UI, PingFang SC, Microsoft YaHei, sans-serif" font-size="16" font-weight="600" fill="#5eead4">v2.0.0</text>
+    <rect x="166" width="170" height="36" rx="18" fill="#f8fafc" fill-opacity="0.07" stroke="#f8fafc" stroke-opacity="0.18"/>
+    <text x="251" y="24" text-anchor="middle" font-family="Segoe UI, PingFang SC, Microsoft YaHei, sans-serif" font-size="16" fill="#cbd5e1">已全部重构</text>
+    <rect x="352" width="196" height="36" rx="18" fill="#f8fafc" fill-opacity="0.07" stroke="#f8fafc" stroke-opacity="0.18"/>
+    <text x="450" y="24" text-anchor="middle" font-family="Segoe UI, PingFang SC, Microsoft YaHei, sans-serif" font-size="16" fill="#cbd5e1">独立维护 · MIT</text>
+  </g>
+</svg>

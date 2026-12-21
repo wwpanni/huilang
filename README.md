@@ -1,13 +1,19 @@
 # HuiLang
 
-**当前版本：v1.2.24** · [更新日志](CHANGELOG.md) · [流量统计与配额](#流量统计与配额) · [服务器更新说明](DEPLOY.md#5-更新与卸载)
+![HuiLang](docs/banner.svg)
+
+**当前版本：v2.0.0** · [更新日志](CHANGELOG.md) · [流量统计与配额](#流量统计与配额) · [服务器更新说明](DEPLOY.md#5-更新与卸载)
 
 > **一台服务器，多个互不可见的租户。**
 > 多租户 Xray（VLESS-REALITY）+ Hysteria2 管理面板，按租户隔离进程、独立面板入口与流量配额。
 
 HuiLang 面向需要把一台 VPS 拆分给多个用户/租户使用的场景。主面板负责系统状态、VLESS-REALITY/Hysteria2 节点、用户、防火墙和租户管理；每个租户通过自己的面板管理节点和流量，互相看不到对方的配置。
 
-本项目基于 [Hive](https://github.com/sebastian7577/hive)（MIT 许可）改名并二次开发，原始版权声明保留在 [LICENSE](LICENSE)。
+HuiLang 已进行全部重构，不再引用或依赖任何上游仓库，全部代码与文档均为独立维护，以 MIT 许可发布。
+
+![HuiLang 架构](docs/architecture.svg)
+
+![核心功能](docs/features.svg)
 
 ## 安装与卸载
 
@@ -373,4 +379,4 @@ huilang uninstall
 
 ## 许可与来源
 
-本项目基于 [Hive](https://github.com/sebastian7577/hive)（MIT 许可）改名并二次开发；原始版权声明保留在 [LICENSE](LICENSE)。HuiLang 的修改与新增功能同样以 MIT 许可发布。
+HuiLang 已进行全部重构，不再引用或依赖任何上游仓库；全部代码与文档均为独立维护，以 [MIT 许可](LICENSE)发布。

@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="330" viewBox="0 0 1100 330" role="img" aria-label="HuiLang 功能">
+  <rect width="1100" height="330" rx="20" fill="#0b1f29"/>
+  <text x="44" y="52" font-family="Segoe UI, PingFang SC, Microsoft YaHei, sans-serif" font-size="24" font-weight="700" fill="#f8fafc">核心功能</text>
+  <text x="44" y="80" font-family="Segoe UI, PingFang SC, Microsoft YaHei, sans-serif" font-size="14" fill="#94a3b8">面向多租户场景的一体化管理面板</text>
+  <g font-family="Segoe UI, PingFang SC, Microsoft YaHei, sans-serif">
+    <g transform="translate(44 110)">
+      <rect width="322" height="88" rx="14" fill="#102a33" stroke="#26d5be" stroke-opacity="0.35"/>
+      <text x="20" y="36" font-size="16" font-weight="700" fill="#5eead4">租户隔离</text>
+      <text x="20" y="62" font-size="12.5" fill="#94a3b8">独立面板、独立进程、独立配额，互不可见</text>
+    </g>
+    <g transform="translate(389 110)">
+      <rect width="322" height="88" rx="14" fill="#102a33" stroke="#38bdf8" stroke-opacity="0.35"/>
+      <text x="20" y="36" font-size="16" font-weight="700" fill="#7dd3fc">VLESS-REALITY + Hysteria2</text>
+      <text x="20" y="62" font-size="12.5" fill="#94a3b8">节点增删、暂停恢复、密钥自动生成</text>
+    </g>
+    <g transform="translate(734 110)">
+      <rect width="322" height="88" rx="14" fill="#102a33" stroke="#a78bfa" stroke-opacity="0.35"/>
+      <text x="20" y="36" font-size="16" font-weight="700" fill="#c4b5fd">智能订阅</text>
+      <text x="20" y="62" font-size="12.5" fill="#94a3b8">UA 自动识别、ACL4SSR 模板、策略组生成</text>
+    </g>
+    <g transform="translate(44 214)">
+      <rect width="322" height="88" rx="14" fill="#102a33" stroke="#f59e0b" stroke-opacity="0.35"/>
+      <text x="20" y="36" font-size="16" font-weight="700" fill="#fcd34d">流量统计与配额</text>
+      <text x="20" y="62" font-size="12.5" fill="#94a3b8">实时网速曲线、按月重置、到期管理</text>
+    </g>
+    <g transform="translate(389 214)">
+      <rect width="322" height="88" rx="14" fill="#102a33" stroke="#f472b6" stroke-opacity="0.35"/>
+      <text x="20" y="36" font-size="16" font-weight="700" fill="#f9a8d4">安全防护</text>
+      <text x="20" y="62" font-size="12.5" fill="#94a3b8">UFW、Fail2ban、访问日志、IP 归属地</text>
+    </g>
+    <g transform="translate(734 214)">
+      <rect width="322" height="88" rx="14" fill="#102a33" stroke="#34d399" stroke-opacity="0.35"/>
+      <text x="20" y="36" font-size="16" font-weight="700" fill="#6ee7b7">自动 HTTPS 证书</text>
+      <text x="20" y="62" font-size="12.5" fill="#94a3b8">Let's Encrypt IP 证书申请与自动续期</text>
+    </g>
+  </g>
+</svg>

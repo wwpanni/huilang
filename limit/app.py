@@ -1610,6 +1610,12 @@ def subscription_feed(token):
             body = base64.b64encode(('\n'.join(links) + '\n').encode('utf-8'))
         response = Response(body, mimetype='text/plain')
         response.headers['Vary'] = 'User-Agent'
+        response.headers['Subscription-Userinfo'] = subscriptions.userinfo_header(
+            upload=t.get('used_up', 0),
+            download=t.get('used_down', 0),
+            total=t.get('quota_bytes', 0),
+            expire=t.get('expires_at', 0),
+        )
         return response
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
         return '', 503

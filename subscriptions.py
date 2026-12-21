@@ -80,6 +80,19 @@ def resolve_format(requested, user_agent=''):
     return None
 
 
+def userinfo_header(upload=0, download=0, total=0, expire=0):
+    """Build the standard Subscription-Userinfo response header value."""
+    def number(value):
+        try:
+            return max(0, int(value or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    return 'upload=%d; download=%d; total=%d; expire=%d' % (
+        number(upload), number(download), number(total), number(expire),
+    )
+
+
 def proxy_yaml(proxies):
     # JSON-quoted strings are YAML scalars too. In particular, preserve leading
     # zeroes in short IDs and prevent names/newlines becoming extra YAML keys.

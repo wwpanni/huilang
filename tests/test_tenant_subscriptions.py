@@ -192,3 +192,18 @@ class TenantSubscriptionTests(unittest.TestCase):
         self.assertTrue(base64.b64decode(response.data, validate=True).decode().startswith('vless://'))
         response = self.reader.get(A + path + '?format=clash', headers={'User-Agent': 'v2rayN/7.0'})
         self.assertTrue(response.get_data(as_text=True).startswith('proxies:\n'))
+
+    def test_subscription_userinfo_header(self):
+        path = self.issue()
+        for suffix in ('', '?format=clash'):
+            response = self.reader.get(A + path + suffix)
+            self.assertEqual(
+                response.headers.get('Subscription-Userinfo'),
+                'upload=10; download=20; total=1000; expire=0',
+            )
+        self.update(expires_at=4102444800)
+        response = self.reader.get(A + path)
+        self.assertEqual(
+            response.headers.get('Subscription-Userinfo'),
+            'upload=10; download=20; total=1000; expire=4102444800',
+        )

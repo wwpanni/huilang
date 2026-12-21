@@ -261,48 +261,63 @@
   </div>
 </section>
 
-<section class="ov-page panel" id="traffic-settings-panel" hidden>
-  <div class="ov-head ov-title">
-    <h1>流量统计设置</h1>
-    <a class="ov-link" href="#billing">返回流量统计</a>
+<section class="panel ops-panel" id="traffic-settings-panel" hidden>
+  <div class="panel-head">
+    <div class="subscription-title">
+      <span>流量统计设置</span>
+      <small>调整流量采集间隔、计费周期与网速历史策略</small>
+    </div>
+    <div class="ph-actions"><a class="rate-link" href="#billing">返回流量统计</a></div>
   </div>
-  <div class="traffic-settings-stack">
-    <form class="async-form ov-card" id="billingForm" method="post" action="{{ url_for('panel.admin_billing') }}">
-      <h2>流量统计设置</h2>
-      <div class="ov-intervals">
-        <label for="sample-interval">实时流量采集间隔<small>默认 1 秒</small></label>
-        <input type="number" inputmode="numeric" id="sample-interval" name="sample_interval" min="1" max="30" step="1" value="{{ sample_interval|default(1) }}" aria-describedby="billing-help" required><span>秒</span>
-        <label for="billing-interval">统计 / 计费时间间隔<small>默认 5 秒</small></label>
-        <input type="number" inputmode="numeric" id="billing-interval" name="interval" min="1" max="30" step="1" value="{{ interval|default(5) }}" aria-describedby="billing-help" required><span>秒</span>
-      </div>
-      <p id="billing-help">主面板和租户均适用。两个间隔均为 1–30 秒，计费间隔不能小于采集间隔。若不是采集间隔的整数倍，达到计费时间后的首次采样即结算。</p>
-      <p>采集越频繁，服务器负担越大。计费间隔越长，超额停用延迟越久。</p>
-      <label class="ov-tenant-totals" for="show-tenant-totals">
-        <span>租户显示累计上传 / 下载</span>
-        <input type="checkbox" role="switch" id="show-tenant-totals" name="show_tenant_totals" value="1" aria-describedby="tenant-totals-help"{% if show_tenant_totals %} checked{% endif %}>
-      </label>
-      <p id="tenant-totals-help">开启后，所有租户都能看到自己本期的上传和下载总量。关闭只隐藏明细，不影响计费和实时网速。</p>
-      <button type="submit" class="ov-btn ov-primary">保存设置</button>
-    </form>
-    <form id="speed-settings" class="ov-card" aria-labelledby="speed-settings-title" method="post">
-      <div class="ov-head">
-        <h2 id="speed-settings-title">实时网速设置</h2>
-        <span id="speed-storage">历史占用 —</span>
-      </div>
-      <div class="speed-policy">
-        <label for="speed-retention">历史保留时长
-          <select id="speed-retention" disabled>
-            {% for seconds, text in [(300,'5 分钟'), (1800,'30 分钟'), (3600,'1 小时'), (10800,'3 小时'), (21600,'6 小时'), (43200,'12 小时'), (86400,'1 天（默认）'), (259200,'3 天'), (604800,'7 天')] %}
-            <option value="{{ seconds }}"{% if seconds == 86400 %} selected{% endif %}>{{ text }}</option>
-            {% endfor %}
-          </select>
+  <div class="ops-note disk-status" role="status"></div>
+  <div class="settings-grid">
+    <form id="billingForm" class="async-form" method="post" action="{{ url_for('panel.admin_billing') }}">
+      <fieldset class="settings-card">
+        <legend>采集与计费</legend>
+        <p>主面板和租户均适用。计费间隔不能小于采集间隔；采集越频繁服务器负担越大，计费间隔越长超额停用延迟越久。</p>
+        <div class="form-grid">
+          <div>
+            <label for="sample-interval">实时流量采集间隔</label>
+            <input type="number" inputmode="numeric" id="sample-interval" name="sample_interval" min="1" max="30" step="1" value="{{ sample_interval|default(1) }}" aria-describedby="billing-help" required>
+            <span class="hint">默认 1 秒，范围 1–30 秒</span>
+          </div>
+          <div>
+            <label for="billing-interval">统计 / 计费时间间隔</label>
+            <input type="number" inputmode="numeric" id="billing-interval" name="interval" min="1" max="30" step="1" value="{{ interval|default(5) }}" aria-describedby="billing-help" required>
+            <span class="hint">默认 5 秒，范围 1–30 秒</span>
+          </div>
+        </div>
+        <p id="billing-help" class="settings-preview">若计费间隔不是采集间隔的整数倍，达到计费时间后的首次采样即结算。</p>
+        <label class="ts-switch" for="show-tenant-totals">
+          <span>租户显示累计上传 / 下载</span>
+          <input type="checkbox" role="switch" id="show-tenant-totals" name="show_tenant_totals" value="1" aria-describedby="tenant-totals-help"{% if show_tenant_totals %} checked{% endif %}>
         </label>
-        <button type="submit" class="ov-btn ov-primary" id="speed-save" disabled>保存网速设置</button>
-        <button type="button" class="ov-btn" id="speed-clear" disabled>清空网速历史</button>
-      </div>
-      <p>适用于服务器网卡和所有租户。缩短保留时长会删除超期记录。调整保留时长或清空历史均不影响计费、已用流量或配额。</p>
-      <div id="speed-settings-status" role="status">正在读取设置…</div>
-      <button type="button" id="speed-retry" class="ov-link" hidden>重新读取</button>
+        <p id="tenant-totals-help">开启后所有租户都能看到自己本期的上传和下载总量；关闭只隐藏明细，不影响计费和实时网速。</p>
+        <div class="ts-actions"><button type="submit" class="btn-sm">保存设置</button></div>
+      </fieldset>
+    </form>
+    <form id="speed-settings" method="post">
+      <fieldset class="settings-card">
+        <legend>实时网速</legend>
+        <p>适用于服务器网卡和所有租户。缩短保留时长会删除超期记录；调整保留时长或清空历史均不影响计费、已用流量或配额。</p>
+        <div class="form-grid">
+          <div>
+            <label for="speed-retention">历史保留时长</label>
+            <select id="speed-retention" disabled>
+              {% for seconds, text in [(300,'5 分钟'), (1800,'30 分钟'), (3600,'1 小时'), (10800,'3 小时'), (21600,'6 小时'), (43200,'12 小时'), (86400,'1 天（默认）'), (259200,'3 天'), (604800,'7 天')] %}
+              <option value="{{ seconds }}"{% if seconds == 86400 %} selected{% endif %}>{{ text }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+        <div class="ts-actions">
+          <button type="submit" class="btn-sm" id="speed-save" disabled>保存网速设置</button>
+          <button type="button" class="btn-sm-reset" id="speed-clear" disabled>清空网速历史</button>
+          <span id="speed-storage">历史占用 —</span>
+        </div>
+        <p id="speed-settings-status" role="status">正在读取设置…</p>
+        <button type="button" id="speed-retry" class="btn-sm-reset" hidden>重新读取</button>
+      </fieldset>
     </form>
   </div>
 </section>

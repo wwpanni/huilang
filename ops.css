@@ -191,10 +191,45 @@ html.dark :is(.ops-panel,#fw-panel) {
   color:var(--muted); font:11.5px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace;
   white-space:pre-wrap; word-break:break-word;
 }
+
+/* Traffic statistics settings */
+#traffic-settings-panel .panel-head { align-items:flex-start; }
+#traffic-settings-panel .settings-grid { padding:18px var(--ops-pad) 22px; }
+#traffic-settings-panel .settings-card { padding:14px 18px 18px; }
+#traffic-settings-panel .settings-card > p:first-of-type { margin-bottom:16px; }
+#traffic-settings-panel .form-grid .hint { display:block; color:var(--muted); font-size:11.5px; line-height:1.5; margin-top:5px; }
+#traffic-settings-panel .settings-preview { color:var(--accent); background:var(--tint); border-radius:9px; padding:10px 12px; margin:14px 0 0; font-size:12.5px; line-height:1.6; }
+#traffic-settings-panel .ts-switch {
+  display:flex; align-items:center; justify-content:space-between; gap:12px; cursor:pointer;
+  min-height:46px; margin:16px 0 0; padding-top:12px; border-top:1px solid var(--line); font-weight:550;
+}
+#traffic-settings-panel .ts-switch input {
+  appearance:none; cursor:pointer; flex:none; width:44px; height:24px; min-height:0; margin:0;
+  background:var(--muted); border:0; border-radius:24px; padding:3px; transition:background .2s;
+}
+#traffic-settings-panel .ts-switch input::before {
+  content:''; display:block; width:18px; height:18px; border-radius:50%; background:#fff; transition:transform .2s;
+}
+#traffic-settings-panel .ts-switch input:checked { background:var(--primary); }
+#traffic-settings-panel .ts-switch input:checked::before { transform:translateX(20px); }
+#traffic-settings-panel .ts-switch input:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+#traffic-settings-panel #tenant-totals-help { margin:0; }
+#traffic-settings-panel .ts-actions {
+  display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin:16px 0 0;
+}
+#traffic-settings-panel .ts-actions button { flex:0 0 auto; }
+#traffic-settings-panel #speed-storage {
+  color:var(--muted); font-size:12px; background:var(--wash); border-radius:7px; padding:5px 9px; margin-left:auto;
+}
+#traffic-settings-panel #speed-clear { margin-left:0; }
+#traffic-settings-panel #speed-settings-status { color:var(--muted); font-size:12.5px; line-height:1.6; margin:14px 0 0; }
+#traffic-settings-panel #speed-retry { margin-top:8px; }
 @media (max-width:720px) {
   .subscription-url-row { flex-wrap:wrap; }
   .subscription-url-row input { flex-basis:100%; }
   .subscription-url-row button { flex:1 1 auto; }
+  #traffic-settings-panel .settings-grid { padding:14px; }
+  #traffic-settings-panel #speed-storage { margin-left:0; }
 }
 
 /* Firewall add/block modals */

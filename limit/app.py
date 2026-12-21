@@ -1375,6 +1375,15 @@ def _check_install(t, kind):
         raise InstallDenied("此类节点数量已达上限（%d 个）。如需增加，请联系管理员。" % limit)
 
 
+def _ensure_unique_node_name(t, kind, node):
+    """Keep node names unique inside one tenant; other tenants stay isolated."""
+    name = _node_name(kind, node).strip()
+    for other_kind in ('vless', 'hy2'):
+        for other in t.get(other_kind, []):
+            if _node_name(other_kind, other).strip() == name:
+                raise RuntimeError("节点名称「%s」已存在，请换一个名称。" % name)
+
+
 def _install(pt, kind, build):
     t = _need(pt)
     if not t:
@@ -1386,6 +1395,7 @@ def _install(pt, kind, build):
         _check_install(current, kind)
         port = check_port(ts, request.form.get("port"), tcp=kind == "vless", udp=kind == "hy2")
         node = build(ts, port)
+        _ensure_unique_node_name(current, kind, node)
         node["ui_creator"] = current["name"]
         if kind == "vless":
             _ensure_api_port(ts, current)

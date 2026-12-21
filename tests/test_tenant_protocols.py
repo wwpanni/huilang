@@ -74,6 +74,36 @@ class TenantProtocolTests(unittest.TestCase):
         self.assertNotIn('X-HuiLang-Admin', html)
         self.assertNotIn('id="quota-panel"', html)
 
+    def test_node_names_are_unique_per_tenant(self):
+        added = self.add('vless', remark='同名节点')
+        self.assertIn('节点已添加', added.get_data(as_text=True))
+        duplicate = self.add('hy2', name='同名节点')
+        self.assertIn('节点名称「同名节点」已存在', duplicate.get_data(as_text=True))
+        self.assertEqual(len(self.read()[0]['vless']), 1)
+        self.assertEqual(len(self.read()[0]['hy2']), 0)
+
+        tenants = self.read()
+        tenants[1].update(
+            user='other', pass_hash=self.panel['sha256']('password'),
+            quota_bytes=1024, used_up=0, used_down=0,
+            allowed_protocols=['vless', 'hy2'], vless=[], hy2=[],
+        )
+        self.save(tenants)
+        other = self.panel['app'].test_client()
+        login = other.post('https://panel.example:41002/other/login',
+                           data=dict(username='other', password='password'))
+        self.assertEqual(login.status_code, 302)
+        response = other.post(
+            'https://panel.example:41002/other/add/vless',
+            data=dict(port=21002, remark='同名节点'),
+            headers={'X-Limit-Panel': '1'},
+            follow_redirects=True,
+        )
+        self.assertIn('节点已添加', response.get_data(as_text=True))
+        tenants = self.read()
+        self.assertEqual(len(tenants[0]['vless']), 1)
+        self.assertEqual(len(tenants[1]['vless']), 1)
+
     def test_legacy_dashboard_and_all_grant_combinations(self):
         html = self.page()
         self.assertIn('class="console tenant-console"', html)

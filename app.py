@@ -3182,6 +3182,41 @@ def is_real_node(inbound):
 def real_node_inbounds(inbounds):
     return [(i, ib) for i, ib in enumerate(inbounds) if is_real_node(ib)]
 
+
+def _vless_display_name(inbound, vless_ports):
+    name = (inbound.get("ui_remark") or "").strip()
+    if name:
+        return name
+    try:
+        return "VLESS-REALITY %d" % (vless_ports.index(int(inbound.get("port"))) + 1)
+    except (ValueError, TypeError):
+        return "VLESS-REALITY 0"
+
+
+def _existing_node_names(cfg=None):
+    """Return display names across VLESS and Hysteria2 nodes for duplicate checks."""
+    if cfg is None:
+        with open(CONFIG_PATH) as f:
+            cfg = json.load(f)
+    active = real_node_inbounds(cfg.get("inbounds", []))
+    disabled = load_disabled_inbounds()
+    disabled_vless = [x for x in disabled
+                      if is_real_node(x) and x.get("protocol", "").lower() == "vless"]
+    vless_ports = sorted(
+        [int(x.get("port", 0)) for _, x in active if x.get("protocol") == "vless"]
+        + [int(x.get("port", 0)) for x in disabled_vless]
+    )
+    names = set()
+    for _, inbound in active:
+        if inbound.get("protocol") == "vless":
+            names.add(_vless_display_name(inbound, vless_ports))
+    for inbound in disabled_vless:
+        names.add(_vless_display_name(inbound, vless_ports))
+    for index, node in enumerate(load_hy2_nodes(), 1):
+        names.add((node.get("name") or "").strip() or ("hy%d" % index))
+    return names
+
+
 def _fmt_lock_left(sec):
     sec = int(sec)
     h, m = divmod(sec, 3600)
@@ -3823,14 +3858,19 @@ def inbound_add():
         if check_xray_port_conflict(cfg, port) or any(int(n['port']) == port for n in load_disabled_inbounds()):
             raise RuntimeError("端口 %d 已有同协议入站" % port)
         remark = (request.form.get("remark") or "").strip()
-        if remark and any(
-            ((ib.get("ui_remark") or "").strip() == remark)
-            for ib in cfg.get("inbounds", [])
-            if ib.get("protocol") == "vless"
-        ):
-            raise RuntimeError("已有同名 VLESS-REALITY 节点：%s" % remark)
+        if remark and remark in _existing_node_names(cfg):
+            raise RuntimeError("已有同名节点：%s" % remark)
 
         inbound = vless_inbound_from_form(request.form)
+        if not remark:
+            active_ports = [int(ib.get("port", 0)) for ib in cfg.get("inbounds", [])
+                            if ib.get("protocol") == "vless"]
+            disabled_ports = [int(ib.get("port", 0)) for ib in load_disabled_inbounds()
+                              if is_real_node(ib) and ib.get("protocol", "").lower() == "vless"]
+            all_ports = sorted(set(active_ports + disabled_ports + [port]))
+            default_name = "VLESS-REALITY %d" % (all_ports.index(port) + 1)
+            if default_name in _existing_node_names(cfg):
+                raise RuntimeError("已有同名节点：%s" % default_name)
         inbound['ui_creator'] = _auth()[0] or '管理员'
         rs = inbound["streamSettings"].get("realitySettings")
         if rs and request.form.get("reality_private"):
@@ -3971,8 +4011,8 @@ def hy2node_add():
         _check_listener(port, 'udp')
         if check_hy2_port_conflict(load_hy2_nodes(), port):
             raise RuntimeError("端口 %d 已被其他 UDP 节点占用" % port)
-        if any((n.get("name") or "").strip() == name for n in load_hy2_nodes()):
-            raise RuntimeError("已有同名 Hysteria2 节点：%s" % name)
+        if name in _existing_node_names():
+            raise RuntimeError("已有同名节点：%s" % name)
 
         masq = (request.form.get("masquerade") or "").strip()
         sni = (request.form.get("sni") or "").strip()

@@ -231,6 +231,16 @@ class AdminInstallTests(unittest.TestCase):
         self.assertEqual(fw.change.call_count, 3)
         fw.change.assert_called_with('delete', 443, 'tcp', 'HL VLESS-REALITY 主节点 · 管理员:小林')
 
+    def test_node_names_are_unique_across_protocols(self):
+        self.assertTrue(self.post('inbound/add', remark='同名节点', port=443)['ok'])
+        duplicate = self.post('hy2node/add', name='同名节点', port=12300)
+        self.assertFalse(duplicate['ok'])
+        self.assertIn('已有同名节点', duplicate['msg'])
+        self.assertTrue(self.post('hy2node/add', name='另一个节点', port=12300)['ok'])
+        duplicate = self.post('inbound/add', remark='另一个节点', port=444)
+        self.assertFalse(duplicate['ok'])
+        self.assertIn('已有同名节点', duplicate['msg'])
+
     def test_hy2_first_binding_and_last_unbinding_refresh_status(self):
         self.assertTrue(self.post('hy2node/add', name='demo', port=12300)['ok'])
         self.main['apply_hy2_node'].assert_not_called()

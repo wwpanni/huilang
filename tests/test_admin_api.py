@@ -287,7 +287,7 @@ class AdminAPITests(unittest.TestCase):
                  'firewall/enable/preview','firewall/enable','firewall/reconcile',
                  'update/check','update/seen','update/start','update/status',
                  'firewall/limit','firewall/limit/change','admin/limit_toggle','logs/access',
-                 'admin/add','admin/protocols/demo','inbound/add','hy2node/add',
+                 'admin/add','admin/protocols/demo','admin/node_stats/demo','inbound/add','hy2node/add',
                  'admin/billing','admin/usage','admin/setquota/demo','admin/reset/demo','admin/delete/demo','user/reset_traffic/demo',
                   'fail2ban/config','fail2ban/config/save','user/subscription','disk/scan','disk/policy','disk/clean',
                  'firewall/listeners','firewall/block','firewall/allow','firewall/comment','firewall/delete']

@@ -1116,6 +1116,7 @@ def index(pt):
     installable = {kind for kind in allowed if len(t.get(kind, [])) < limits[kind]}
     return render_template_string(DASH_TPL, version=version, css=BASE_CSS, t=t, P=_panel_path(pt),
                                   allowed=allowed, limits=limits, installable=installable, ports=PROTOCOL_PORTS,
+                                  show_node_stats=bool(t.get('show_node_stats', False)),
                                   **view, used_bytes=billing.used_bytes,
                                   sites=node_template.sites(NODE_TEMPLATE_PATH),
                                   qrlib=QRLIB, human=human, flash_msg=flash_msg, flash_ok=flash_ok)

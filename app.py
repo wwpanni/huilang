@@ -384,6 +384,7 @@ def _limit_view():
                     "user": t.get("user", ""), "pass": t.get("pass", ""), "port": pp,
                     "allowed_protocols": _tenant_protocols(t),
                     "limits": _tenant_limits(t), "counts": {k: len(t.get(k, [])) for k in TENANT_PROTOCOLS},
+                    "show_node_stats": bool(t.get("show_node_stats", False)),
                     "addr": _limit_login_url(host, pp, t.get('path')),
                     **billing.admin_usage(t, human_bytes)})
     return out
@@ -781,6 +782,8 @@ PANEL_HTML = METER_HTML + r"""
       .limit-switch input:checked + .limit-slider{background:var(--primary);}
       .limit-switch input:focus-visible + .limit-slider{outline:2px solid var(--accent);outline-offset:3px;}
       .limit-switch input:checked + .limit-slider:before{transform:translateX(20px);}
+      .tenant-stats-toggle{display:flex;align-items:center;gap:8px;white-space:nowrap;}
+      .tenant-stats-toggle>span{font-size:12px;color:var(--muted);}
     </style>
     <div class="panel-head">
       <span>租户管理</span>
@@ -799,7 +802,7 @@ PANEL_HTML = METER_HTML + r"""
       {% if tenants %}
       <div class="admin-scroll">
       <table>
-        <thead><tr><th>名称</th><th>可创建</th><th>入口端口</th><th>账号</th><th>流量 / 有效期</th><th>状态</th><th>操作</th></tr></thead>
+        <thead><tr><th>名称</th><th>可创建</th><th>入口端口</th><th>账号</th><th>流量 / 有效期</th><th>节点显示</th><th>状态</th><th>操作</th></tr></thead>
         <tbody>
         {% for t in tenants %}
         <tr data-tenant="{{ t.id }}" data-level="{{ t.level }}" class="{{ 'paused' if t.exhausted or t.expired else '' }}">
@@ -814,6 +817,15 @@ PANEL_HTML = METER_HTML + r"""
             <span class="tenant-left">{{ t.pct }}% · 剩余 {{ t.remaining_h }}</span>
             <div class="tenant-renewal" title="重置时间（{{ server_zone }}）">{{ t.reset_note }}</div>
             <div class="tenant-expiry" title="到期时间（{{ server_zone }}）">{{ t.expiry }}{% if t.expiry != '不限时' %} 到期{% endif %}</div>
+          </td>
+          <td data-label="节点显示">
+            <div class="tenant-stats-toggle">
+              <span>流量 / 速率</span>
+              <label class="limit-switch" title="显示节点本期已用流量和上传、下载速率">
+                <input type="checkbox" data-id="{{ t.id }}" {% if t.show_node_stats %}checked{% endif %} onchange="setTenantNodeStats(this)">
+                <span class="limit-slider"></span>
+              </label>
+            </div>
           </td>
           <td class="row-state"><span class="tag {{ 'status-pause' if t.exhausted or not t.enabled else 'status-run' }}">{{ t.status }}</span></td>
           <td>
@@ -1367,6 +1379,19 @@ $('quotaForm').addEventListener('click', e => {
   input.value = Number((input.valueAsNumber + Number(button.dataset.quotaStep)).toFixed(9));
   quotaPreview(input.form);
 });
+async function setTenantNodeStats(input){
+  const desired = input.checked;
+  input.disabled = true;
+  try {
+    const data = new FormData();
+    data.set('show_node_stats', desired ? '1' : '0');
+    const reply = await adminRequest('admin/node_stats/' + input.dataset.id, data);
+    showToast(reply.msg, false);
+  } catch (e) {
+    input.checked = !desired;
+    showToastErr(e.message);
+  } finally { input.disabled = false; }
+}
 function openTenantModal(button){
   const form = $('tenantForm');
   form.reset();
@@ -4741,6 +4766,7 @@ def admin_add():
         pw = _gen_pw(12)
         ts.append({"id": secrets.token_hex(6), "name": name, "path": tp, "user": user, "panel_port": pp,
                    "pass": pw, "allowed_protocols": allowed, "node_limits": limits,
+                   "show_node_stats": False,
                    "pass_hash": hashlib.sha256(pw.encode()).hexdigest(),
                    "quota_bytes": q, "used_up": 0, "used_down": 0, "last_up": 0, "last_down": 0,
                    "retired_up": 0, "retired_down": 0,
@@ -4767,6 +4793,22 @@ def admin_protocols(tid):
         tenant['allowed_protocols'] = allowed
     ok, err = _limit_update(update)
     return _panel_state('已更新创建权限，已有节点不受影响' if ok else '修改权限失败：%s' % err, ok=ok)
+
+
+@panel.route('/admin/node_stats/<tid>', methods=['POST'])
+@admin_api
+def admin_node_stats(tid):
+    values = request.form.getlist('show_node_stats')
+    if len(values) != 1 or values[0] not in ('0', '1'):
+        raise ValueError('无效的节点显示设置')
+    show = values[0] == '1'
+    def update(ts):
+        tenant = next((t for t in ts if t.get('id') == tid), None)
+        if tenant is None:
+            raise ValueError('租户不存在')
+        tenant['show_node_stats'] = show
+    ok, err = _limit_update(update)
+    return _panel_state(('已开启' if show else '已关闭') + '该租户的节点流量与速率显示' if ok else '修改节点显示失败：%s' % err, ok=ok)
 
 
 @panel.route("/admin/reset/<tid>", methods=["POST"])

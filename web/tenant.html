@@ -163,8 +163,8 @@
         </div>
         <div class="row-state">{% if active %}<span class="tag status-run">运行中</span>{% else %}<span class="tag status-pause">已暂停</span>{% endif %}</div>
       </div>
-      <div class="node-usage" data-label="已用流量">本期已用<strong class="traffic-used">{{ human(used_bytes(n)) }}</strong></div>
-      <div class="node-speed">
+      <div class="node-usage" data-label="已用流量"{% if not show_node_stats %} hidden{% endif %}>本期已用<strong class="traffic-used">{{ human(used_bytes(n)) }}</strong></div>
+      <div class="node-speed"{% if not show_node_stats %} hidden{% endif %}>
         <span class="rate-up" role="group" aria-label="上传速度" title="上传速度">{{ icon('up',15) }}<strong class="speed-up">—</strong></span>
         <span class="rate-down" role="group" aria-label="下载速度" title="下载速度">{{ icon('down',15) }}<strong class="speed-down">—</strong></span>
       </div>

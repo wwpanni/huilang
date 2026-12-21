@@ -62,6 +62,16 @@ class TenantProtocolTests(unittest.TestCase):
         return self.client.post(URL + 'add/' + kind, data=data, headers={'X-Limit-Panel': '1'},
                                 follow_redirects=True)
 
+    def test_node_stats_are_hidden_by_default_and_follow_tenant_setting(self):
+        self.add('vless')
+        html = self.page()
+        self.assertRegex(html, r'class="node-usage"[^>]* hidden')
+        self.assertRegex(html, r'class="node-speed"[^>]* hidden')
+        self.update(show_node_stats=True)
+        html = self.page()
+        self.assertNotRegex(html, r'class="node-usage"[^>]* hidden')
+        self.assertNotRegex(html, r'class="node-speed"[^>]* hidden')
+
     def test_tenant_login_branding_and_form_stay_separate(self):
         response = self.panel['app'].test_client().get(URL + 'login')
         self.assertEqual(response.status_code, 200)

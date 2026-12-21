@@ -779,6 +779,27 @@ class TenantAccessTests(unittest.TestCase):
         self.limit['_collect_once']()
         self.assertEqual(calls, [self.replies[0]])
 
+    def test_node_stats_switch_is_per_tenant_and_defaults_off(self):
+        first = self.post('add', name='first')
+        self.assertNotRegex(first['html'], r'data-id="[^"]+"[^>]* checked')
+        self.post('add', name='second')
+        a, b = self.limit['load_tenants']()
+        self.assertFalse(a['show_node_stats'])
+        self.assertFalse(b['show_node_stats'])
+        self.assertFalse(self.main['_limit_view']()[0]['show_node_stats'])
+        reply = self.admin('node_stats/' + a['id'], data={'show_node_stats': '1'}).json
+        self.assertTrue(reply['ok'])
+        a, b = self.limit['load_tenants']()
+        self.assertTrue(a['show_node_stats'])
+        self.assertFalse(b['show_node_stats'])
+        self.assertRegex(reply['html'], rf'data-id="{a["id"]}"[^>]* checked')
+        self.assertNotRegex(reply['html'], rf'data-id="{b["id"]}"[^>]* checked')
+        self.assertTrue(self.admin('node_stats/' + a['id'], data={'show_node_stats': '0'}).json['ok'])
+        self.assertFalse(self.limit['load_tenants']()[0]['show_node_stats'])
+        for bad in ('', 'yes', ['1', '1']):
+            result = self.admin('node_stats/' + a['id'], data={'show_node_stats': bad})
+            self.assertEqual(result.status_code, 400)
+
     def test_admin_grants_are_live_for_signed_in_tenant(self):
         data = self.post('add', name="A's group", allowed=['vless', 'vless'])
         tenant = self.limit['load_tenants']()[0]

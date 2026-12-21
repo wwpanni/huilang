@@ -161,7 +161,9 @@
 </section>
 
 <section id="billing-panel" class="ov-page panel" aria-label="流量统计" hidden>
-  <div class="ov-head ov-title"><h1>流量统计</h1><a class="ov-link" href="#users">用户管理 {{ ov_icon('right',14) }}</a></div>
+  <div class="ov-head ov-title"><h1>流量统计</h1>
+    <div class="ov-row"><a class="ov-link" href="#traffic-settings">流量统计设置</a><a class="ov-link" href="#users">用户管理 {{ ov_icon('right',14) }}</a></div>
+  </div>
   <div class="ov-error" role="status" hidden></div>
   <div class="ov-card ov-grid ov-totals">
     <div>主面板用户合计<strong id="ov-total">—</strong></div>
@@ -171,44 +173,7 @@
   </div>
   <div class="ov-main">
     {{ ov_trend('ov-bill') }}
-    <form class="async-form ov-card" id="billingForm" method="post" action="{{ url_for('panel.admin_billing') }}">
-      <h2>流量统计设置</h2>
-      <div class="ov-intervals">
-        <label for="sample-interval">实时流量采集间隔<small>默认 1 秒</small></label>
-        <input type="number" inputmode="numeric" id="sample-interval" name="sample_interval" min="1" max="30" step="1" value="{{ sample_interval|default(1) }}" aria-describedby="billing-help" required><span>秒</span>
-        <label for="billing-interval">统计 / 计费时间间隔<small>默认 5 秒</small></label>
-        <input type="number" inputmode="numeric" id="billing-interval" name="interval" min="1" max="30" step="1" value="{{ interval|default(5) }}" aria-describedby="billing-help" required><span>秒</span>
-      </div>
-      <p id="billing-help">主面板和租户均适用。两个间隔均为 1–30 秒，计费间隔不能小于采集间隔。若不是采集间隔的整数倍，达到计费时间后的首次采样即结算。</p>
-      <p>采集越频繁，服务器负担越大。计费间隔越长，超额停用延迟越久。</p>
-      <label class="ov-tenant-totals" for="show-tenant-totals">
-        <span>租户显示累计上传 / 下载</span>
-        <input type="checkbox" role="switch" id="show-tenant-totals" name="show_tenant_totals" value="1" aria-describedby="tenant-totals-help"{% if show_tenant_totals %} checked{% endif %}>
-      </label>
-      <p id="tenant-totals-help">开启后，所有租户都能看到自己本期的上传和下载总量。关闭只隐藏明细，不影响计费和实时网速。</p>
-      <button type="submit" class="ov-btn ov-primary">保存设置</button>
-    </form>
   </div>
-  <form id="speed-settings" class="ov-card" aria-labelledby="speed-settings-title" method="post">
-    <div class="ov-head">
-      <h2 id="speed-settings-title">实时网速设置</h2>
-      <span id="speed-storage">历史占用 —</span>
-    </div>
-    <div class="speed-policy">
-      <label for="speed-retention">历史保留时长
-        <select id="speed-retention" disabled>
-          {% for seconds, text in [(300,'5 分钟'), (1800,'30 分钟'), (3600,'1 小时'), (10800,'3 小时'), (21600,'6 小时'), (43200,'12 小时'), (86400,'1 天（默认）'), (259200,'3 天'), (604800,'7 天')] %}
-          <option value="{{ seconds }}"{% if seconds == 86400 %} selected{% endif %}>{{ text }}</option>
-          {% endfor %}
-        </select>
-      </label>
-      <button type="submit" class="ov-btn ov-primary" id="speed-save" disabled>保存网速设置</button>
-      <button type="button" class="ov-btn" id="speed-clear" disabled>清空网速历史</button>
-    </div>
-    <p>适用于服务器网卡和所有租户。缩短保留时长会删除超期记录。调整保留时长或清空历史均不影响计费、已用流量或配额。</p>
-    <div id="speed-settings-status" role="status">正在读取设置…</div>
-    <button type="button" id="speed-retry" class="ov-link" hidden>重新读取</button>
-  </form>
   <section class="ov-card ov-ranking">
     <div class="ov-head"><h2>用户流量排行</h2><span>主面板 · 前 10 名</span></div>
     <div class="ov-rank ov-labels" id="ov-rank-head" hidden><span>用户</span><span>上传</span><span>下载</span><span>合计</span></div>

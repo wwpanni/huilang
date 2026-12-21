@@ -810,7 +810,7 @@ PANEL_HTML = METER_HTML + r"""
     <div id="tenant-access" class="ops-bar limit-access" aria-live="polite"></div>
     <div id="admin-body"{% if not limit_on %} style="display:none;"{% endif %}>
       <div class="ops-bar tenant-create"><button type="button" class="btn-sm" onclick="openTenantModal()">+ 创建租户</button>
-        <span>共 {{ tenants|length }} 个租户 · 时区：{{ server_zone }} · 云安全组需放行各自的 TCP 入口。</span><a class="rate-link" href="#billing">流量统计设置</a>
+        <span>共 {{ tenants|length }} 个租户 · 时区：{{ server_zone }} · 云安全组需放行各自的 TCP 入口。</span><a class="rate-link" href="#traffic-settings">流量统计设置</a>
       </div>
       {% if tenants %}
       <div class="admin-scroll">

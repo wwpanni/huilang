@@ -130,7 +130,7 @@ const overview = (() => {
     clearTimeout(sizeRefresh);
     sizeRefresh = setTimeout(async () => {
       const form = $('speed-settings');
-      if (!form || $('billing-panel').hidden || document.hidden) return;
+      if (!form || $('traffic-settings-panel').hidden || document.hidden) return;
       if (form.dataset.busy) return;
       // The two writers reclaim space asynchronously. Refresh only the size,
       // not the controls, so editing a selection is safe during a refresh.
@@ -460,7 +460,7 @@ const overview = (() => {
   }
 
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && !$('billing-panel').hidden) scheduleSizeRefresh(1000);
+    if (!document.hidden && !$('traffic-settings-panel').hidden) scheduleSizeRefresh(1000);
   });
 
   // Delegation keeps settings and menus functional after updatePanel().
@@ -504,8 +504,8 @@ const overview = (() => {
     refresh() {
       syncSpeed();
       if (!$('sys-status').hidden) reminders();
-      if (!$('billing-panel').hidden) {
-        ranking();
+      if (!$('billing-panel').hidden) ranking();
+      if (!$('traffic-settings-panel').hidden) {
         if (!$('speed-settings').dataset.loaded) speedSettings('get');
         else scheduleSizeRefresh(1000);
       }

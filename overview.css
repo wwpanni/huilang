@@ -116,6 +116,8 @@ html.dark .admin-console .ov-page.panel {
 /* Server-side history and service list */
 .ov-main { display:grid; gap:var(--ov-gap); grid-template-columns:minmax(0,2.06fr) minmax(280px,1fr); margin:var(--ov-gap) 0; }
 .ov-main > .ov-card { min-height:324px; }
+#billing-panel .ov-main { grid-template-columns:minmax(0,1fr); }
+#traffic-settings-panel .traffic-settings-stack { display:grid; gap:var(--ov-gap); }
 .ov-trend { display:flex; flex-direction:column; }
 .ov-trend h2 { display:flex; align-items:center; flex-wrap:wrap; gap:2px 10px; }
 .ov-cadence { color:var(--muted); font-size:12px; font-weight:400; white-space:nowrap; }

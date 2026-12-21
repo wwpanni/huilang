@@ -221,7 +221,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/wwpanni/huilang/main/install
 **更新到指定版本**（仅在 GitHub 已创建对应标签时可用，修改页面版本号不会自动创建标签）：
 
 ```bash
-huilang v1.2.23
+huilang v1.2.24
 ```
 
 如果提示 `huilang: command not found`，可重新运行[一键安装命令](#2-方式-a发布到-github-后一键安装)更新到 `main`。更新完成后执行 `systemctl is-active huilang-main xray`，两项都应显示 `active`。如已开启 Limit，再检查 `systemctl is-active huilang-limit`。刷新原面板地址，确认版本号和用户、节点、流量数据。

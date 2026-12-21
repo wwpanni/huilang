@@ -2,9 +2,11 @@
 
 import copy
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import mock_open, patch
 
@@ -133,6 +135,32 @@ class AdminTests(IsolatedTests):
             '192.0.2.8': '2026-12-21 10:00:00',
             '2001:db8::1': '2026-12-21 10:05:00',
         }})
+
+    def test_ban_times_prefers_database(self):
+        db = self.root / 'fail2ban.sqlite3'
+        conn = sqlite3.connect(db)
+        try:
+            conn.execute('CREATE TABLE bips (ip TEXT, jail TEXT, timeofban INTEGER, bantime INTEGER, bancount INTEGER)')
+            stamp = 1766282400
+            conn.execute('INSERT INTO bips VALUES (?, ?, ?, 600, 1)', ('192.0.2.8', 'sshd', stamp))
+            conn.execute('INSERT INTO bips VALUES (?, ?, ?, 600, 1)', ('2001:0DB8::1', 'nginx-auth', stamp))
+            conn.commit()
+        finally:
+            conn.close()
+        self.files[db] = ''
+        self.mock(f2b, '_DB', new=db)
+        expected = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(stamp))
+        self.assertEqual(f2b.ban_times(['sshd', 'nginx-auth']), {
+            'sshd': {'192.0.2.8': expected},
+            'nginx-auth': {'2001:db8::1': expected},
+        })
+        self.assertNotIn((CLIENT, 'get', 'sshd', 'banip', '--with-time'), self.calls)
+
+    def test_ban_times_handles_old_client_and_timeout(self):
+        self.answers[(CLIENT, 'get', 'sshd', 'banip', '--with-time')] = '192.0.2.8 2001:db8::1\n'
+        self.assertEqual(f2b.ban_times(['sshd']), {'sshd': {}})
+        self.answers[(CLIENT, 'get', 'sshd', 'banip', '--with-time')] = subprocess.TimeoutExpired(CLIENT, 3)
+        self.assertEqual(f2b.ban_times(['sshd']), {'sshd': {}})
 
     def test_invalid_commands_and_jails(self):
         for action in ('reload', 'install', 'ban ip', 'start;stop', []):

@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -23,6 +24,7 @@ _JAIL = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.@-]{0,127}')
 _SERVICE = {'start': '启动', 'stop': '停止', 'restart': '重启',
             'enable': '启用开机自启', 'disable': '关闭开机自启'}
 _CONF = Path('/etc/fail2ban')
+_DB = Path('/var/lib/fail2ban/fail2ban.sqlite3')
 _LOCK = '/run/huilang-fail2ban.lock'
 _MANAGED = 'zz-huilang.local'
 _HEADER = '# Managed by HuiLang. Edit through the panel.\n'
@@ -147,18 +149,50 @@ def status() -> dict:
     return result
 
 
-def ban_times(jails) -> dict:
-    """Return {jail: {ip: ban_start_time}} using fail2ban's --with-time output."""
+def _ban_times_db(jails):
+    """Read current ban start times from Fail2ban's SQLite database."""
+    try:
+        if not _DB.is_file():
+            return {}
+        conn = sqlite3.connect(_DB.as_uri() + '?mode=ro', uri=True, timeout=1)
+        try:
+            rows = conn.execute('SELECT jail, ip, timeofban FROM bips').fetchall()
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError, ValueError):
+        return {}
+    wanted = set(jails)
     result = {}
-    for name in jails or ():
-        if not isinstance(name, str) or not _JAIL.fullmatch(name):
+    for jail, ip, stamp in rows:
+        if jail not in wanted:
             continue
         try:
-            output = _run(_CLIENT, 'get', name, 'banip', '--with-time', timeout=2)
+            when = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(int(stamp)))
+            result.setdefault(jail, {})[str(_address(ip))] = when
+        except (ValueError, TypeError, OverflowError, OSError):
+            continue
+    return result
+
+
+def ban_times(jails) -> dict:
+    """Return {jail: {ip: ban_start_time}}.
+
+    Prefer Fail2ban's SQLite database because older clients do not support
+    ``banip --with-time`` and slow hosts can exceed a short CLI timeout.
+    """
+    names = [name for name in (jails or ())
+             if isinstance(name, str) and _JAIL.fullmatch(name)]
+    result = _ban_times_db(names)
+    for name in names:
+        if result.get(name):
+            continue
+        try:
+            output = _run(_CLIENT, 'get', name, 'banip', '--with-time', timeout=3)
         except RuntimeError:
+            result.setdefault(name, {})
             continue
         times = {}
-        for line in output.splitlines():
+        for line in output.replace('--with-time', '\n').splitlines():
             match = re.match(r'^(\S+)\s+(.+?)\s+\+\s+\d+\s+=\s+.+$', line.strip())
             if not match:
                 continue

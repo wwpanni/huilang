@@ -780,6 +780,17 @@ $('task-form').onsubmit = e => {
   });
 };
 
+// Newest ban first. Rows without a readable timestamp keep their original order.
+function newestBansFirst(rows) {
+  return rows.map((row, index) => {
+    const when = row[2] && row[2] !== '未知' ? String(row[2]) : '';
+    return { row, when, index };
+  }).sort((a, b) => {
+    if (!!a.when !== !!b.when) return a.when ? -1 : 1;
+    return (b.when || '').localeCompare(a.when || '') || a.index - b.index;
+  }).map(item => item.row);
+}
+
 // A single IP can be blocked by multiple jails and by UFW. Remove only the selected source.
 function guardBans(guard, refresh, locations = {}) {
   const rows = [];
@@ -791,7 +802,7 @@ function guardBans(guard, refresh, locations = {}) {
       rows.push([ip, locations[ip] || '未知', bannedAt, 'Fail2ban', jail.name, [button]]);
     }
   }
-  return rows;
+  return newestBansFirst(rows);
 }
 let guardRequest = 0;
 async function loadGuard() {
@@ -1330,9 +1341,10 @@ async function loadFirewall(result = '') {
         rows.push(...guardBans(g,loadFirewall,g.locations || {}));
       }
       messages.push('同一 IP 可能有多个封禁来源，解封仅作用于所选记录。');
-      setT('fw-count', rows.length);
-      opsTable('fw-body',['来源 IP / 范围','归属地','封禁时间','封禁来源','目标 / 规则组','操作'],rows,'已读取的数据中没有封禁记录');
-      opsPagedFilter('fw-filter','fw-body',tab,'搜索 IP、归属地、目标或规则组',rows.map(row => row[3].startsWith('Fail2ban') ? 'Fail2ban' : 'UFW'));
+      const sorted = newestBansFirst(rows);
+      setT('fw-count', sorted.length);
+      opsTable('fw-body',['来源 IP / 范围','归属地','封禁时间','封禁来源','目标 / 规则组','操作'],sorted,'已读取的数据中没有封禁记录');
+      opsPagedFilter('fw-filter','fw-body',tab,'搜索 IP、归属地、目标或规则组',sorted.map(row => row[3].startsWith('Fail2ban') ? 'Fail2ban' : 'UFW'));
     } else if (!FW.off) {
       $('fw-allow-open').hidden = false;
       const rules = tab === 'ports' ? allowed : FW.rules;

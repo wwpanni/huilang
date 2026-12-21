@@ -422,7 +422,7 @@
   <form class="ops-bar" id="access-filter">
     <select aria-label="日志来源" name="source"></select>
     <input name="ip" type="text" aria-label="来源 IP" maxlength="45" placeholder="按完整 IPv4 或 IPv6 筛选" autocomplete="off">
-    <select name="limit" aria-label="显示条数"><option value="50">最近 50 条</option><option value="100">最近 100 条</option><option value="200">最近 200 条</option></select>
+    <select name="limit" aria-label="显示条数"><option value="all" selected>全部</option><option value="50">最近 50 条</option><option value="100">最近 100 条</option><option value="200">最近 200 条</option></select>
     <button class="btn-sm" type="submit">查询</button><button class="btn-sm-reset" type="reset">重置</button>
   </form>
   <div id="access-info" class="ops-note" role="status"></div>

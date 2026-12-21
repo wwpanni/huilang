@@ -1001,7 +1001,7 @@ async function loadAccessLogs() {
   const number = ++logRequest;
   const filter = Object.fromEntries(new FormData($('access-filter')));
   filter.group = logGroup;
-  filter.limit = Number(filter.limit); filter.ip = filter.ip.trim();
+  filter.limit = filter.limit === 'all' ? 'all' : Number(filter.limit); filter.ip = filter.ip.trim();
   $('access-results').replaceChildren(); setT('access-count',''); setT('access-info','正在读取本机日志…');
   $('access-metrics').hidden = $('access-local').hidden = true;
   $('access-info').classList.remove('ops-warning');

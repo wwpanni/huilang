@@ -300,14 +300,14 @@ def query(data):
         raise ValueError('无效的日志筛选条件')
     group = data.get('group', 'all')
     source = data.get('source', 'all')
-    limit = str(data.get('limit', 100))
+    limit = str(data.get('limit', 'all'))
     ip = data.get('ip', '')
     if not isinstance(group, str) or group not in _GROUP_SOURCES:
         raise ValueError('请选择有效的日志分组')
     if not isinstance(source, str) or source not in ('all', *_SOURCES):
         raise ValueError('请选择有效的日志来源')
-    if limit not in ('50', '100', '200'):
-        raise ValueError('日志条数只支持 50、100 或 200')
+    if limit not in ('all', '50', '100', '200'):
+        raise ValueError('日志条数只支持全部、50、100 或 200')
     if not isinstance(ip, str):
         raise ValueError('请输入单个 IP 地址')
     wanted = str(_address(ip.strip())) if ip.strip() else ''
@@ -323,7 +323,7 @@ def query(data):
         except (OSError, subprocess.SubprocessError):
             warnings.append(f'{_SOURCES[key][0]} 日志读取失败或超时，请检查 journalctl')
     events.sort(key=lambda item: item[0], reverse=True)
-    rows = [row for _, row in events[:int(limit)]]
+    rows = [row for _, row in (events if limit == 'all' else events[:int(limit)])]
     locations = {}
     with ExitStack() as stack:
         geo, lookup = _database(stack)

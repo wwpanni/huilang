@@ -263,45 +263,56 @@
 
 <section class="panel ops-panel" id="retention-panel" hidden>
   <div class="panel-head"><span>日志设置</span><div class="ph-actions"><button type="button" class="btn-sm-reset" onclick="loadDisk()">重新读取</button></div></div>
-  <div class="ops-metrics" id="retention-metrics" hidden></div>
   <div class="ops-note disk-status" role="status"></div>
-  <form id="disk-policy">
-    <div class="settings-grid">
-      <fieldset class="settings-card">
-        <legend>证书申请日志</legend>
-        <p>达到阈值后压缩归档。超出份数或天数的归档会在下次维护时删除。证书和私钥不参与清理。</p>
-        <div class="form-grid">
-          <div class="full"><label for="cert-mb">轮转阈值（1–100 MiB）</label><input type="number" min="1" max="100" id="cert-mb" name="cert_mb" required></div>
-          <div><label for="cert-keep">份数（1–20）</label><input type="number" min="1" max="20" id="cert-keep" name="cert_keep" required></div>
-          <div><label for="cert-days">天数（1–365）</label><input type="number" min="1" max="365" id="cert-days" name="cert_days" required></div>
-        </div>
-      </fieldset>
-      <fieldset class="settings-card">
-        <legend>面板数据</legend>
-        <p>只清除面板写入时遗留、有专用标记且未在使用的临时文件。不扫描通用临时目录。</p>
-        <div class="form-grid"><div class="full"><label for="temp-hours">临时文件保留时间（24–720 小时）</label><input id="temp-hours" type="number" name="temp_hours" min="24" max="720" required></div></div>
-        <p class="settings-preview">锁定到期后清除；未达锁定次数的记录从最后一次失败起保留 24 小时。当前锁定始终保护。</p>
-      </fieldset>
-    </div>
-    <div class="ops-bar"><button type="submit" class="btn-sm" disabled>保存设置</button><a href="#disk">返回磁盘清理</a></div>
-  </form>
-  <form id="log-policy-form" class="ops-bar">
-    <fieldset class="settings-card">
-      <legend>系统日志保留</legend>
-      <p>设置 systemd journal 的保留时长（MaxRetentionSec）。保存后会重启 journald 使配置生效，不会立即删除已有日志。</p>
-      <div class="form-grid">
-        <div><label for="log-retention-days">日志保留时长（天，1–3650）</label>
-          <input type="number" id="log-retention-days" name="retention_days" min="1" max="3650" required>
-        </div>
+  <div class="tab-strip" id="retention-tabs" role="group" aria-label="日志设置分类">
+    <button type="button" data-tab="policy" aria-pressed="true">保留策略</button>
+    <button type="button" data-tab="usage" aria-pressed="false">日志占用</button>
+    <button type="button" data-tab="rotation" aria-pressed="false">轮转检测</button>
+  </div>
+  <div id="retention-policy">
+    <div class="ops-metrics" id="retention-metrics" hidden></div>
+    <form id="disk-policy">
+      <div class="settings-grid">
+        <fieldset class="settings-card">
+          <legend>证书申请日志</legend>
+          <p>达到阈值后压缩归档。超出份数或天数的归档会在下次维护时删除。证书和私钥不参与清理。</p>
+          <div class="form-grid">
+            <div class="full"><label for="cert-mb">轮转阈值（1–100 MiB）</label><input type="number" min="1" max="100" id="cert-mb" name="cert_mb" required></div>
+            <div><label for="cert-keep">份数（1–20）</label><input type="number" min="1" max="20" id="cert-keep" name="cert_keep" required></div>
+            <div><label for="cert-days">天数（1–365）</label><input type="number" min="1" max="365" id="cert-days" name="cert_days" required></div>
+          </div>
+        </fieldset>
+        <fieldset class="settings-card">
+          <legend>面板数据</legend>
+          <p>只清除面板写入时遗留、有专用标记且未在使用的临时文件。不扫描通用临时目录。</p>
+          <div class="form-grid"><div class="full"><label for="temp-hours">临时文件保留时间（24–720 小时）</label><input id="temp-hours" type="number" name="temp_hours" min="24" max="720" required></div></div>
+          <p class="settings-preview">锁定到期后清除；未达锁定次数的记录从最后一次失败起保留 24 小时。当前锁定始终保护。</p>
+        </fieldset>
       </div>
-      <p class="settings-preview" id="journald-policy"></p>
-      <button type="submit" class="btn-sm">保存日志保留</button>
-    </fieldset>
-  </form>
-  <div class="ops-metrics" id="log-usage-metrics" hidden></div>
-  <div id="log-usage-table"></div>
-  <div class="ops-note" id="rotation-status"></div>
-  <div id="disk-rotation"></div>
+      <div class="ops-bar"><button type="submit" class="btn-sm" disabled>保存设置</button><a href="#disk">返回磁盘清理</a></div>
+    </form>
+    <form id="log-policy-form" class="ops-bar">
+      <fieldset class="settings-card">
+        <legend>系统日志保留</legend>
+        <p>设置 systemd journal 的保留时长（MaxRetentionSec）。保存后会重启 journald 使配置生效，不会立即删除已有日志。</p>
+        <div class="form-grid">
+          <div><label for="log-retention-days">日志保留时长（天，1–3650）</label>
+            <input type="number" id="log-retention-days" name="retention_days" min="1" max="3650" required>
+          </div>
+        </div>
+        <p class="settings-preview" id="journald-policy"></p>
+        <button type="submit" class="btn-sm">保存日志保留</button>
+      </fieldset>
+    </form>
+  </div>
+  <div id="retention-usage" hidden>
+    <div class="ops-metrics" id="log-usage-metrics" hidden></div>
+    <div id="log-usage-table"></div>
+  </div>
+  <div id="retention-rotation" hidden>
+    <div class="ops-note" id="rotation-status"></div>
+    <div id="disk-rotation"></div>
+  </div>
 </section>
 
 <section class="panel ops-panel subscription-panel" id="subscription-panel" hidden>

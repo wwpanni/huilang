@@ -1357,6 +1357,16 @@ function diskTab(key) {
   for (const tab of ['clean','usage','history']) $('disk-'+tab).hidden = key !== tab;
 }
 $('disk-tabs').onclick = e => { if (e.target.dataset.tab) diskTab(e.target.dataset.tab); };
+let retentionTab = 'policy';
+function retentionPage(key) {
+  retentionTab = key;
+  selectTab('retention-tabs', key);
+  for (const [name, id] of [['policy','retention-policy'],['usage','retention-usage'],['rotation','retention-rotation']]) {
+    $(id).hidden = name !== key;
+  }
+}
+$('retention-tabs').onclick = e => { if (e.target.dataset.tab) retentionPage(e.target.dataset.tab); };
+retentionPage('policy');
 function diskSelection() {
   const keys = [...$('disk-items').querySelectorAll('input:checked')].map(box => box.value);
   const rows = (diskState?.items || []).filter(row => keys.includes(row.key));

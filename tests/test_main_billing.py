@@ -36,7 +36,7 @@ class MainBillingTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         # The tenant app also imports a module named traffic_store.
         spec = importlib.util.spec_from_file_location(
-            'main_meter', Path(__file__).resolve().parents[1] / 'traffic_store.py')
+            'main_meter', Path(__file__).resolve().parents[1] / 'lib' / 'traffic_store.py')
         self.meter = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.meter)
         for key in ('TRAFFIC_PATH', 'USERS_PATH', 'HY2_NODES_PATH', 'CONFIG_PATH', 'LOCK_PATH'):

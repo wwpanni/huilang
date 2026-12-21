@@ -221,7 +221,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/wwpanni/huilang/main/install
 **更新到指定版本**（仅在 GitHub 已创建对应标签时可用，修改页面版本号不会自动创建标签）：
 
 ```bash
-huilang v1.2.22
+huilang v1.2.23
 ```
 
 如果提示 `huilang: command not found`，可重新运行[一键安装命令](#2-方式-a发布到-github-后一键安装)更新到 `main`。更新完成后执行 `systemctl is-active huilang-main xray`，两项都应显示 `active`。如已开启 Limit，再检查 `systemctl is-active huilang-limit`。刷新原面板地址，确认版本号和用户、节点、流量数据。
@@ -301,7 +301,7 @@ journalctl -u huilang-maintenance.service -n 30 --no-pager
 
 安装器尝试安装 `python3-maxminddb`、`python3-babel`、`iso-codes` 和发行版 GeoIP 国家库。安装及升级时在后台检查离线 IP 库，此后 `huilang-geo.timer` 按服务器时区每月 5 日 04:15 起随机延迟最多 30 分钟检查。只在更新时联网，不上传访客 IP。各库单独校验，在 `/var/lib/huilang-geo/` 原子替换，失败保留对应旧库，不阻断面板安装或日志读取。请为新旧库预留足够磁盘空间。
 
-- **中文库**：通过 `api.github.com` 读取 [ip2region 正式版](https://github.com/lionsoul2014/ip2region/releases)的 `ip2region_v4.xdb`、`ip2region_v6.xdb`，仅接受兼容的 v3，核对文件长度、Git 对象 ID、索引结构和本地城市样本。只采用中国记录。内置 `cn_areas.csv` 来自 [AreaCity 2025.251231.260403](https://github.com/xiangyuecn/AreaCity-JsSpider-StatsGov/releases/tag/2025.251231.260403) 三级表，精简字段并合并拼音空格，随面板版本更新，许可见 [AreaCity-LICENSE.txt](AreaCity-LICENSE.txt)。中文 IP 库下载失败时，区划表仍可将 MMDB 中省内唯一的区县归并到地市；重名或缺少上级时保留能确认的层级。
+- **中文库**：通过 `api.github.com` 读取 [ip2region 正式版](https://github.com/lionsoul2014/ip2region/releases)的 `ip2region_v4.xdb`、`ip2region_v6.xdb`，仅接受兼容的 v3，核对文件长度、Git 对象 ID、索引结构和本地城市样本。只采用中国记录。内置 `cn_areas.csv` 来自 [AreaCity 2025.251231.260403](https://github.com/xiangyuecn/AreaCity-JsSpider-StatsGov/releases/tag/2025.251231.260403) 三级表，精简字段并合并拼音空格，随面板版本更新，许可见 [AreaCity-LICENSE.txt](data/AreaCity-LICENSE.txt)。中文 IP 库下载失败时，区划表仍可将 MMDB 中省内唯一的区县归并到地市；重名或缺少上级时保留能确认的层级。
 - **国际库**：通过 `db-ip.com` 和 `download.db-ip.com` 检查 [DB-IP City Lite](https://db-ip.com/db/download/ip-to-city-lite)，校验摘要、压缩文件、MMDB 格式和双栈样本后替换 `dbip-city-lite.mmdb`。管理员的 `/usr/share/GeoIP/GeoLite2-City.mmdb` 不会被替换，非国内地址仍优先查该库，再查 DB-IP、GeoLite2 Country 和发行版国家库。数据来源：[IP Geolocation by DB-IP](https://db-ip.com)，[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。
 - **全球译名表**：`geo_world.csv` 从 [Unicode CLDR 48](https://github.com/unicode-org/cldr/tree/release-48/common)（[Unicode-3.0](Unicode-LICENSE.txt)）和 [Natural Earth 1:10m Populated Places 5.1.2](https://www.naturalearthdata.com/downloads/10m-cultural-vectors/10m-populated-places/)（[公有领域](https://www.naturalearthdata.com/about/terms-of-use/)）提取国家、地区、区划和城市数据，统一中文名并补充别名。词表随面板版本更新，不需要在线翻译。城市按国家、所属区划、地名或地名编号匹配，重名无法区分时不猜测。词表并非全球所有地名的全集。
 

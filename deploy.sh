@@ -363,7 +363,7 @@ chmod 640 /usr/local/etc/xray/*.json 2>/dev/null || true
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # Credentials live OUTSIDE the code, salted+hashed, in /opt/huilang/main/panel_auth.json.
-install -m 0600 "$SCRIPT_DIR/panel_auth.py" "$SCRIPT_DIR/install.sh" "$DEST/"
+install -m 0600 "$SCRIPT_DIR/lib/panel_auth.py" "$SCRIPT_DIR/install.sh" "$DEST/"
 PANEL_USER="$PANEL_USER" PANEL_PASS="$PANEL_PASS" FRESH="$FRESH" python3 -I -B - "$DEST" <<'PYEOF'
 import os, secrets, sys
 sys.path.insert(0, sys.argv[1])
@@ -387,23 +387,23 @@ else:
     print("[*] Preserving existing panel credentials")
 PYEOF
 
-install -m 0644 "$SCRIPT_DIR/mobile.css" "$SCRIPT_DIR/sidebar.js" "$SCRIPT_DIR/admin.js" "$SCRIPT_DIR/admin.html" \
-    "$SCRIPT_DIR/subscriptions.js" "$SCRIPT_DIR/subscriptions.html" "$DEST/"
-install -m 0644 "$SCRIPT_DIR"/{login.html,theme.js,brand.svg,ui.css,console.css,navigation.html,navigation.css} \
-    "$SCRIPT_DIR"/{overview.html,overview.js,overview.css,lists.js,lists.css,ops.css,speed_chart.js,speed_chart.css} "$DEST/"
-install -m 0600 "$SCRIPT_DIR"/{speed_history.py,speed_store.py,nic_traffic.py,nft_meter.py,port_usage.py} "$DEST/"
-install -m 0600 "$SCRIPT_DIR/limit/VERSION" "$SCRIPT_DIR/panel_update.py" "$DEST/"
-install -m 0600 "$SCRIPT_DIR/huilang_time.py" "$SCRIPT_DIR/timezone_admin.py" "$SCRIPT_DIR/geo_update.py" "$DEST/"
-install -m 0600 "$SCRIPT_DIR/geo_cn.py" "$SCRIPT_DIR/cn_areas.csv" "$SCRIPT_DIR/AreaCity-LICENSE.txt" "$DEST/"
-install -m 0600 "$SCRIPT_DIR/geo_world.py" "$SCRIPT_DIR/geo_world.csv" "$SCRIPT_DIR/Unicode-LICENSE.txt" "$DEST/"
-install -m 0600 "$SCRIPT_DIR/cert_admin.py" "$DEST/"
+install -m 0644 "$SCRIPT_DIR/web/mobile.css" "$SCRIPT_DIR/web/sidebar.js" "$SCRIPT_DIR/web/admin.js" "$SCRIPT_DIR/web/admin.html" \
+    "$SCRIPT_DIR/web/subscriptions.js" "$SCRIPT_DIR/web/subscriptions.html" "$DEST/"
+install -m 0644 "$SCRIPT_DIR"/web/{login.html,theme.js,brand.svg,ui.css,console.css,navigation.html,navigation.css} \
+    "$SCRIPT_DIR"/web/{overview.html,overview.js,overview.css,lists.js,lists.css,ops.css,speed_chart.js,speed_chart.css} "$DEST/"
+install -m 0600 "$SCRIPT_DIR"/lib/{speed_history.py,speed_store.py,nic_traffic.py,nft_meter.py,port_usage.py} "$DEST/"
+install -m 0600 "$SCRIPT_DIR/limit/VERSION" "$SCRIPT_DIR/lib/panel_update.py" "$DEST/"
+install -m 0600 "$SCRIPT_DIR/lib/huilang_time.py" "$SCRIPT_DIR/lib/timezone_admin.py" "$SCRIPT_DIR/lib/geo_update.py" "$DEST/"
+install -m 0600 "$SCRIPT_DIR/lib/geo_cn.py" "$SCRIPT_DIR/data/cn_areas.csv" "$SCRIPT_DIR/data/AreaCity-LICENSE.txt" "$DEST/"
+install -m 0600 "$SCRIPT_DIR/lib/geo_world.py" "$SCRIPT_DIR/data/geo_world.csv" "$SCRIPT_DIR/data/Unicode-LICENSE.txt" "$DEST/"
+install -m 0600 "$SCRIPT_DIR/lib/cert_admin.py" "$DEST/"
 install -d -m 0700 "$DEST/tls"
 install -m 0700 "$SCRIPT_DIR/tls/setup.sh" "$SCRIPT_DIR/tls/apply-cert.sh" "$DEST/tls/"
 install -m 0600 "$SCRIPT_DIR/tls/huilang-cert-renew.service" "$SCRIPT_DIR/tls/huilang-cert-renew.timer" "$DEST/tls/"
-install -m 0600 "$SCRIPT_DIR/fail2ban_admin.py" "$SCRIPT_DIR/panel_tasks.py" \
-    "$SCRIPT_DIR/disk_admin.py" "$SCRIPT_DIR/login_retention.py" \
-    "$SCRIPT_DIR/access_log.py" "$SCRIPT_DIR/limit_firewall.py" "$SCRIPT_DIR/node_firewall.py" "$SCRIPT_DIR/ufw_setup.py" \
-    "$SCRIPT_DIR/subscriptions.py" "$SCRIPT_DIR/billing.py" "$SCRIPT_DIR/node_template.py" "$DEST/"
+install -m 0600 "$SCRIPT_DIR/lib/fail2ban_admin.py" "$SCRIPT_DIR/lib/panel_tasks.py" \
+    "$SCRIPT_DIR/lib/disk_admin.py" "$SCRIPT_DIR/lib/login_retention.py" \
+    "$SCRIPT_DIR/lib/access_log.py" "$SCRIPT_DIR/lib/limit_firewall.py" "$SCRIPT_DIR/lib/node_firewall.py" "$SCRIPT_DIR/lib/ufw_setup.py" \
+    "$SCRIPT_DIR/lib/subscriptions.py" "$SCRIPT_DIR/lib/billing.py" "$SCRIPT_DIR/lib/node_template.py" "$DEST/"
 # Legacy interval remains the billing period; missing sample_interval means 1 s.
 # Neither the policy nor the two private history databases are replaced on upgrade.
 if [ ! -e /opt/huilang/billing.json ]; then
@@ -414,9 +414,9 @@ import billing
 billing.save(5)
 BILLING_INIT
 fi
-install -m 0644 "$SCRIPT_DIR/huilang-tasks.service" "$SCRIPT_DIR/huilang-tasks.timer" \
-    "$SCRIPT_DIR/huilang-geo.service" "$SCRIPT_DIR/huilang-geo.timer" \
-    "$SCRIPT_DIR/huilang-update.service" /etc/systemd/system/
+install -m 0644 "$SCRIPT_DIR/systemd/huilang-tasks.service" "$SCRIPT_DIR/systemd/huilang-tasks.timer" \
+    "$SCRIPT_DIR/systemd/huilang-geo.service" "$SCRIPT_DIR/systemd/huilang-geo.timer" \
+    "$SCRIPT_DIR/systemd/huilang-update.service" /etc/systemd/system/
 # Keep certificate logs in a private directory even on hosts where syslog
 # owns /var/log. Never follow an existing symlink or take over someone else's files.
 python3 -I - <<'CERT_LOG_DIR'
@@ -435,9 +435,9 @@ try:
 finally:
     os.close(fd)
 CERT_LOG_DIR
-install -m 0644 "$SCRIPT_DIR/huilang-maintenance.service" "$SCRIPT_DIR/huilang-maintenance.timer" /etc/systemd/system/
+install -m 0644 "$SCRIPT_DIR/systemd/huilang-maintenance.service" "$SCRIPT_DIR/systemd/huilang-maintenance.timer" /etc/systemd/system/
 cp "$SCRIPT_DIR/app.py" /opt/huilang/main/app.py
-cp "$SCRIPT_DIR/traffic_store.py" /opt/huilang/main/traffic_store.py
+cp "$SCRIPT_DIR/lib/traffic_store.py" /opt/huilang/main/traffic_store.py
 chmod 600 /opt/huilang/main/panel_auth.json 2>/dev/null || true
 echo "${PANEL_PATH}" > /opt/huilang/main/url_prefix
 chmod 600 /opt/huilang/main/url_prefix
@@ -592,7 +592,7 @@ HSVCEOF
 if [ "$FRESH" = 1 ] || [ "$RESET_FW" = 1 ]; then
     echo -e "${YELLOW}[*] 正在核对 SSH、主面板和租户入口，准备启用 UFW…${NC}"
 fi
-python3 -I -B "$SCRIPT_DIR/ufw_setup.py" "$PANEL_PORT" "$FRESH" "$RESET_FW"
+python3 -I -B "$SCRIPT_DIR/lib/ufw_setup.py" "$PANEL_PORT" "$FRESH" "$RESET_FW"
 
 echo -e "${YELLOW}[*] Starting services...${NC}"
 systemctl daemon-reload
@@ -690,7 +690,7 @@ done
 
 echo "${SERVER_IP}" > /opt/huilang/main/server_ip
 chmod 644 /opt/huilang/main/server_ip
-install -m 0755 "$SCRIPT_DIR/panel_cli.py" /usr/local/bin/huilang
+install -m 0755 "$SCRIPT_DIR/lib/panel_cli.py" /usr/local/bin/huilang
 
 # Maintenance is scoped to HuiLang. Leave existing host log limits, archived
 # journals, package caches and packages owned by other services untouched.

@@ -33,8 +33,14 @@ def _version(tag):
 
 # The installer copies the project's version file into the root-owned main directory.
 # Keep the loaded version stable while an upgrade replaces the files on disk.
-CURRENT = ((MAIN / 'limit/VERSION' if (MAIN / 'deploy.sh').is_file() else MAIN / 'VERSION')
-           .read_text(encoding='ascii').strip())
+def _current_version():
+    for path in (MAIN / 'limit/VERSION', MAIN / 'VERSION', MAIN.parent / 'limit' / 'VERSION'):
+        if path.is_file():
+            return path.read_text(encoding='ascii').strip()
+    return (MAIN / 'VERSION').read_text(encoding='ascii').strip()
+
+
+CURRENT = _current_version()
 _version(CURRENT)
 
 

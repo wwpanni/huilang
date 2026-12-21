@@ -15,7 +15,11 @@ See README.md.
 import base64
 import json, os, sys, re, secrets, hashlib, subprocess, threading, time, datetime, fcntl, contextlib, socket, uuid, urllib.parse
 from pathlib import Path
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HERE)
+_LIB_DIR = os.path.join(os.path.dirname(_HERE), 'lib')
+if os.path.isdir(_LIB_DIR):
+    sys.path.insert(0, _LIB_DIR)
 from flask import Flask, abort, g, has_request_context, request, session, redirect, render_template_string, jsonify, Response
 from flask.sessions import SecureCookieSessionInterface
 import port_usage
@@ -80,6 +84,8 @@ APP_DIR = Path(__file__).resolve().parent
 MOBILE_CSS = APP_DIR / "mobile.css"
 if not MOBILE_CSS.is_file():
     MOBILE_CSS = APP_DIR.parent / "mobile.css"
+if not MOBILE_CSS.is_file():
+    MOBILE_CSS = APP_DIR.parent / "web" / "mobile.css"
 UI_CSS = MOBILE_CSS.with_name('ui.css').read_text(encoding='utf-8')
 THEME_JS = MOBILE_CSS.with_name('theme.js').read_text(encoding='utf-8')
 BRAND = MOBILE_CSS.with_name('brand.svg').read_text(encoding='utf-8')

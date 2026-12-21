@@ -487,7 +487,7 @@ class FirewallSetup(unittest.TestCase):
     def test_deployment_runs_safe_setup_for_both_install_paths(self):
         root = Path(__file__).resolve().parents[1]
         deploy = (root / 'deploy.sh').read_text()
-        self.assertIn('python3 -I -B "$SCRIPT_DIR/ufw_setup.py" "$PANEL_PORT" "$FRESH" "$RESET_FW"', deploy)
-        self.assertIn('"$SCRIPT_DIR/node_firewall.py" "$SCRIPT_DIR/ufw_setup.py"', deploy)
+        self.assertIn('python3 -I -B "$SCRIPT_DIR/lib/ufw_setup.py" "$PANEL_PORT" "$FRESH" "$RESET_FW"', deploy)
+        self.assertIn('"$SCRIPT_DIR/lib/node_firewall.py" "$SCRIPT_DIR/lib/ufw_setup.py"', deploy)
         self.assertNotIn('ufw --force enable', deploy)
         self.assertIn('Incomplete release: ufw_setup.py', (root / 'install.sh').read_text())

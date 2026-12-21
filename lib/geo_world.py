@@ -7,6 +7,8 @@ import unicodedata
 
 
 _TABLE = Path(__file__).with_name('geo_world.csv')
+if not _TABLE.is_file():
+    _TABLE = Path(__file__).resolve().parent.parent / 'data' / 'geo_world.csv'
 _UNKNOWN = {'不详', '未提供', '无数据', '无', '未分配', '无法识别', '查询失败', '不明'}
 _HAN = r'[\u3400-\u9fff\U00020000-\U000323af]'
 _NAME = re.compile(rf'{_HAN}+(?:[-·]{_HAN}+)*(?:（{_HAN}+）{_HAN}*)?')

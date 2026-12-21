@@ -9,6 +9,8 @@ import unicodedata
 
 
 _AREAS = Path(__file__).with_name('cn_areas.csv')
+if not _AREAS.is_file():
+    _AREAS = Path(__file__).resolve().parent.parent / 'data' / 'cn_areas.csv'
 _CODES = {
     'BJ': '11', 'TJ': '12', 'HE': '13', 'SX': '14', 'NM': '15', 'LN': '21', 'JL': '22', 'HL': '23',
     'SH': '31', 'JS': '32', 'ZJ': '33', 'AH': '34', 'FJ': '35', 'JX': '36', 'SD': '37', 'HA': '41',

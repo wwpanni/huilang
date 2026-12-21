@@ -36,7 +36,7 @@ class InstallDataTests(unittest.TestCase):
         api, = self.read('config')['inbounds']
         self.assertEqual((api['tag'], api['listen'], api['port']), ('api', '127.0.0.1', 10085))
         self.assertNotRegex(SCRIPT, r'ufw allow ["\']?443|hy2-443|vless://|UUID_ADMIN')
-        self.assertIn('"$SCRIPT_DIR/node_firewall.py"', SCRIPT)
+        self.assertIn('"$SCRIPT_DIR/lib/node_firewall.py"', SCRIPT)
 
     def test_upgrade_preserves_nodes_users_and_disabled_bindings(self):
         self.seed(True)

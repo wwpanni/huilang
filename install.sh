@@ -118,99 +118,111 @@ else
 fi
 [ -n "$SRC" ] && [ -f "$SRC/deploy.sh" ] || { echo -e "${RED}Download/extract failed${NC}"; exit 1; }
 
+# New releases group files under web/, lib/, systemd/ and data/; older tags
+# (and rollbacks via `huilang vX.Y.Z`) keep them flat. Accept either layout.
+_src_has() {
+    [ -s "$SRC/$1" ] || [ -s "$SRC/${1##*/}" ]
+}
+_src_file() {
+    if [ -s "$SRC/$1" ]; then printf '%s\n' "$SRC/$1"; else printf '%s\n' "$SRC/${1##*/}"; fi
+}
+_need() {
+    _src_has "$1" || { echo "Incomplete release: $1"; exit 1; }
+}
+
 # Check new release assets before touching the running services; older tags predate the scheduler.
 if grep -q '^import speed_history$' "$SRC/app.py"; then
-    for file in speed_history.py speed_chart.js speed_chart.css; do
-        [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
+    for file in lib/speed_history.py web/speed_chart.js web/speed_chart.css; do
+        _need "$file"
     done
-    if grep -q '^import speed_store$' "$SRC/speed_history.py" && [ ! -s "$SRC/speed_store.py" ]; then
+    if grep -q '^import speed_store$' "$(_src_file lib/speed_history.py)" && ! _src_has lib/speed_store.py; then
         echo 'Incomplete release: speed_store.py'; exit 1
     fi
 fi
-if grep -q '^import nic_traffic$' "$SRC/app.py" && [ ! -s "$SRC/nic_traffic.py" ]; then
+if grep -q '^import nic_traffic$' "$SRC/app.py" && ! _src_has lib/nic_traffic.py; then
     echo 'Incomplete release: nic_traffic.py'; exit 1
 fi
 if grep -q '^import nft_meter$' "$SRC/app.py"; then
-    for file in port_usage.py nft_meter.py limit/live_speed.py; do
-        [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
+    for file in lib/port_usage.py lib/nft_meter.py limit/live_speed.py; do
+        _need "$file"
     done
 elif grep -q '^import live_speed$' "$SRC/limit/app.py"; then
     for file in limit/live_speed.py limit/speed_sources.py; do
-        [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
+        _need "$file"
     done
 fi
 if grep -q '^UI_CSS =' "$SRC/app.py"; then
-    for file in login.html brand.svg theme.js ui.css console.css navigation.html navigation.css \
-            overview.html overview.js overview.css lists.js lists.css ops.css tenant.html tenant.js tenant.css; do
-        [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
+    for file in web/login.html web/brand.svg web/theme.js web/ui.css web/console.css web/navigation.html web/navigation.css \
+            web/overview.html web/overview.js web/overview.css web/lists.js web/lists.css web/ops.css web/tenant.html web/tenant.js web/tenant.css; do
+        _need "$file"
     done
 fi
-if [ -f "$SRC/huilang-tasks.timer" ]; then
-    for file in mobile.css sidebar.js admin.html admin.js panel_tasks.py fail2ban_admin.py huilang-tasks.service; do
-        [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
+if _src_has systemd/huilang-tasks.timer; then
+    for file in web/mobile.css web/sidebar.js web/admin.html web/admin.js lib/panel_tasks.py lib/fail2ban_admin.py systemd/huilang-tasks.service; do
+        _need "$file"
     done
 fi
 if grep -q '^import panel_update$' "$SRC/app.py"; then
-    for file in panel_update.py huilang-update.service limit/VERSION; do
-        [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
+    for file in lib/panel_update.py systemd/huilang-update.service limit/VERSION; do
+        _need "$file"
     done
 fi
 if grep -q '^import panel_auth$' "$SRC/app.py"; then
-    for file in panel_auth.py panel_cli.py install.sh; do
-        [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
+    for file in lib/panel_auth.py lib/panel_cli.py install.sh; do
+        _need "$file"
     done
 fi
-if grep -q '^import node_firewall$' "$SRC/app.py" && [ ! -s "$SRC/node_firewall.py" ]; then
+if grep -q '^import node_firewall$' "$SRC/app.py" && ! _src_has lib/node_firewall.py; then
     echo 'Incomplete release: node_firewall.py'; exit 1
 fi
-if grep -q 'ufw_setup\.py' "$SRC/deploy.sh" && [ ! -s "$SRC/ufw_setup.py" ]; then
+if grep -q 'ufw_setup\.py' "$SRC/deploy.sh" && ! _src_has lib/ufw_setup.py; then
     echo 'Incomplete release: ufw_setup.py'; exit 1
 fi
 if grep -q '^Requires=huilang-limit-firewall.service' "$SRC/limit/huilang-limit.service" && [ ! -s "$SRC/limit/huilang-limit-firewall.service" ]; then
     echo 'Incomplete release: limit/huilang-limit-firewall.service'; exit 1
 fi
-if grep -q '^import billing$' "$SRC/app.py" && [ ! -s "$SRC/billing.py" ]; then
+if grep -q '^import billing$' "$SRC/app.py" && ! _src_has lib/billing.py; then
     echo 'Incomplete release: billing.py'; exit 1
 fi
 if grep -q '^import timezone_admin$' "$SRC/app.py"; then
-    for file in huilang_time.py timezone_admin.py geo_update.py huilang-geo.service huilang-geo.timer; do
-        [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
+    for file in lib/huilang_time.py lib/timezone_admin.py lib/geo_update.py systemd/huilang-geo.service systemd/huilang-geo.timer; do
+        _need "$file"
     done
 fi
-if grep -q '^import geo_cn$' "$SRC/geo_update.py" 2>/dev/null; then
-    for file in geo_cn.py cn_areas.csv AreaCity-LICENSE.txt; do
-        [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
+if grep -q '^import geo_cn$' "$(_src_file lib/geo_update.py)" 2>/dev/null; then
+    for file in lib/geo_cn.py data/cn_areas.csv data/AreaCity-LICENSE.txt; do
+        _need "$file"
     done
 fi
 if grep -q 'geo_world\.py' "$SRC/deploy.sh"; then
-    for file in geo_world.py geo_world.csv Unicode-LICENSE.txt; do
-        [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
+    for file in lib/geo_world.py data/geo_world.csv data/Unicode-LICENSE.txt; do
+        _need "$file"
     done
 fi
 if grep -q '^import disk_admin$' "$SRC/app.py"; then
-    for file in disk_admin.py login_retention.py huilang-maintenance.service huilang-maintenance.timer; do
-        [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
+    for file in lib/disk_admin.py lib/login_retention.py systemd/huilang-maintenance.service systemd/huilang-maintenance.timer; do
+        _need "$file"
     done
 fi
 if grep -q '^import access_log$' "$SRC/app.py"; then
-    for file in access_log.py limit_firewall.py; do
-        [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
+    for file in lib/access_log.py lib/limit_firewall.py; do
+        _need "$file"
     done
 fi
 if grep -q '^import subscriptions$' "$SRC/app.py"; then
-    for file in subscriptions.py subscriptions.js; do
-        [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
+    for file in lib/subscriptions.py web/subscriptions.js; do
+        _need "$file"
     done
 fi
 if grep -q '^import node_template$' "$SRC/app.py"; then
-    [ -s "$SRC/node_template.py" ] || { echo "Incomplete release: node_template.py"; exit 1; }
+    _need lib/node_template.py
 fi
-if grep -q '^SUBSCRIPTION_DIALOG =' "$SRC/app.py" && [ ! -s "$SRC/subscriptions.html" ]; then
+if grep -q '^SUBSCRIPTION_DIALOG =' "$SRC/app.py" && ! _src_has web/subscriptions.html; then
     echo 'Incomplete release: subscriptions.html'; exit 1
 fi
 if grep -q '^import cert_admin$' "$SRC/app.py"; then
-    for file in cert_admin.py tls/setup.sh tls/apply-cert.sh tls/huilang-cert-renew.{service,timer}; do
-        [ -s "$SRC/$file" ] || { echo "Incomplete release: $file"; exit 1; }
+    for file in lib/cert_admin.py tls/setup.sh tls/apply-cert.sh tls/huilang-cert-renew.{service,timer}; do
+        _need "$file"
     done
 fi
 
@@ -244,14 +256,14 @@ echo -e "${YELLOW}[*] [2/3] Limit multi-tenant panel${NC}"
 bash "$SRC/limit/deploy-limit.sh"
 
 echo -e "${YELLOW}[*] [3/3] Panel HTTPS certificate${NC}"
-if [ -f "$SRC/cert_admin.py" ]; then
+if [ -f "$SRC/lib/cert_admin.py" ]; then
     bash "$SRC/tls/setup.sh" "$CERT_MODE" || echo '[!] 证书配置未完成，安装将继续。请到「计划任务」查看状态并重试。'
 elif [ "$CERT_MODE" = install ]; then
     bash "$SRC/tls/setup.sh" || true
 fi
 bash "$SRC/recovery/install.sh"
 
-if [ ! -f "$SRC/panel_cli.py" ]; then
+if [ ! -f "$SRC/lib/panel_cli.py" ]; then
     # Only legacy tags need the old shortcut. Current deploy.sh installs the menu.
     cat > /usr/local/bin/huilang <<EOF
 #!/bin/bash
@@ -264,7 +276,7 @@ echo ""
 echo -e "${GREEN}========================================${NC}"
 echo -e "${GREEN}  Done.${NC}"
 echo -e "${GREEN}========================================${NC}"
-if [ -f "$SRC/panel_cli.py" ]; then
+if [ -f "$SRC/lib/panel_cli.py" ]; then
     echo -e "  SSH 管理菜单：${YELLOW}huilang${NC}（查看地址、修改账号或路径、更新、卸载）"
 else
     echo -e "  旧版更新命令：${YELLOW}huilang${NC}"

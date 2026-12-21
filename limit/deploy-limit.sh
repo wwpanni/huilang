@@ -65,17 +65,18 @@ fi
 
 echo "[*] app files"
 install -m 0644 "$SCRIPT_DIR/VERSION" "$BASE/VERSION"
-install -m 0644 "$SCRIPT_DIR/../mobile.css" "$BASE/mobile.css"
-install -m 0644 "$SCRIPT_DIR/../"{login.html,theme.js,brand.svg,ui.css,tenant.css,tenant.html,tenant.js} "$BASE/"
-install -m 0644 "$SCRIPT_DIR/../"{speed_history.py,speed_store.py,speed_chart.js,speed_chart.css} "$BASE/"
-install -m 0644 "$SCRIPT_DIR/../node_firewall.py" "$BASE/node_firewall.py"
-install -m 0644 "$SCRIPT_DIR/../huilang_time.py" "$BASE/huilang_time.py"
-install -m 0644 "$SCRIPT_DIR/../access_log.py" "$BASE/access_log.py"
-install -m 0644 "$SCRIPT_DIR/../billing.py" "$BASE/billing.py"
-install -m 0644 "$SCRIPT_DIR/../login_retention.py" "$BASE/login_retention.py"
-install -m 0644 "$SCRIPT_DIR/../subscriptions.py" "$SCRIPT_DIR/../subscriptions.js" "$SCRIPT_DIR/../subscriptions.html" "$BASE/"
-install -m 0644 "$SCRIPT_DIR/../node_template.py" "$BASE/node_template.py"
-install -m 0644 "$SCRIPT_DIR/live_speed.py" "$SCRIPT_DIR/../port_usage.py" "$BASE/"
+install -m 0644 "$SCRIPT_DIR/../web/mobile.css" "$BASE/mobile.css"
+install -m 0644 "$SCRIPT_DIR/../web/"{login.html,theme.js,brand.svg,ui.css,tenant.css,tenant.html,tenant.js} "$BASE/"
+install -m 0644 "$SCRIPT_DIR/../web/"{speed_chart.js,speed_chart.css} "$BASE/"
+install -m 0644 "$SCRIPT_DIR/../lib/"{speed_history.py,speed_store.py} "$BASE/"
+install -m 0644 "$SCRIPT_DIR/../lib/node_firewall.py" "$BASE/node_firewall.py"
+install -m 0644 "$SCRIPT_DIR/../lib/huilang_time.py" "$BASE/huilang_time.py"
+install -m 0644 "$SCRIPT_DIR/../lib/access_log.py" "$BASE/access_log.py"
+install -m 0644 "$SCRIPT_DIR/../lib/billing.py" "$BASE/billing.py"
+install -m 0644 "$SCRIPT_DIR/../lib/login_retention.py" "$BASE/login_retention.py"
+install -m 0644 "$SCRIPT_DIR/../lib/subscriptions.py" "$SCRIPT_DIR/../web/subscriptions.js" "$SCRIPT_DIR/../web/subscriptions.html" "$BASE/"
+install -m 0644 "$SCRIPT_DIR/../lib/node_template.py" "$BASE/node_template.py"
+install -m 0644 "$SCRIPT_DIR/live_speed.py" "$SCRIPT_DIR/../lib/port_usage.py" "$BASE/"
 cp "$SCRIPT_DIR/app.py" "$BASE/app.py"
 cp "$SCRIPT_DIR/traffic_store.py" "$BASE/traffic_store.py"
 cp "$SCRIPT_DIR/base.css" "$BASE/base.css"
@@ -84,8 +85,8 @@ chmod 640 "$BASE/app.py" "$BASE/traffic_store.py" "$BASE/base.css"
 
 echo "[*] privileged helper"
 install -d -m 755 /usr/local/libexec/huilang
-install -m 0600 "$SCRIPT_DIR/../node_firewall.py" /usr/local/libexec/huilang/node_firewall.py
-install -m 0600 "$SCRIPT_DIR/../nft_meter.py" /usr/local/libexec/huilang/nft_meter.py
+install -m 0600 "$SCRIPT_DIR/../lib/node_firewall.py" /usr/local/libexec/huilang/node_firewall.py
+install -m 0600 "$SCRIPT_DIR/../lib/nft_meter.py" /usr/local/libexec/huilang/nft_meter.py
 install -m 755 "$SCRIPT_DIR/huilang-limit-helper.py" /usr/local/libexec/huilang/huilang-limit-helper.py
 
 echo "[*] secret key"

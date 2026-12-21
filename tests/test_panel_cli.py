@@ -226,12 +226,12 @@ class InstallFragments(unittest.TestCase):
 
     def test_fresh_install_and_upgrade_keep_the_same_account(self):
         deploy = (ROOT / 'deploy.sh').read_text()
-        self.assertIn('install -m 0755 "$SCRIPT_DIR/panel_cli.py" /usr/local/bin/huilang', deploy)
-        self.assertIn('"$SCRIPT_DIR/panel_auth.py" "$SCRIPT_DIR/install.sh" "$DEST/"', deploy)
+        self.assertIn('install -m 0755 "$SCRIPT_DIR/lib/panel_cli.py" /usr/local/bin/huilang', deploy)
+        self.assertIn('"$SCRIPT_DIR/lib/panel_auth.py" "$SCRIPT_DIR/install.sh" "$DEST/"', deploy)
         seed = deploy.split('python3 -I -B - "$DEST" <<\'PYEOF\'\n', 1)[1].split('\nPYEOF', 1)[0]
         self.assertNotIn('/opt/', seed)
         with tempfile.TemporaryDirectory() as directory:
-            shutil.copy(ROOT / 'panel_auth.py', directory)
+            shutil.copy(ROOT / 'lib' / 'panel_auth.py', directory)
             path = Path(directory) / 'panel_auth.json'
             for fresh, user in [('1', 'first'), ('0', 'replacement')]:
                 subprocess.run([sys.executable, '-I', '-B', '-c', seed, directory], check=True, capture_output=True,

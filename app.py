@@ -18,7 +18,11 @@ import ipaddress
 import tempfile
 from pathlib import Path
 from urllib.parse import quote, urlsplit
-sys.path.insert(0, os.path.dirname(__file__))
+_APP_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _APP_DIR)
+_LIB_DIR = os.path.join(_APP_DIR, 'lib')
+if os.path.isdir(_LIB_DIR):
+    sys.path.insert(0, _LIB_DIR)
 from flask import Flask, Blueprint, g, request, session, redirect, url_for, render_template_string, jsonify
 import sqlite3
 import billing
@@ -518,7 +522,8 @@ APP_DIR = Path(__file__).resolve().parent
 
 
 def _asset(name):
-    return (APP_DIR / name).read_text(encoding='utf-8')
+    flat = APP_DIR / name
+    return (flat if flat.is_file() else APP_DIR / 'web' / name).read_text(encoding='utf-8')
 
 
 UI_CSS = _asset('ui.css')

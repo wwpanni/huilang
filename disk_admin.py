@@ -31,6 +31,9 @@ DAY = 86400
 LABELS = {'locks': '过期登录记录', 'temp': '面板临时文件', 'cert': '证书申请日志'}
 DEFAULTS = {'cert_mb': 1, 'cert_keep': 3, 'cert_days': 30, 'temp_hours': 24}
 LIMITS = {'cert_mb': (1, 100), 'cert_keep': (1, 20), 'cert_days': (1, 365), 'temp_hours': (24, 720)}
+LOG_DEFAULTS = {'retention_days': 30}
+LOG_LIMITS = {'retention_days': (1, 3650)}
+JOURNALD_FILE = Path('/etc/systemd/journald.conf.d/99-huilang-retention.conf')
 STAGING = re.compile(r'\.huilang-(?:config|users|hy2_nodes|disabled_inbounds|disabled_clients|fwd|disk-policy|disk-history)\.json-[a-z0-9_]{8}\.tmp')
 CERT_STAGING = re.compile(r'\.huilang-cert-[a-z0-9_]{8}\.tmp')
 ARCHIVE = re.compile(re.escape(CERT) + r'\.hl-[0-9]{19}-[0-9a-f]{8}\.gz')
@@ -92,6 +95,38 @@ def save_policy(data):
     _validate(data)
     with _mutex('.disk.lock'), staged_file(MAIN / 'disk-policy.json') as f:
         json.dump(data, f)
+
+
+def _validate_log_policy(data):
+    if not isinstance(data, dict) or set(data) != set(LOG_LIMITS):
+        raise ValueError('请填写完整的日志保留策略')
+    for key, (low, high) in LOG_LIMITS.items():
+        if type(data[key]) is not int or not low <= data[key] <= high:
+            raise ValueError('日志保留时长必须在 1–3650 天之间')
+    return data
+
+
+def log_policy():
+    return _validate_log_policy(_read('log-policy.json', LOG_DEFAULTS.copy()))
+
+
+def save_log_policy(data):
+    data = _validate_log_policy(data)
+    days = data['retention_days']
+    content = ('# Managed by HuiLang. Edit through the panel.\n'
+               '[Journal]\nMaxRetentionSec=%dday\n' % days)
+    with _mutex('.disk.lock'):
+        JOURNALD_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with staged_file(JOURNALD_FILE) as handle:
+            handle.write(content)
+        with staged_file(MAIN / 'log-policy.json') as handle:
+            json.dump(data, handle)
+    try:
+        subprocess.run(['systemctl', 'restart', 'systemd-journald'],
+                       check=True, capture_output=True, timeout=5)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError('日志保留配置已写入，但重启 journald 失败：%s' % exc) from exc
+    return data
 
 
 def validate_items(items):
@@ -381,8 +416,20 @@ def scan():
         except (OSError, ValueError, RuntimeError):
             row = dict(size=None, count=0, bytes=0, error='无法安全检查，请核对文件、权限与格式')
         rows.append(dict(key=key, name=LABELS[key], **row))
-    return dict(volumes=volumes(), items=rows, readonly=_readonly(), policy=cfg, history=_history(),
+    readonly = _readonly()
+    log_rows = [dict(name=title, size=size, note=note)
+                for title, size, note in readonly if '日志' in title]
+    cert = next((row for row in rows if row['key'] == 'cert'), None)
+    if cert is not None:
+        log_rows.append(dict(name='证书申请日志', size=cert.get('size'),
+                             note='面板专用日志，按证书日志策略轮转'))
+    log_total = None if any(row['size'] is None for row in log_rows) else sum(
+        row['size'] for row in log_rows)
+    journald = next((note for title, _, note in readonly if title == '系统日志'), '')
+    return dict(volumes=volumes(), items=rows, readonly=readonly, policy=cfg, history=_history(),
                 timer=_unit('huilang-maintenance.timer'), logrotate=_unit('logrotate.timer'),
+                log_policy=dict(log_policy(), journald=journald),
+                log_usage=dict(rows=log_rows, total=log_total),
                 now=clock.stamp(time.time()), timezone=clock.zone_name())
 
 

@@ -787,7 +787,8 @@ function guardBans(guard, refresh, locations = {}) {
     for (const ip of jail.banned) {
       const button = actionButton('解封', btn => changeHost(btn,'fail2ban/manage',
         {action:'unban',jail:jail.name,ip},refresh,`仅从 Fail2ban 的 ${jail.name} 解封 ${ip}？`),'resume');
-      rows.push([ip, locations[ip] || '未知', 'Fail2ban', jail.name, [button]]);
+      const bannedAt = guard.ban_times?.[jail.name]?.[ip] || '未知';
+      rows.push([ip, locations[ip] || '未知', bannedAt, 'Fail2ban', jail.name, [button]]);
     }
   }
   return rows;
@@ -840,8 +841,8 @@ async function loadGuard() {
     $('guard-ban').hidden = !d.jails.length;
     if (d.jails.length) {
       const rows = guardBans(d,loadGuard,d.locations || {});
-      opsTable('guard-bans',['封禁 IP','归属地','来源','防护规则组','操作'],rows,'当前没有 Fail2ban 封禁');
-      opsPagedFilter('guard-filter','guard-bans','bans','搜索封禁 IP、归属地或规则组',rows.map(row => row[3]));
+      opsTable('guard-bans',['封禁 IP','归属地','封禁时间','来源','防护规则组','操作'],rows,'当前没有 Fail2ban 封禁');
+      opsPagedFilter('guard-filter','guard-bans','bans','搜索封禁 IP、归属地或规则组',rows.map(row => row[4]));
     }
   } catch (e) {
     if (number === guardRequest) {
@@ -1021,7 +1022,7 @@ async function loadAccessLogs() {
     opsTable('access-results',['来源 IP','IP 归属地','时间','日志来源','事件','端口'],d.rows.map(r =>
       [r.ip,r.location,r.time,logSources[r.source] || r.source,
        opsBadge(r.event,{'登录成功':'ok','登录失败':'danger'}[r.event]),r.port]), '近期日志中没有匹配的记录');
-    opsFilter('access-local','access-results',logGroup,'在结果中搜索归属地、时间或 IP',events);
+    opsPagedFilter('access-local','access-results',logGroup,'在结果中搜索归属地、时间或 IP',events);
   } catch (e) {
     if (number !== logRequest) return;
     $('access-info').classList.add('ops-warning');
@@ -1319,7 +1320,7 @@ async function loadFirewall(result = '') {
       const locations = d?.blocked_locations || {};
       const rows = blocked.map(r => {
         const btn = actionButton('解封', () => fwDelete(r.num), 'resume');
-        return [r.from, locations[r.from] || '未知', 'UFW · ' + r.action, r.to, [btn]];
+        return [r.from, locations[r.from] || '未知', '未知', 'UFW · ' + r.action, r.to, [btn]];
       });
       const g = guard.value;
       if (!g) messages.push('Fail2ban 读取失败：' + guard.reason.message);
@@ -1330,8 +1331,8 @@ async function loadFirewall(result = '') {
       }
       messages.push('同一 IP 可能有多个封禁来源，解封仅作用于所选记录。');
       setT('fw-count', rows.length);
-      opsTable('fw-body',['来源 IP / 范围','归属地','封禁来源','目标 / 规则组','操作'],rows,'已读取的数据中没有封禁记录');
-      opsPagedFilter('fw-filter','fw-body',tab,'搜索 IP、归属地、目标或规则组',rows.map(row => row[2].startsWith('Fail2ban') ? 'Fail2ban' : 'UFW'));
+      opsTable('fw-body',['来源 IP / 范围','归属地','封禁时间','封禁来源','目标 / 规则组','操作'],rows,'已读取的数据中没有封禁记录');
+      opsPagedFilter('fw-filter','fw-body',tab,'搜索 IP、归属地、目标或规则组',rows.map(row => row[3].startsWith('Fail2ban') ? 'Fail2ban' : 'UFW'));
     } else if (!FW.off) {
       $('fw-allow-open').hidden = false;
       const rules = tab === 'ports' ? allowed : FW.rules;
@@ -1378,6 +1379,19 @@ function diskRender(data) {
     ['证书日志轮转',cfg.cert_mb + ' MiB'],['归档上限',cfg.cert_keep + ' 份'],
     ['归档保留',cfg.cert_days + ' 天'],['临时文件保留',cfg.temp_hours + ' 小时']
   ]);
+  const logPolicy = data.log_policy || {};
+  $('log-retention-days').value = logPolicy.retention_days ?? 30;
+  setT('journald-policy', logPolicy.journald || '未读取到 journald 策略');
+  const logUsage = data.log_usage || {rows: [], total: null};
+  const logSize = name => (logUsage.rows.find(row => row.name === name) || {}).size;
+  opsMetrics('log-usage-metrics',[
+    ['日志占用合计',diskSize(logUsage.total)],
+    ['系统日志',diskSize(logSize('系统日志'))],
+    ['UFW 日志',diskSize(logSize('UFW 日志'))],
+    ['Fail2ban 日志',diskSize(logSize('Fail2ban 日志'))]
+  ]);
+  opsTable('log-usage-table',['日志项目','占用空间','说明'],
+    logUsage.rows.map(row => [row.name, diskSize(row.size), row.note]), '未检测到日志占用');
   $('disk-volumes').replaceChildren(...data.volumes.map(v => {
     const card = element('div',undefined,'disk-volume');
     card.dataset.level = v.level;
@@ -1406,7 +1420,7 @@ function diskRender(data) {
   const readRows = data.readonly.map(([title,size,note]) => [title,diskSize(size),note]);
   opsTable('disk-other',['只读项目','文件大小','说明'],readRows,'暂无其他占用');
   opsTable('disk-rotation',['系统日志源','文件大小','轮转检查'],readRows.filter(r=>r[0].includes('日志')),'未获取系统日志状态');
-  setT('rotation-status',`系统日志只读 · logrotate 定时器：${data.logrotate}。仅检查常见配置，未检测到不代表没有轮转，系统也可能使用 cron。`);
+  setT('rotation-status',`系统日志保留由 journald 管理，可在上方设置保留时长 · logrotate 定时器：${data.logrotate}。仅检查常见配置，未检测到不代表没有轮转，系统也可能使用 cron。`);
   opsTable('disk-records',['执行时间','来源','可用空间前后','结果'],data.history.map(r =>
     [r.time + (r.inferred ? '（旧记录推算）' : ''), r.source, r.delta == null ? '无法统计' : `${diskSize(r.before)} → ${diskSize(r.after)}`, (r.failed?'未全部完成 · ':'')+r.message]),'暂无清理记录');
   opsFilter('disk-filter','disk-records','history','搜索时间、来源或清理结果',data.history.map(r => r.source));
@@ -1420,6 +1434,7 @@ async function loadDisk() {
   diskState = null;
   $('disk-metrics').hidden = $('retention-metrics').hidden = true;
   $('disk-policy').querySelector('button').disabled = $('disk-run').disabled = true;
+  $('log-policy-form').querySelector('button').disabled = true;
   note('正在扫描固定目录，不会删除数据…');
   try {
     const data = await adminRequest('disk/scan');
@@ -1428,6 +1443,7 @@ async function loadDisk() {
     diskRender(data);
     note(`服务器时间 ${data.now} ${data.timezone || ''} · 每小时维护：${data.timer} · 扫描不会删除数据`);
     $('disk-policy').querySelector('button').disabled = false;
+    $('log-policy-form').querySelector('button').disabled = false;
   } catch(e) {
     if (request !== diskRequest) return;
     diskState = null;
@@ -1447,6 +1463,25 @@ $('disk-policy').onsubmit = e => {
   if (!diskState) return;
   const cfg = Object.fromEntries([...new FormData(e.target)].map(([k,v]) => [k,Number(v)]));
   changeHost(e.target.querySelector('button'),'disk/policy',cfg,loadDisk,'新设置会用于后续自动维护和已有任务，缩短保留期可能删除更多归档。确认保存？');
+};
+$('log-policy-form').onsubmit = async e => {
+  e.preventDefault();
+  const days = Number($('log-retention-days').value);
+  if (!Number.isInteger(days) || days < 1 || days > 3650) {
+    showToastErr('日志保留时长必须在 1–3650 天之间');
+    return;
+  }
+  const button = e.target.querySelector('button');
+  button.disabled = true;
+  try {
+    const data = await adminRequest('logs/policy', {retention_days: days});
+    showToast(data.msg || '日志保留时长已保存');
+    await loadDisk();
+  } catch (err) {
+    showToastErr(err.message);
+  } finally {
+    button.disabled = false;
+  }
 };
 $('disk-run').onclick = async () => {
   const rows = diskSelection();

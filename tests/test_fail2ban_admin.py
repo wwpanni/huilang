@@ -124,6 +124,16 @@ class AdminTests(IsolatedTests):
         self.mock(f2b.time, 'monotonic', side_effect=[0, 0, 1, 2, 7])
         self.assertIn('超时', f2b.status()['warning'])
 
+    def test_ban_times_parses_with_time_output(self):
+        self.answers[(CLIENT, 'get', 'sshd', 'banip', '--with-time')] = (
+            '192.0.2.8 \t2026-12-21 10:00:00 + 600 = 2026-12-21 10:10:00\n'
+            '2001:db8::1 \t2026-12-21 10:05:00 + 600 = 2026-12-21 10:15:00\n'
+            'not-a-ban-line\n')
+        self.assertEqual(f2b.ban_times(['sshd']), {'sshd': {
+            '192.0.2.8': '2026-12-21 10:00:00',
+            '2001:db8::1': '2026-12-21 10:05:00',
+        }})
+
     def test_invalid_commands_and_jails(self):
         for action in ('reload', 'install', 'ban ip', 'start;stop', []):
             with self.assertRaises(ValueError):

@@ -172,3 +172,18 @@ class DiskTests(unittest.TestCase):
         self.assertEqual(disk._journal_policy(),'journald 运行中 · 持久容量 100M、保留时间 7day')
         self.command.side_effect = OSError()
         self.assertIn('无法读取',disk._journal_policy())
+
+    def test_log_policy_roundtrip_and_log_usage(self):
+        target = self.root / 'journald.conf.d' / '99-huilang-retention.conf'
+        with patch.object(disk, 'JOURNALD_FILE', target), \
+                patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')) as run:
+            disk.save_log_policy({'retention_days': 14})
+            with self.assertRaises(ValueError):
+                disk.save_log_policy({'retention_days': 0})
+            self.assertEqual(disk.log_policy()['retention_days'], 14)
+            self.assertIn('MaxRetentionSec=14day', target.read_text())
+            run.assert_called_once_with(['systemctl', 'restart', 'systemd-journald'],
+                                        check=True, capture_output=True, timeout=5)
+        data = disk.scan()
+        self.assertEqual(data['log_policy']['retention_days'], 14)
+        self.assertTrue(any(row['name'] == '证书申请日志' for row in data['log_usage']['rows']))

@@ -399,6 +399,17 @@ class AdminAPITests(unittest.TestCase):
             self.tasks.run_due()
             self.assertEqual([e['source'] for e in disk._history()],['计划任务','手动清理'])
 
+    def test_log_policy_endpoint(self):
+        self.login()
+        disk = self.main['disk_admin']
+        with patch.object(disk, 'save_log_policy') as save, \
+                patch.object(disk, 'log_policy', return_value={'retention_days': 14}):
+            result = self.post('logs/policy', json={'retention_days': 14})
+            self.assertTrue(result.json['ok'])
+            self.assertEqual(result.json['retention_days'], 14)
+            save.assert_called_once_with({'retention_days': 14})
+            self.assertEqual(self.post('logs/policy', json={'retention_days': '14'}).status_code, 400)
+
     def test_install_is_queued_and_log_persisted(self):
         self.login()
         payload = dict(action='add', kind='install_fail2ban', schedule='now')

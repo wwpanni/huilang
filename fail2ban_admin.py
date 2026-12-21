@@ -147,6 +147,30 @@ def status() -> dict:
     return result
 
 
+def ban_times(jails) -> dict:
+    """Return {jail: {ip: ban_start_time}} using fail2ban's --with-time output."""
+    result = {}
+    for name in jails or ():
+        if not isinstance(name, str) or not _JAIL.fullmatch(name):
+            continue
+        try:
+            output = _run(_CLIENT, 'get', name, 'banip', '--with-time', timeout=2)
+        except RuntimeError:
+            continue
+        times = {}
+        for line in output.splitlines():
+            match = re.match(r'^(\S+)\s+(.+?)\s+\+\s+\d+\s+=\s+.+$', line.strip())
+            if not match:
+                continue
+            try:
+                ip = str(_address(match.group(1)))
+            except ValueError:
+                continue
+            times[ip] = match.group(2).strip()
+        result[name] = times
+    return result
+
+
 def validate_ban_ip(ip, current_ip) -> str:
     """拒绝当前连接和本机地址；无法验证时禁止封禁，但不妨碍解封。"""
     target = _address(ip)

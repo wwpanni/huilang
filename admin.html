@@ -285,6 +285,21 @@
     </div>
     <div class="ops-bar"><button type="submit" class="btn-sm" disabled>保存设置</button><a href="#disk">返回磁盘清理</a></div>
   </form>
+  <form id="log-policy-form" class="ops-bar">
+    <fieldset class="settings-card">
+      <legend>系统日志保留</legend>
+      <p>设置 systemd journal 的保留时长（MaxRetentionSec）。保存后会重启 journald 使配置生效，不会立即删除已有日志。</p>
+      <div class="form-grid">
+        <div><label for="log-retention-days">日志保留时长（天，1–3650）</label>
+          <input type="number" id="log-retention-days" name="retention_days" min="1" max="3650" required>
+        </div>
+      </div>
+      <p class="settings-preview" id="journald-policy"></p>
+      <button type="submit" class="btn-sm">保存日志保留</button>
+    </fieldset>
+  </form>
+  <div class="ops-metrics" id="log-usage-metrics" hidden></div>
+  <div id="log-usage-table"></div>
   <div class="ops-note" id="rotation-status"></div>
   <div id="disk-rotation"></div>
 </section>

@@ -2062,6 +2062,16 @@ def disk_policy():
     return jsonify(ok=True, msg='已保存面板清理策略')
 
 
+@panel.route('/logs/policy', methods=['POST'])
+@admin_api
+def log_policy():
+    data = _admin_data()
+    if set(data) != {'retention_days'} or type(data['retention_days']) is not int:
+        raise ValueError('请填写有效的日志保留天数')
+    disk_admin.save_log_policy(data)
+    return jsonify(ok=True, msg='日志保留时长已保存', **disk_admin.log_policy())
+
+
 @panel.route('/disk/clean', methods=['POST'])
 @admin_api
 def disk_clean():
@@ -2110,6 +2120,9 @@ def fail2ban_status():
     result = fail2ban_admin.status()
     result['locations'] = access_log.locations(
         ip for jail in result.get('jails', []) for ip in jail.get('banned', [])
+    )
+    result['ban_times'] = fail2ban_admin.ban_times(
+        jail.get('name') for jail in result.get('jails', []) if jail.get('banned')
     )
     return jsonify(ok=True, **result)
 

@@ -9,7 +9,7 @@
 
 HuiLang 面向需要把一台 VPS 拆分给多个用户/租户使用的场景。主面板负责系统状态、VLESS-REALITY/Hysteria2 节点、用户、防火墙和租户管理；每个租户通过自己的面板管理节点和流量，互相看不到对方的配置。
 
-HuiLang 已进行全部重构，不再引用或依赖任何上游仓库，全部代码与文档均为独立维护，以 MIT 许可发布。
+HuiLang 最初基于 [Hive](https://github.com/sebastian7577/hive)（MIT 许可）改名并二次开发，感谢上游项目提供的参考。目前 HuiLang 已进行全部重构，不再依赖上游仓库，全部代码与文档均为独立维护，以 MIT 许可发布。
 
 ![HuiLang 架构](docs/architecture.svg)
 
@@ -379,4 +379,4 @@ huilang uninstall
 
 ## 许可与来源
 
-HuiLang 已进行全部重构，不再引用或依赖任何上游仓库；全部代码与文档均为独立维护，以 [MIT 许可](LICENSE)发布。
+本项目最初基于 [Hive](https://github.com/sebastian7577/hive)（MIT 许可）改名并二次开发，感谢上游项目提供的参考。HuiLang 现已进行全部重构，不再依赖上游仓库；当前全部代码与文档均为独立维护，以 [MIT 许可](LICENSE)发布。

@@ -802,7 +802,7 @@ PANEL_HTML = METER_HTML + r"""
       {% if tenants %}
       <div class="admin-scroll">
       <table>
-        <thead><tr><th>名称</th><th>可创建</th><th>入口端口</th><th>账号</th><th>流量 / 有效期</th><th>节点显示</th><th>状态</th><th>操作</th></tr></thead>
+        <thead><tr><th>名称</th><th>可创建</th><th>入口端口</th><th>账号</th><th>流量 / 有效期</th><th>节点流量使用情况显示</th><th>状态</th><th>操作</th></tr></thead>
         <tbody>
         {% for t in tenants %}
         <tr data-tenant="{{ t.id }}" data-level="{{ t.level }}" class="{{ 'paused' if t.exhausted or t.expired else '' }}">
@@ -818,7 +818,7 @@ PANEL_HTML = METER_HTML + r"""
             <div class="tenant-renewal" title="重置时间（{{ server_zone }}）">{{ t.reset_note }}</div>
             <div class="tenant-expiry" title="到期时间（{{ server_zone }}）">{{ t.expiry }}{% if t.expiry != '不限时' %} 到期{% endif %}</div>
           </td>
-          <td data-label="节点显示">
+          <td data-label="节点流量使用情况显示">
             <div class="tenant-stats-toggle">
               <span>流量 / 速率</span>
               <label class="limit-switch" title="显示节点本期已用流量和上传、下载速率">

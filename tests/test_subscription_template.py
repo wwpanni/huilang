@@ -67,6 +67,35 @@ class SubscriptionTemplateTests(unittest.TestCase):
             self.assertEqual(summary['preset'], 'custom')
             self.assertEqual(subscriptions.template_text(path), SAMPLE)
 
+    def test_builtin_huilang_template(self):
+        preset = subscriptions.builtin_template('huilang')
+        self.assertIsNotNone(preset)
+        self.assertTrue(preset['builtin'])
+        self.assertEqual(preset['url'], 'builtin://huilang')
+        content = subscriptions.builtin_template_content('huilang')
+        parsed = subscriptions.parse_template(content, ['节点A'])
+        self.assertEqual(len(parsed['groups']), 25)
+        self.assertEqual(len(parsed['rules']), 28)
+        self.assertEqual(len(parsed['rule_providers']), 27)
+        self.assertEqual(
+            next(group for group in parsed['groups'] if group['name'] == '自建直连')['proxies'][0],
+            'DIRECT',
+        )
+
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'subscription-template.json'
+            subscriptions.save_template_settings(path, preset['url'], content)
+            summary = subscriptions.template_summary(path)
+            self.assertEqual(summary['preset'], 'huilang')
+            self.assertEqual(summary['group_count'], 25)
+            self.assertEqual(summary['rule_count'], 28)
+
+    def test_unknown_builtin_template_rejected(self):
+        with self.assertRaises(ValueError):
+            subscriptions.builtin_template_content('missing')
+
 
 if __name__ == '__main__':
     unittest.main()

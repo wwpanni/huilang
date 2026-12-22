@@ -1524,11 +1524,14 @@ $('disk-run').onclick = async () => {
 
 let subscriptionTemplateRequest = 0;
 let subscriptionTemplatePresets = [];
-function syncSubscriptionPreset(url) {
+function syncSubscriptionPreset(url, presetKey = '') {
   const value = (url || '').trim();
-  const match = subscriptionTemplatePresets.find(item => item.url === value);
+  const key = (presetKey || '').trim();
+  const match = key
+    ? subscriptionTemplatePresets.find(item => item.key === key)
+    : subscriptionTemplatePresets.find(item => item.url === value);
   document.querySelectorAll('#subscription-template-presets .subscription-preset').forEach(button => {
-    const selected = match ? button.dataset.url === match.url : button.dataset.custom === '1';
+    const selected = match ? button.dataset.key === match.key : button.dataset.custom === '1';
     button.setAttribute('aria-checked', selected ? 'true' : 'false');
   });
 }
@@ -1541,7 +1544,9 @@ function renderSubscriptionPresets(presets) {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'subscription-preset';
+    button.dataset.key = item.key;
     button.dataset.url = item.url;
+    button.dataset.builtin = item.builtin ? '1' : '0';
     button.setAttribute('role', 'radio');
     button.setAttribute('aria-checked', 'false');
     const title = document.createElement('strong');
@@ -1550,8 +1555,15 @@ function renderSubscriptionPresets(presets) {
     description.textContent = item.description || item.url;
     button.append(title, description);
     button.onclick = () => {
-      $('subscription-template-url').value = item.url;
-      syncSubscriptionPreset(item.url);
+      if (item.builtin) {
+        $('subscription-template-url').value = '';
+        $('subscription-template-preset').value = item.key;
+        syncSubscriptionPreset('', item.key);
+      } else {
+        $('subscription-template-url').value = item.url;
+        $('subscription-template-preset').value = '';
+        syncSubscriptionPreset(item.url, '');
+      }
     };
     box.append(button);
   }
@@ -1569,7 +1581,8 @@ function renderSubscriptionPresets(presets) {
   custom.onclick = () => {
     const input = $('subscription-template-url');
     input.value = '';
-    syncSubscriptionPreset('');
+    $('subscription-template-preset').value = '';
+    syncSubscriptionPreset('', '');
     input.focus();
   };
   box.append(custom);
@@ -1582,8 +1595,12 @@ function renderSubscriptionTemplate(data) {
   const groups = $('subscription-template-groups');
   if (data.presets) renderSubscriptionPresets(data.presets);
   const url = (data.url || '').trim();
-  $('subscription-template-url').value = url;
-  syncSubscriptionPreset(url);
+  const presetKey = (data.preset || '').trim();
+  const preset = subscriptionTemplatePresets.find(item => item.key === presetKey);
+  const builtin = Boolean(preset && preset.builtin);
+  $('subscription-template-url').value = builtin ? '' : url;
+  $('subscription-template-preset').value = builtin ? presetKey : '';
+  syncSubscriptionPreset(builtin ? '' : url, builtin ? presetKey : '');
   status.classList.remove('ops-warning');
   if (!url) {
     status.textContent = '未设置模板，当前订阅使用内置策略。';
@@ -1594,7 +1611,9 @@ function renderSubscriptionTemplate(data) {
     return;
   }
   const updated = data.updated_at ? new Date(data.updated_at * 1000).toLocaleString() : '未知时间';
-  status.textContent = `已保存模板 · 更新于 ${updated}`;
+  status.textContent = builtin
+    ? `已保存内置模板「${preset.name}」 · 更新于 ${updated}`
+    : `已保存模板 · 更新于 ${updated}`;
   if (data.error) {
     status.textContent += ' · 解析错误：' + data.error;
     status.classList.add('ops-warning');
@@ -1626,16 +1645,19 @@ async function loadSubscriptionTemplate() {
   }
 }
 $('subscription-template-url').addEventListener('input', e => {
-  syncSubscriptionPreset(e.target.value);
+  $('subscription-template-preset').value = '';
+  syncSubscriptionPreset(e.target.value, '');
 });
 $('subscription-template-form').onsubmit = async e => {
   e.preventDefault();
   const status = $('subscription-template-status');
   const url = $('subscription-template-url').value.trim();
-  status.textContent = '正在下载并解析模板…';
+  const preset = $('subscription-template-preset').value.trim();
+  status.textContent = preset ? '正在加载内置模板…' : '正在下载并解析模板…';
   status.classList.remove('ops-warning');
   try {
-    const data = await adminRequest('subscription/template', {action:'save', url});
+    const data = await adminRequest('subscription/template',
+      preset ? {action:'save', preset} : {action:'save', url});
     renderSubscriptionTemplate(data);
     showToast(data.msg || '订阅模板已保存');
   } catch (err) {
@@ -1648,7 +1670,7 @@ $('subscription-template-clear').onclick = async () => {
   if (!confirm('清除订阅模板？订阅将恢复使用内置策略。')) return;
   const status = $('subscription-template-status');
   try {
-    const data = await adminRequest('subscription/template', {action:'save', url:''});
+    const data = await adminRequest('subscription/template', {action:'save', url:'', preset:''});
     renderSubscriptionTemplate(data);
     showToast(data.msg || '订阅模板已清除');
   } catch (err) {

@@ -3736,9 +3736,26 @@ def subscription_template():
         return jsonify(ok=True, **subscriptions.template_summary(SUBSCRIPTION_TEMPLATE_PATH))
     if action != 'save':
         raise ValueError('无效的订阅模板操作')
+    preset_key = str(data.get('preset') or '').strip()
     url = str(data.get('url') or '').strip()
+    if preset_key:
+        preset = subscriptions.builtin_template(preset_key)
+        if not preset or not preset.get('url'):
+            raise ValueError('未知的内置模板')
+        if preset.get('builtin'):
+            content = subscriptions.builtin_template_content(preset_key)
+        else:
+            content = subscriptions.fetch_template(preset['url'])
+        url = preset['url']
+    elif url:
+        preset = next(
+            (item for item in subscriptions.BUILTIN_TEMPLATES
+             if item.get('builtin') and item.get('url') == url),
+            None,
+        )
+        content = (subscriptions.builtin_template_content(preset['key'])
+                   if preset else subscriptions.fetch_template(url))
     if url:
-        content = subscriptions.fetch_template(url)
         parsed = subscriptions.parse_template(content, ['node'])
         if not parsed['groups'] or not parsed['rules']:
             raise ValueError('模板中没有解析到代理组或规则，请检查模板链接')

@@ -15,6 +15,76 @@ from pathlib import Path
 
 MAX_TEMPLATE_BYTES = 256 * 1024
 _ACL4SSR = 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/config/'
+HUILANG_TEMPLATE = r"""[custom]
+; HuiLang 订阅模板（由 汇聚订阅.yaml 转换）
+; 可直接在 HuiLang 后台「系统管理 → 订阅模板」中选择「HuiLang 聚合模板」使用。
+; 当前 HuiLang 生成的是 classical/text 规则集，因此这里使用声明为 classical 的文本规则列表。
+; 如果 git.6666519.xyz 镜像不可用，可将下面 URL 中的
+;   https://git.6666519.xyz/https://raw.githubusercontent.com/
+; 替换为
+;   https://raw.githubusercontent.com/
+; 原配置中的机场 proxy-providers（B-PPFlight / C-desivps / D-CF优选）无法通过 HuiLang 订阅注入，已省略。
+
+[proxy_groups]
+custom_proxy_group=🚀 节点选择`select`[]🔯 故障转移`[]♻️ 自动选择`[]⚖️ 负载均衡散列`^((?!(拒绝)).)*$
+custom_proxy_group=🔯 故障转移`fallback`^((?!(🎯全球直连|5x|直连|拒绝)).)*$`http://www.gstatic.com/generate_204`300,,20
+custom_proxy_group=♻️ 自动选择`url-test`^((?!(🎯全球直连|5x|直连|拒绝)).)*$`http://www.gstatic.com/generate_204`300,,20
+custom_proxy_group=⚖️ 负载均衡散列`load-balance`.*`http://www.gstatic.com/generate_204`300
+custom_proxy_group=自建代理`select`[]🚀 节点选择`[]DIRECT`[]🔯 故障转移`[]♻️ 自动选择`[]⚖️ 负载均衡散列`^((?!(🎯全球直连)).)*$
+custom_proxy_group=自建直连`select`[]DIRECT`[]🚀 节点选择`[]🔯 故障转移`[]♻️ 自动选择`[]⚖️ 负载均衡散列`^((?!(🎯全球直连)).)*$
+custom_proxy_group=广告净化`select`[]REJECT`[]DIRECT`^((?!(🎯全球直连)).)*$
+custom_proxy_group=steamCN`select`[]DIRECT`[]🚀 节点选择`[]🔯 故障转移`[]♻️ 自动选择`[]⚖️ 负载均衡散列`^((?!(🎯全球直连)).)*$
+custom_proxy_group=steam`select`[]🚀 节点选择`[]DIRECT`[]🔯 故障转移`[]♻️ 自动选择`[]⚖️ 负载均衡散列`^((?!(🎯全球直连)).)*$
+custom_proxy_group=Telegram`select`[]🚀 节点选择`[]DIRECT`[]🔯 故障转移`[]♻️ 自动选择`[]⚖️ 负载均衡散列`^((?!(🎯全球直连)).)*$
+custom_proxy_group=YouTube`select`[]🚀 节点选择`[]DIRECT`[]🔯 故障转移`[]♻️ 自动选择`[]⚖️ 负载均衡散列`^((?!(🎯全球直连)).)*$
+custom_proxy_group=GitHub`select`[]🚀 节点选择`[]DIRECT`[]🔯 故障转移`[]♻️ 自动选择`[]⚖️ 负载均衡散列`^((?!(🎯全球直连)).)*$
+custom_proxy_group=docker`select`[]🚀 节点选择`[]DIRECT`[]🔯 故障转移`[]♻️ 自动选择`[]⚖️ 负载均衡散列`^((?!(🎯全球直连)).)*$
+custom_proxy_group=rockstar`select`[]🚀 节点选择`[]DIRECT`[]🔯 故障转移`[]♻️ 自动选择`[]⚖️ 负载均衡散列`^((?!(🎯全球直连)).)*$
+custom_proxy_group=cloudflare`select`[]🚀 节点选择`[]DIRECT`[]🔯 故障转移`[]♻️ 自动选择`[]⚖️ 负载均衡散列`^((?!(🎯全球直连)).)*$
+custom_proxy_group=TikTok`select`[]🚀 节点选择`[]DIRECT`[]🔯 故障转移`[]♻️ 自动选择`[]⚖️ 负载均衡散列`^((?!(🎯全球直连)).)*$
+custom_proxy_group=instagram`select`[]🚀 节点选择`[]DIRECT`[]🔯 故障转移`[]♻️ 自动选择`[]⚖️ 负载均衡散列`^((?!(🎯全球直连)).)*$
+custom_proxy_group=NETFLIX`select`[]🚀 节点选择`[]DIRECT`[]🔯 故障转移`[]♻️ 自动选择`[]⚖️ 负载均衡散列`^((?!(🎯全球直连)).)*$
+custom_proxy_group=PayPal`select`[]🚀 节点选择`[]DIRECT`[]🔯 故障转移`[]♻️ 自动选择`[]⚖️ 负载均衡散列`^((?!(🎯全球直连)).)*$
+custom_proxy_group=ChatGPT`select`[]🚀 节点选择`[]DIRECT`[]🔯 故障转移`[]♻️ 自动选择`[]⚖️ 负载均衡散列`^((?!(🎯全球直连)).)*$
+custom_proxy_group=Google`select`[]🚀 节点选择`[]DIRECT`[]🔯 故障转移`[]♻️ 自动选择`[]⚖️ 负载均衡散列`^((?!(🎯全球直连)).)*$
+custom_proxy_group=twitter`select`[]🚀 节点选择`[]DIRECT`[]🔯 故障转移`[]♻️ 自动选择`[]⚖️ 负载均衡散列`^((?!(🎯全球直连)).)*$
+custom_proxy_group=微软`select`[]DIRECT`[]🚀 节点选择`[]🔯 故障转移`[]♻️ 自动选择`[]⚖️ 负载均衡散列`^((?!(🎯全球直连)).)*$
+custom_proxy_group=苹果服务`select`[]DIRECT`[]🚀 节点选择`[]🔯 故障转移`[]♻️ 自动选择`[]⚖️ 负载均衡散列`^((?!(🎯全球直连)).)*$
+custom_proxy_group=漏网之鱼`select`[]DIRECT`[]🚀 节点选择`[]🔯 故障转移`[]♻️ 自动选择`[]⚖️ 负载均衡散列`^((?!(🎯全球直连)).)*$
+
+[rules]
+ruleset=自建直连,https://git.6666519.xyz/https://raw.githubusercontent.com/wwpanni/clashdingyue/refs/heads/main/zhilian.list
+ruleset=自建代理,https://git.6666519.xyz/https://raw.githubusercontent.com/wwpanni/clashdingyue/refs/heads/main/daili.list
+ruleset=广告净化,https://git.6666519.xyz/https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Advertising/Advertising.list
+ruleset=steamCN,https://git.6666519.xyz/https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/SteamCN/SteamCN.list
+ruleset=steam,https://git.6666519.xyz/https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Steam/Steam.list
+ruleset=Telegram,https://git.6666519.xyz/https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Telegram/Telegram.list
+ruleset=YouTube,https://git.6666519.xyz/https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/YouTube/YouTube.list
+ruleset=GitHub,https://git.6666519.xyz/https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/GitHub/GitHub.list
+ruleset=docker,https://git.6666519.xyz/https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Docker/Docker.list
+ruleset=rockstar,https://git.6666519.xyz/https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Rockstar/Rockstar.list
+ruleset=cloudflare,https://git.6666519.xyz/https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Cloudflare/Cloudflare.list
+ruleset=TikTok,https://git.6666519.xyz/https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/TikTok/TikTok.list
+ruleset=instagram,https://git.6666519.xyz/https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Instagram/Instagram.list
+ruleset=NETFLIX,https://git.6666519.xyz/https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Netflix/Netflix.list
+ruleset=PayPal,https://git.6666519.xyz/https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/PayPal/PayPal.list
+ruleset=ChatGPT,https://git.6666519.xyz/https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/OpenAI/OpenAI.list
+ruleset=ChatGPT,https://git.6666519.xyz/https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Anthropic/Anthropic.list
+ruleset=ChatGPT,https://git.6666519.xyz/https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Claude/Claude.list
+ruleset=ChatGPT,https://git.6666519.xyz/https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Gemini/Gemini.list
+ruleset=ChatGPT,https://git.6666519.xyz/https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/BardAI/BardAI.list
+ruleset=ChatGPT,https://git.6666519.xyz/https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Copilot/Copilot.list
+ruleset=ChatGPT,https://git.6666519.xyz/https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Civitai/Civitai.list
+ruleset=Google,https://git.6666519.xyz/https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Google/Google.list
+ruleset=twitter,https://git.6666519.xyz/https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Twitter/Twitter.list
+ruleset=微软,https://git.6666519.xyz/https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/OneDrive/OneDrive.list
+ruleset=微软,https://git.6666519.xyz/https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Microsoft/Microsoft.list
+ruleset=苹果服务,https://git.6666519.xyz/https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Apple/Apple.list
+ruleset=漏网之鱼,[]FINAL
+"""
+BUILTIN_TEMPLATE_CONTENTS = {
+    'huilang': HUILANG_TEMPLATE,
+}
 BUILTIN_TEMPLATES = [
     {
         'key': 'online',
@@ -46,7 +116,26 @@ BUILTIN_TEMPLATES = [
         'description': '完整分流，但不创建自动测速分组',
         'url': _ACL4SSR + 'ACL4SSR_Online_Full_NoAuto.ini',
     },
+    {
+        'key': 'huilang',
+        'name': 'HuiLang 聚合模板',
+        'description': '自建直连/代理 + 常用媒体与 AI 分流（后台内置）',
+        'url': 'builtin://huilang',
+        'builtin': True,
+    },
 ]
+
+
+def builtin_template(key):
+    key = (key or '').strip()
+    return next((item for item in BUILTIN_TEMPLATES if item['key'] == key), None)
+
+
+def builtin_template_content(key):
+    key = (key or '').strip()
+    if key not in BUILTIN_TEMPLATE_CONTENTS:
+        raise ValueError('未知的内置模板')
+    return BUILTIN_TEMPLATE_CONTENTS[key]
 
 
 def server_host(host):

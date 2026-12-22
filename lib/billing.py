@@ -144,6 +144,50 @@ def renewal_time(text):
     return stamp
 
 
+def monthly_reset_rule(day_text, time_text):
+    """Validate the recurring monthly reset day (1-31) and HH:MM clock."""
+    try:
+        if isinstance(day_text, bool):
+            raise ValueError
+        day = int(str(day_text).strip())
+    except (TypeError, ValueError):
+        raise ValueError('请选择 1–31 之间的每月重置日') from None
+    if not 1 <= day <= 31:
+        raise ValueError('请选择 1–31 之间的每月重置日')
+    try:
+        rule = datetime.strptime(str(time_text).strip(), '%H:%M')
+    except (TypeError, ValueError):
+        raise ValueError('请填写有效的重置时间（HH:MM）') from None
+    return day, rule.strftime('%H:%M:00')
+
+
+def _next_monthly_reset(day, time_text, now):
+    """First occurrence of the selected day/time strictly after now."""
+    zone = clock.zone()
+    try:
+        hour, minute, _ = map(int, time_text.split(':'))
+        current = datetime.fromtimestamp(int(now), zone)
+    except (ValueError, OverflowError, OSError):
+        raise ValueError('流量重置时间超出显示范围，请指定日期') from None
+    for add in (0, 1):
+        years, month0 = divmod(current.month - 1 + add, 12)
+        year = current.year + years
+        month = month0 + 1
+        if year > 9999:
+            break
+        target_day = min(day, calendar.monthrange(year, month)[1])
+        try:
+            local = current.replace(year=year, month=month, day=target_day,
+                                    hour=hour, minute=minute, second=0, microsecond=0)
+            stamp = clock.wall(local)
+        except (ValueError, OverflowError, OSError):
+            raise ValueError('流量重置时间超出显示范围，请指定日期') from None
+        if stamp > now:
+            return stamp, dict(zone=zone.key, day=day,
+                               time='%02d:%02d:00' % (hour, minute))
+    raise ValueError('流量重置时间超出显示范围，请指定日期')
+
+
 def _month_at(base, months, day):
     """Clamp only this occurrence; the nominal wall clock survives a DST gap."""
     years, month = divmod(base.month - 1 + months, 12)
@@ -406,7 +450,8 @@ def _revision(t):
     return hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()[:24]
 
 
-def adjust_quota(t, quota, term, renewal, expected=None, *, next_quota=None, renewal_at=None):
+def adjust_quota(t, quota, term, renewal, expected=None, *, next_quota=None, renewal_at=None,
+                 monthly_day=None, monthly_time=None):
     """Apply one admin edit. Missing renewal choice on older clients means keep."""
     now = int(time.time())
     apply_due(t, now=now)
@@ -416,8 +461,13 @@ def adjust_quota(t, quota, term, renewal, expected=None, *, next_quota=None, ren
         raise ValueError('请在续期时选择有效的流量处理方式')
     if renewal == 'immediate' and not expected:
         raise ValueError('请刷新后核对当前套餐，再选择流量立刻重置')
-    if renewal == 'date' and (not expected or renewal_at is None or type(renewal_at) is not int):
+    monthly = renewal == 'date' and (monthly_day is not None or monthly_time is not None)
+    if monthly:
+        day, hhmm = monthly_reset_rule(monthly_day, monthly_time)
+    if renewal == 'date' and not expected:
         raise ValueError('请刷新后核对当前套餐，再选择指定日期重置')
+    if renewal == 'date' and not monthly and (renewal_at is None or type(renewal_at) is not int):
+        raise ValueError('请选择每月重置日和时间')
     if next_quota is not None and (not expected or term is not None):
         raise ValueError('请刷新后选择「保持原有效期」调整下次重置后的流量')
     end, old = _deadline(t), int(t.get('quota_bytes') or 0)
@@ -444,24 +494,34 @@ def adjust_quota(t, quota, term, renewal, expected=None, *, next_quota=None, ren
         new_end = _deadline(plan)
         if new_end <= end:
             raise ValueError('提前续期的新到期时间必须晚于原到期时间')
-        if not (now < renewal_at < new_end):
-            raise ValueError('流量重置时间必须晚于当前时间且早于续期后的到期时间')
-        if any(item['at'] == renewal_at for item in queue):
+        if monthly:
+            first, schedule = _next_monthly_reset(day, hhmm, now)
+            if first >= new_end:
+                raise ValueError('指定的每月重置日和时间必须早于续期后的到期时间')
+        else:
+            first, schedule = renewal_at, None
+            if not (now < renewal_at < new_end):
+                raise ValueError('流量重置时间必须晚于当前时间且早于续期后的到期时间')
+        if any(item['at'] == first for item in queue):
             raise ValueError('流量重置时间与已安排的重置时间重合，请选择其他日期')
-        zone = clock.zone()
-        try:
-            selected = datetime.fromtimestamp(renewal_at, zone)
-        except (OverflowError, OSError, ValueError):
-            raise ValueError('流量重置时间超出显示范围，请指定日期') from None
-        schedule = _calendar(selected, selected.day)
+        if not monthly:
+            zone = clock.zone()
+            try:
+                selected = datetime.fromtimestamp(renewal_at, zone)
+            except (OverflowError, OSError, ValueError):
+                raise ValueError('流量重置时间超出显示范围，请指定日期') from None
+            schedule = _calendar(selected, selected.day)
         set_validity(t, term, now=now)
         t['quota_resets'] = sorted(
-            queue + [dict(at=renewal_at, quota_bytes=quota, **schedule)],
+            queue + [dict(at=first, quota_bytes=quota, **schedule)],
             key=lambda item: item['at'],
         )
         reconcile(t, renew=True)
+        if monthly:
+            return '已续期至 %s，下次 %s 起每月 %s GB，每月 %s 日 %s 重置（%s）。' % (
+                _stamp(_deadline(t)), _stamp(first), _gb(quota), day, hhmm[:5], clock.zone_name())
         return '已续期至 %s，%s 起清零并每月 %s GB（%s）。' % (
-            _stamp(_deadline(t)), _stamp(renewal_at), _gb(quota), clock.zone_name())
+            _stamp(_deadline(t)), _stamp(first), _gb(quota), clock.zone_name())
     if renewal == 'reset':
         try:
             schedule = _calendar(*_renewal_anchor(t, end, clock.zone()))

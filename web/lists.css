@@ -124,6 +124,8 @@ html.dark .list-more-menu { box-shadow:0 12px 40px #030a1466; }
   #admin-panel td.tenant-usage { padding:10px 12px; border-radius:10px; background:var(--wash); text-align:left; }
   #admin-panel td.tenant-usage::before { position:static; float:right; font-size:11px; padding-left:6px; }
   #admin-panel .tenant-total { clear:both; font-size:14px; }
+  #admin-panel td.tenant-stats-cell { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:0; text-align:left; }
+  #admin-panel td.tenant-stats-cell::before { position:static; }
 }
 @media (max-width:515px) {
   .list-search { flex-basis:100%; }

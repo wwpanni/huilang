@@ -483,6 +483,76 @@ class TenantBillingTests(unittest.TestCase):
         policy.time.time.return_value = server_time.wall(datetime.fromisoformat('2027-05-31T09:10:11'))
         self.assertTrue(policy.expired(a))
 
+    def test_custom_renewal_monthly_day_and_time_starts_at_next_occurrence(self):
+        policy, at = self._monthly_clock()
+        at('2027-01-31')
+        a = tenant(used_down=111)
+        policy.set_validity(a, '1m')
+        at('2027-02-10')
+        revision = policy.admin_usage(a, str)['revision']
+        message = policy.adjust_quota(a, 2000, '3m', 'date', revision,
+                                      monthly_day='15', monthly_time='12:34')
+        self.assertIn('每月 15 日 12:34', message)
+        self.assertEqual(policy.usage(a, str)['expiry'], '2027-05-31 09:10:11')
+        self.assertEqual(policy.usage(a, str)['next_reset'], '2027-02-15 12:34:00')
+
+        a['used_down'] = 222
+        policy.time.time.return_value = server_time.wall(datetime.fromisoformat('2027-02-15T12:34:00'))
+        self.assertTrue(policy.apply_due(a))
+        self.assertEqual((used_bytes(a), a['quota_bytes']), (0, 2000))
+        self.assertEqual(policy.usage(a, str)['next_reset'], '2027-03-15 12:34:00')
+        policy.time.time.return_value = server_time.wall(datetime.fromisoformat('2027-05-15T12:34:00'))
+        self.assertTrue(policy.apply_due(a))
+        self.assertEqual(policy.usage(a, str)['next_reset'], '')
+        policy.time.time.return_value = server_time.wall(datetime.fromisoformat('2027-05-31T09:10:11'))
+        self.assertTrue(policy.expired(a))
+
+    def test_custom_renewal_monthly_day_clamps_short_month_and_rolls_passed_time(self):
+        policy, at = self._monthly_clock()
+        at('2027-02-10')
+        a = tenant()
+        policy.set_validity(a, '6m')
+        revision = policy.admin_usage(a, str)['revision']
+        policy.adjust_quota(a, 2000, '6m', 'date', revision,
+                            monthly_day='31', monthly_time='12:00')
+        self.assertEqual(policy.usage(a, str)['next_reset'], '2027-02-28 12:00:00')
+        policy.time.time.return_value = server_time.wall(datetime.fromisoformat('2027-02-28T12:00:00'))
+        self.assertTrue(policy.apply_due(a))
+        self.assertEqual(policy.usage(a, str)['next_reset'], '2027-03-31 12:00:00')
+
+        b = tenant()
+        policy.set_validity(b, '3m')
+        at('2027-02-10')
+        revision = policy.admin_usage(b, str)['revision']
+        policy.adjust_quota(b, 2000, '3m', 'date', revision,
+                            monthly_day='10', monthly_time='09:00')
+        self.assertEqual(policy.usage(b, str)['next_reset'], '2027-03-10 09:00:00')
+
+    def test_custom_renewal_monthly_day_validates_fields_and_new_expiry(self):
+        policy, at = self._monthly_clock()
+        at('2027-01-31')
+        a = tenant()
+        policy.set_validity(a, '1m')
+        at('2027-02-10')
+        revision = policy.admin_usage(a, str)['revision']
+        saved = json.loads(json.dumps(a))
+        for kwargs in [
+            dict(monthly_day='0', monthly_time='12:00'),
+            dict(monthly_day='15', monthly_time='25:00'),
+            dict(monthly_day='15', monthly_time=''),
+            dict(monthly_day=None, monthly_time='12:00'),
+        ]:
+            with self.assertRaises(ValueError):
+                policy.adjust_quota(a, 2000, '3m', 'date', revision, **kwargs)
+            self.assertEqual(a, saved)
+        policy.time.time.return_value = server_time.wall(datetime.fromisoformat('2027-02-20T09:00:00'))
+        revision = policy.admin_usage(a, str)['revision']
+        new_end = server_time.wall(datetime.fromisoformat('2027-03-10T09:00:00'))
+        with self.assertRaises(ValueError):
+            policy.adjust_quota(a, 2000, new_end, 'date', revision,
+                                monthly_day='15', monthly_time='12:00')
+        self.assertEqual(a, saved)
+
     def test_custom_renewal_date_rejects_invalid_bounds_without_mutating(self):
         policy, at = self._monthly_clock()
         at('2027-01-31')

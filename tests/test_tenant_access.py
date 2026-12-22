@@ -463,8 +463,9 @@ class TenantAccessTests(unittest.TestCase):
         policy.time = self.main['billing'].time = clock
         clock.time.return_value = server_time.wall(datetime(2028, 1, 7, 12, 30))
         created = self.post('add', quota_gb=100, validity='1m')
-        self.assertIn('流量在指定日期和时间重置', created['html'])
-        self.assertIn('name="renewal_at"', created['html'])
+        self.assertIn('流量在指定每月重置日和时间重置', created['html'])
+        self.assertIn('name="renewal_day"', created['html'])
+        self.assertIn('name="renewal_time"', created['html'])
         t, = self.limit['load_tenants']()
         key = 'setquota/' + t['id']
         clock.time.return_value = server_time.wall(datetime(2028, 1, 10, 12))
@@ -476,12 +477,14 @@ class TenantAccessTests(unittest.TestCase):
         self.assertEqual(self.limit['load_tenants'](), [t])
 
         result = self.admin(key, data=dict(quota_gb=200, validity='3m', renewal='date',
-                                           renewal_at='2028-03-15T12:00', revision=revision)).json
+                                           renewal_day='15', renewal_time='12:00', revision=revision)).json
         self.assertTrue(result['ok'], result)
         new, = self.limit['load_tenants']()
         self.assertEqual(policy.usage(new, str)['expiry'], '2028-05-07 12:30:00')
         self.assertEqual(new['quota_resets'][0]['at'],
-                         server_time.wall(datetime.fromisoformat('2028-03-15T12:00:00')))
+                         server_time.wall(datetime.fromisoformat('2028-01-15T12:00:00')))
+        self.assertEqual(new['quota_resets'][0]['day'], 15)
+        self.assertEqual(new['quota_resets'][0]['time'], '12:00:00')
 
     def test_edit_next_quota_after_renewal_updates_both_panels_without_buying_another_term(self):
         policy, clock = self.limit['billing'], Mock()

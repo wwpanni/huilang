@@ -818,7 +818,7 @@ PANEL_HTML = METER_HTML + r"""
             <div class="tenant-renewal" title="重置时间（{{ server_zone }}）">{{ t.reset_note }}</div>
             <div class="tenant-expiry" title="到期时间（{{ server_zone }}）">{{ t.expiry }}{% if t.expiry != '不限时' %} 到期{% endif %}</div>
           </td>
-          <td data-label="节点流量使用情况显示">
+          <td class="tenant-stats-cell" data-label="节点流量使用情况显示">
             <div class="tenant-stats-toggle">
               <span>流量 / 速率</span>
               <label class="limit-switch" title="显示节点本期已用流量和上传、下载速率">
@@ -1013,11 +1013,19 @@ PANEL_HTML = METER_HTML + r"""
           <legend>续期流量处理</legend>
           <label><input type="radio" name="renewal" value="reset" checked>流量到期自动重置</label>
           <label><input type="radio" name="renewal" value="immediate">流量立刻重置</label>
-          <label><input type="radio" name="renewal" value="date">流量在指定日期和时间重置</label>
+          <label><input type="radio" name="renewal" value="date">流量在指定每月重置日和时间重置</label>
         </fieldset>
-        <div id="quota-renewal-at-row" class="full" hidden>
-          <label for="quota-renewal-at">指定重置日期和时间（{{ server_zone }}）</label>
-          <input id="quota-renewal-at" name="renewal_at" type="datetime-local" step="60" disabled>
+        <div id="quota-renewal-at-row" class="full quota-reset-row" hidden>
+          <div>
+            <label for="quota-renewal-day">每月重置日（短月取月底）</label>
+            <select id="quota-renewal-day" name="renewal_day" disabled>
+              {% for day in range(1, 32) %}<option value="{{ day }}">{{ day }} 日</option>{% endfor %}
+            </select>
+          </div>
+          <div>
+            <label for="quota-renewal-time">重置时间（{{ server_zone }}）</label>
+            <input id="quota-renewal-time" name="renewal_time" type="time" step="60" disabled required>
+          </div>
         </div>
         <div class="full">{{ quota_input('quota-gb', 'quota_gb', '总流量配额（GB）') }}</div>
         <fieldset id="quota-next" class="full" hidden disabled>
@@ -1307,17 +1315,21 @@ function quotaPreview(form){
   const months = parseInt(validity.value, 10) || 0;
   const extend = months > 0 || (custom && !!end && (!active || end > expiry));
   const choices = $('quota-renewal');
-  choices.hidden = choices.disabled = !extend;
+  choices.hidden = !(months > 0 || custom);
+  choices.disabled = !extend;
   choices.querySelector('[value="reset"]').disabled = !active;
   choices.querySelector('[value="date"]').disabled = !active;
   if(!active) renewal.value = 'immediate';
-  const renewalAt = form.elements.renewal_at;
+  const renewalDay = form.elements.renewal_day;
+  const renewalTime = form.elements.renewal_time;
   const renewalAtRow = $('quota-renewal-at-row');
   const immediate = extend && renewal.value === 'immediate';
   const scheduled = extend && renewal.value === 'date';
   renewalAtRow.hidden = !scheduled;
-  renewalAt.disabled = !scheduled;
-  renewalAt.required = scheduled;
+  renewalDay.disabled = !scheduled;
+  renewalTime.disabled = !scheduled;
+  renewalDay.required = scheduled;
+  renewalTime.required = scheduled;
   const later = extend && !immediate;
   const validityHint = form.querySelector('.validity-hint');
   if(months && later){
@@ -1326,7 +1338,8 @@ function quotaPreview(form){
   } else if(immediate){
     validityHint.textContent = (months ? '从保存时起算 ' + months + ' 个月。' : '从保存时起至指定到期时间。') + '每月按新的起算日重置。';
   }
-  const renewalDateText = renewalAt.value ? renewalAt.value.replace('T',' ') + zoneSuffix : '指定日期';
+  const renewalDateText = scheduled && renewalDay.value && renewalTime.value
+    ? `每月 ${Number(renewalDay.value)} 日 ${renewalTime.value}${zoneSuffix}` : '指定每月重置日和时间';
   if(scheduled){
     validityHint.textContent += (validityHint.textContent ? ' ' : '') +
       '流量将在 ' + renewalDateText + ' 重置，之后每月按该日期重置。';
@@ -1384,7 +1397,7 @@ function validityPreview(form){
   if (validity.value === 'unlimited') note = '不设到期时间，流量用完即停用，不按月重置。';
   else if (validity.value === 'keep') note = '修改流量不会续期。已到期的租户需续期或改为不限时。';
   else if (!custom && !edit) note = '从创建时算起，按自然月计算。' + note;
-  else if (edit) note = '有效期内每月重置。延后到期时间可选择续期流量处理。';
+  else if (edit) note = '有效期内按月重置流量；填写晚于当前到期时间的日期后，可选择续期流量处理。';
   form.querySelector('.validity-hint').textContent = note;
   quotaPreview(form);
 }
@@ -1436,7 +1449,9 @@ function openQuotaModal({id, name, gb, used, expiry, expired, revision, resetNot
   f.elements.revision.value = revision;
   f.elements.next_quota_gb.value = nextQuotaGb || gb;
   Object.assign(f.dataset, {used, expiry, expired, resetNote, lastReset, nextReset, renewalDates:renewalDates || '{}', slot:'', originalGb:gb, currentGb:gb, nextGb:renewalGb || gb});
-  f.elements.renewal_at.value = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(expiry) ? expiry.slice(0,16).replace(' ','T') : '';
+  const expiryMatch = /^\d{4}-\d{2}-\d{2} (\d{2}:\d{2})/.exec(expiry || '');
+  f.elements.renewal_day.value = expiryMatch ? String(Number(expiry.slice(8, 10))) : '1';
+  f.elements.renewal_time.value = expiryMatch ? expiryMatch[1] : '';
   validityPreview(f);
   $('quotaModal').classList.add('open');
   $('quota-validity').focus();
@@ -4875,14 +4890,21 @@ def admin_setquota(tid):
     mode = request.form.get('validity', 'keep')
     term = None if mode == 'keep' else billing.validity(mode, request.form.get('until'))
     renewal = request.form.get('renewal', 'keep')
-    renewal_at = billing.renewal_time(request.form.get('renewal_at')) if renewal == 'date' else None
+    renewal_at = monthly_day = monthly_time = None
+    if renewal == 'date':
+        if 'renewal_day' in request.form or 'renewal_time' in request.form:
+            monthly_day = request.form.get('renewal_day')
+            monthly_time = request.form.get('renewal_time')
+        else:
+            renewal_at = billing.renewal_time(request.form.get('renewal_at'))
     expected = request.form.get('revision')
     def _mut(ts):
         _check_zone(expected_zone)
         for t in ts:
             if t.get("id") == tid:
                 return billing.adjust_quota(t, q, term, renewal, expected, next_quota=next_q,
-                                            renewal_at=renewal_at)
+                                            renewal_at=renewal_at, monthly_day=monthly_day,
+                                            monthly_time=monthly_time)
         raise RuntimeError("未找到该租户")
     ok, message = _limit_update(_mut)
     if ok:

@@ -1013,7 +1013,12 @@ PANEL_HTML = METER_HTML + r"""
           <legend>续期流量处理</legend>
           <label><input type="radio" name="renewal" value="reset" checked>流量到期自动重置</label>
           <label><input type="radio" name="renewal" value="immediate">流量立刻重置</label>
+          <label><input type="radio" name="renewal" value="date">流量在指定日期重置</label>
         </fieldset>
+        <div id="quota-renewal-at-row" class="full" hidden>
+          <label for="quota-renewal-at">指定重置日期（{{ server_zone }}）</label>
+          <input id="quota-renewal-at" name="renewal_at" type="datetime-local" disabled>
+        </div>
         <div class="full">{{ quota_input('quota-gb', 'quota_gb', '总流量配额（GB）') }}</div>
         <fieldset id="quota-next" class="full" hidden disabled>
           {{ quota_input('quota-next-gb', 'next_quota_gb', '重置后流量（GB）') }}
@@ -1304,8 +1309,15 @@ function quotaPreview(form){
   const choices = $('quota-renewal');
   choices.hidden = choices.disabled = !extend;
   choices.querySelector('[value="reset"]').disabled = !active;
+  choices.querySelector('[value="date"]').disabled = !active;
   if(!active) renewal.value = 'immediate';
+  const renewalAt = form.elements.renewal_at;
+  const renewalAtRow = $('quota-renewal-at-row');
   const immediate = extend && renewal.value === 'immediate';
+  const scheduled = extend && renewal.value === 'date';
+  renewalAtRow.hidden = !scheduled;
+  renewalAt.disabled = !scheduled;
+  renewalAt.required = scheduled;
   const later = extend && !immediate;
   const validityHint = form.querySelector('.validity-hint');
   if(months && later){
@@ -1314,7 +1326,12 @@ function quotaPreview(form){
   } else if(immediate){
     validityHint.textContent = (months ? '从保存时起算 ' + months + ' 个月。' : '从保存时起至指定到期时间。') + '每月按新的起算日重置。';
   }
-  // Both renewal options use the same input; keep quota-only edits separate.
+  const renewalDateText = renewalAt.value ? renewalAt.value.replace('T',' ') + zoneSuffix : '指定日期';
+  if(scheduled){
+    validityHint.textContent += (validityHint.textContent ? ' ' : '') +
+      '流量将在 ' + renewalDateText + ' 重置，之后每月按该日期重置。';
+  }
+  // All renewal choices use the same input; keep quota-only edits separate.
   const slot = extend ? 'nextGb' : 'currentGb';
   if(form.dataset.slot !== slot){
     if(form.dataset.slot) form.dataset[form.dataset.slot] = quota_gb.value;
@@ -1324,7 +1341,8 @@ function quotaPreview(form){
   // Keeping the deadline edits the nearest refill, not the renewal plan.
   const editNext = active && validity.value === 'keep' && !!nextReset;
   $('quota-next').hidden = $('quota-next').disabled = !editNext;
-  $('quota-gb-label').textContent = later ? (nextReset ? '续期后每月流量配额（GB）' : '重置后流量（GB）') :
+  $('quota-gb-label').textContent = scheduled ? '指定日期后每月流量配额（GB）' :
+    later ? (nextReset ? '续期后每月流量配额（GB）' : '重置后流量（GB）') :
     editNext ? '本期流量配额（GB）' : monthly ? '每月流量配额（GB）' : '总流量配额（GB）';
   for(const button of form.querySelectorAll('[data-quota-step]')){
     const value = button.closest('.quota-stepper').querySelector('input').valueAsNumber + Number(button.dataset.quotaStep);
@@ -1347,7 +1365,9 @@ function quotaPreview(form){
     $('quota-effective').textContent = nextReset + zoneSuffix + '起' + (future >= 0.01 ? '每月 ' + fmt(future, 9) + ' GB。' : '生效。') + '不影响本期及更晚的预付套餐。';
   }
   if(extend){
-    const start = later ? '本期 ' + form.dataset.originalGb + ' GB，已用 ' + fmt(used) + ' GB，保持不变。' + expiry + zoneSuffix : '保存后立即';
+    const start = immediate ? '保存后立即' :
+      '本期 ' + form.dataset.originalGb + ' GB，已用 ' + fmt(used) + ' GB，保持不变。' +
+      (scheduled ? renewalDateText + ' 起' : expiry + zoneSuffix);
     hint.textContent = start + '清零已用流量' + (gb > 0 ? '，每月可用 ' + fmt(gb, 9) + ' GB。' : '。') + '余量不结转。';
   } else {
     hint.textContent = '已用 ' + fmt(used) + ' GB。' + (gb > 0 ? (gb <= used ? '配额已用尽，节点将停用。' : '剩余约 ' + fmt(gb - used) + ' GB。') : '');
@@ -1416,6 +1436,7 @@ function openQuotaModal({id, name, gb, used, expiry, expired, revision, resetNot
   f.elements.revision.value = revision;
   f.elements.next_quota_gb.value = nextQuotaGb || gb;
   Object.assign(f.dataset, {used, expiry, expired, resetNote, lastReset, nextReset, renewalDates:renewalDates || '{}', slot:'', originalGb:gb, currentGb:gb, nextGb:renewalGb || gb});
+  f.elements.renewal_at.value = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(expiry) ? expiry.slice(0,16).replace(' ','T') : '';
   validityPreview(f);
   $('quotaModal').classList.add('open');
   $('quota-validity').focus();
@@ -4854,12 +4875,14 @@ def admin_setquota(tid):
     mode = request.form.get('validity', 'keep')
     term = None if mode == 'keep' else billing.validity(mode, request.form.get('until'))
     renewal = request.form.get('renewal', 'keep')
+    renewal_at = billing.renewal_time(request.form.get('renewal_at')) if renewal == 'date' else None
     expected = request.form.get('revision')
     def _mut(ts):
         _check_zone(expected_zone)
         for t in ts:
             if t.get("id") == tid:
-                return billing.adjust_quota(t, q, term, renewal, expected, next_quota=next_q)
+                return billing.adjust_quota(t, q, term, renewal, expected, next_quota=next_q,
+                                            renewal_at=renewal_at)
         raise RuntimeError("未找到该租户")
     ok, message = _limit_update(_mut)
     if ok:

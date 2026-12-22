@@ -1013,11 +1013,11 @@ PANEL_HTML = METER_HTML + r"""
           <legend>续期流量处理</legend>
           <label><input type="radio" name="renewal" value="reset" checked>流量到期自动重置</label>
           <label><input type="radio" name="renewal" value="immediate">流量立刻重置</label>
-          <label><input type="radio" name="renewal" value="date">流量在指定日期重置</label>
+          <label><input type="radio" name="renewal" value="date">流量在指定日期和时间重置</label>
         </fieldset>
         <div id="quota-renewal-at-row" class="full" hidden>
-          <label for="quota-renewal-at">指定重置日期（{{ server_zone }}）</label>
-          <input id="quota-renewal-at" name="renewal_at" type="datetime-local" disabled>
+          <label for="quota-renewal-at">指定重置日期和时间（{{ server_zone }}）</label>
+          <input id="quota-renewal-at" name="renewal_at" type="datetime-local" step="60" disabled>
         </div>
         <div class="full">{{ quota_input('quota-gb', 'quota_gb', '总流量配额（GB）') }}</div>
         <fieldset id="quota-next" class="full" hidden disabled>

@@ -463,7 +463,7 @@ class TenantAccessTests(unittest.TestCase):
         policy.time = self.main['billing'].time = clock
         clock.time.return_value = server_time.wall(datetime(2028, 1, 7, 12, 30))
         created = self.post('add', quota_gb=100, validity='1m')
-        self.assertIn('流量在指定日期重置', created['html'])
+        self.assertIn('流量在指定日期和时间重置', created['html'])
         self.assertIn('name="renewal_at"', created['html'])
         t, = self.limit['load_tenants']()
         key = 'setquota/' + t['id']

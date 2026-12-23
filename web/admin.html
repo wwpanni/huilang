@@ -322,23 +322,44 @@
     <form id="performanceForm" class="async-form" method="post" action="{{ url_for('panel.admin_performance') }}">
       <fieldset class="settings-card">
         <legend>性能优化</legend>
-        <p>默认全部关闭，可先逐项开启测试；应用时会重启相关 xray 和 hysteria 服务，连接可能短暂中断。</p>
-        <label class="ts-switch" for="perf-bbr">
-          <span>开启 BBR（fq + bbr）</span>
-          <input type="checkbox" role="switch" id="perf-bbr" name="bbr" value="1" aria-describedby="perf-bbr-help"{% if perf.bbr %} checked{% endif %}>
-        </label>
-        <p id="perf-bbr-help" class="hint">修改内核 sysctl 并重启 systemd-sysctl；关闭时恢复开启前记录的 qdisc 和拥塞控制算法。</p>
-        <label class="ts-switch" for="perf-gogc">
-          <span>开启 GOGC（GOGC=100）</span>
-          <input type="checkbox" role="switch" id="perf-gogc" name="gogc" value="1" aria-describedby="perf-gogc-help"{% if perf.gogc %} checked{% endif %}>
-        </label>
-        <p id="perf-gogc-help" class="hint">用 systemd drop-in 将 xray、hysteria 的 GOGC 从 50 调到 100，然后重启当前运行中的相关服务；关闭时删除 drop-in。</p>
-        <label class="ts-switch" for="perf-sniffing">
-          <span>关闭 sniffing（节点数据包嗅探）</span>
-          <input type="checkbox" role="switch" id="perf-sniffing" name="sniffing_off" value="1" aria-describedby="perf-sniffing-help"{% if perf.sniffing_off %} checked{% endif %}>
-        </label>
-        <p id="perf-sniffing-help" class="hint">移除主节点和租户节点配置中的 sniffing，减少 Xray 解析开销；关闭此开关会恢复默认启用。</p>
-        <div class="ts-actions"><button type="submit" class="btn-sm">保存并应用</button></div>
+        <p>每个项目可单独选择取值；应用时会重启相关 xray 和 hysteria 服务，连接可能短暂中断。建议先点击「检测系统状态」，再决定是否调整。</p>
+        <div class="perf-field">
+          <label for="perf-bbr">BBR（队列规则 + 拥塞控制）</label>
+          <select id="perf-bbr" name="bbr">
+            <option value="0"{% if not perf.bbr %} selected{% endif %}>关闭（保留当前内核设置）</option>
+            <option value="1"{% if perf.bbr %} selected{% endif %}>开启（fq + bbr，推荐）</option>
+          </select>
+          <p class="perf-detail"><b>有什么用：</b>把默认队列规则设为 fq、TCP 拥塞控制设为 bbr。</p>
+          <p class="perf-detail"><b>好处：</b>在高延迟或丢包链路上通常能提高吞吐、降低排队延迟。</p>
+          <p class="perf-detail"><b>弊端：</b>可能增加 CPU/内存开销；少数链路或共享网络环境可能不如默认 cubic；应用时会重载内核参数。</p>
+        </div>
+        <div class="perf-field">
+          <label for="perf-gogc">GOGC（Go 垃圾回收触发阈值）</label>
+          <select id="perf-gogc" name="gogc">
+            <option value="50"{% if perf.gogc == 50 %} selected{% endif %}>50（默认，优先省内存）</option>
+            <option value="100"{% if perf.gogc == 100 %} selected{% endif %}>100（均衡，推荐测试）</option>
+            <option value="150"{% if perf.gogc == 150 %} selected{% endif %}>150（更少 GC，较高内存）</option>
+            <option value="200"{% if perf.gogc == 200 %} selected{% endif %}>200（更少 GC，高内存）</option>
+          </select>
+          <p class="perf-detail"><b>有什么用：</b>设置 Xray/Hysteria 的 Go 程序垃圾回收触发阈值，数值越高越少触发 GC。</p>
+          <p class="perf-detail"><b>好处：</b>减少 GC 频率，降低 CPU 抖动，高负载时可能提高吞吐。</p>
+          <p class="perf-detail"><b>弊端：</b>内存占用更高；数值过高可能增加延迟或内存压力；修改后需要重启相关服务。</p>
+        </div>
+        <div class="perf-field">
+          <label for="perf-sniffing">sniffing（节点数据包嗅探）</label>
+          <select id="perf-sniffing" name="sniffing_off">
+            <option value="0"{% if not perf.sniffing_off %} selected{% endif %}>开启（默认，保留域名识别）</option>
+            <option value="1"{% if perf.sniffing_off %} selected{% endif %}>关闭（减少解析开销）</option>
+          </select>
+          <p class="perf-detail"><b>有什么用：</b>让 Xray 解析 HTTP/TLS 等流量中的域名信息，供域名路由和分流规则使用。</p>
+          <p class="perf-detail"><b>好处：</b>保留域名识别，兼容依赖域名的路由和分流规则。</p>
+          <p class="perf-detail"><b>弊端：</b>增加解析 CPU 开销；关闭虽可减少开销，但依赖域名的路由/分流可能失效，主节点和租户配置都需要重新应用。</p>
+        </div>
+        <div class="ts-actions">
+          <button type="button" id="performance-check" class="btn-sm-reset">检测系统状态</button>
+          <button type="submit" class="btn-sm">保存并应用</button>
+        </div>
+        <div id="performance-status" class="perf-status" role="status" aria-live="polite" hidden></div>
       </fieldset>
     </form>
   </div>

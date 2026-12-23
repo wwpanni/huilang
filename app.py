@@ -3247,6 +3247,48 @@ def _main_config_set_sniffing(enabled):
     return True
 
 
+def _performance_sniffing_status():
+    def count(paths):
+        total = enabled = 0
+        errors = []
+        for path in paths:
+            try:
+                cfg = json.loads(Path(path).read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                errors.append("%s：%s" % (Path(path).name, exc))
+                continue
+            inbounds = cfg.get("inbounds", []) if isinstance(cfg, dict) else []
+            if not isinstance(inbounds, list):
+                continue
+            for inbound in inbounds:
+                if not isinstance(inbound, dict):
+                    continue
+                if str(inbound.get("protocol", "")).lower() != "vless":
+                    continue
+                total += 1
+                sniff = inbound.get("sniffing")
+                if sniff is True or (
+                    isinstance(sniff, dict) and sniff.get("enabled", True) is not False
+                ):
+                    enabled += 1
+        return total, enabled, errors
+
+    main_total, main_enabled, main_errors = count([CONFIG_PATH])
+    tenant_dir = Path(LIMIT_DATA_DIR).parent / "xray"
+    try:
+        tenant_paths = sorted(tenant_dir.glob("*.json"))
+    except OSError:
+        tenant_paths = []
+    tenant_total, tenant_enabled, tenant_errors = count(tenant_paths)
+    return {
+        "main_total": main_total,
+        "main_enabled": main_enabled,
+        "tenant_total": tenant_total,
+        "tenant_enabled": tenant_enabled,
+        "errors": main_errors + tenant_errors,
+    }
+
+
 def is_real_node(inbound):
     return inbound.get("protocol", "").lower() not in EXCLUDED_PROTOCOLS
 
@@ -4846,14 +4888,40 @@ def admin_billing():
 @panel.route('/admin/performance', methods=['POST'])
 @admin_api
 def admin_performance():
-    def flag(name):
+    def pick(name):
         values = request.form.getlist(name)
-        if values not in ([], ['1']):
+        if len(values) > 1:
             raise ValueError('无效的性能优化设置')
-        return values == ['1']
+        return values[0] if values else None
+
+    bbr_raw = pick('bbr')
+    if bbr_raw in (None, '0'):
+        bbr = False
+    elif bbr_raw == '1':
+        bbr = True
+    else:
+        raise ValueError('无效的性能优化设置')
+
+    gogc_raw = pick('gogc')
+    if gogc_raw in (None, '0', '50'):
+        gogc = 50
+    elif gogc_raw == '1':
+        gogc = 100
+    elif gogc_raw and gogc_raw.isdigit() and int(gogc_raw) in performance.GOGC_VALUES:
+        gogc = int(gogc_raw)
+    else:
+        raise ValueError('无效的性能优化设置')
+
+    sniffing_raw = pick('sniffing_off')
+    if sniffing_raw in (None, '0'):
+        sniffing_off = False
+    elif sniffing_raw == '1':
+        sniffing_off = True
+    else:
+        raise ValueError('无效的性能优化设置')
 
     old = performance.settings()
-    new = {name: flag(name) for name in performance.KEYS}
+    new = {'bbr': bbr, 'gogc': gogc, 'sniffing_off': sniffing_off}
     if new == old:
         return _panel_state('性能优化设置未变化')
 
@@ -4906,13 +4974,23 @@ def admin_performance():
     if new['bbr'] != old['bbr']:
         changed.append('BBR ' + ('已开启' if new['bbr'] else '已关闭'))
     if new['gogc'] != old['gogc']:
-        changed.append('GOGC ' + ('已设为 100' if new['gogc'] else '已恢复 50'))
+        changed.append('GOGC ' + (
+            '已设为 %d' % new['gogc'] if new['gogc'] != 50 else '已恢复 50'
+        ))
     if new['sniffing_off'] != old['sniffing_off']:
         changed.append('嗅探 ' + ('已关闭' if new['sniffing_off'] else '已开启'))
     message = '性能优化设置已保存'
     if changed:
         message += '：' + '，'.join(changed)
     return _panel_state(message + '。')
+
+
+@panel.route('/admin/performance/status', methods=['POST'])
+@admin_api
+def admin_performance_status():
+    status = performance.detect()
+    status["sniffing"] = _performance_sniffing_status()
+    return jsonify(ok=True, **status)
 
 
 @panel.route("/admin/add", methods=["POST"])

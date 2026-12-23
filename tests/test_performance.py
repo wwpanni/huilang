@@ -75,15 +75,19 @@ class PerformanceModuleTests(unittest.TestCase):
         return Mock(side_effect=run)
 
     def test_defaults_roundtrip_and_invalid_file(self):
-        self.assertEqual(performance.settings(), {'bbr': False, 'gogc': False, 'sniffing_off': False})
+        self.assertEqual(performance.settings(), {'bbr': False, 'gogc': 50, 'sniffing_off': False})
         self.assertTrue(performance.sniffing_enabled())
         self.assertEqual(performance.save(bbr=True, sniffing_off=True),
-                         {'bbr': True, 'gogc': False, 'sniffing_off': True})
+                         {'bbr': True, 'gogc': 50, 'sniffing_off': True})
         self.assertEqual(performance.settings()['bbr'], True)
         self.assertFalse(performance.sniffing_enabled())
         self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o644)
+        self.config.write_text(json.dumps({'bbr': False, 'gogc': True, 'sniffing_off': False}))
+        self.assertEqual(performance.settings()['gogc'], 100)
+        self.config.write_text(json.dumps({'gogc': 999}))
+        self.assertEqual(performance.settings()['gogc'], 50)
         self.config.write_text('{broken')
-        self.assertEqual(performance.settings(), {'bbr': False, 'gogc': False, 'sniffing_off': False})
+        self.assertEqual(performance.settings(), {'bbr': False, 'gogc': 50, 'sniffing_off': False})
 
     def test_bbr_records_baseline_and_restores_it(self):
         calls = []
@@ -125,7 +129,7 @@ class PerformanceModuleTests(unittest.TestCase):
     def test_gogc_dropins_and_restarts_only_active_related_units(self):
         calls = []
         with patch.object(performance, '_run', self.run_mock(calls)):
-            performance.apply_gogc(True)
+            performance.apply_gogc(100)
             for unit in performance.GOGC_UNITS:
                 path = self.systemd / (unit + '.d') / '10-huilang-gogc.conf'
                 self.assertEqual(path.read_text(), '[Service]\nEnvironment=GOGC=100\n')
@@ -136,10 +140,51 @@ class PerformanceModuleTests(unittest.TestCase):
                 'xray.service', 'huilang-hysteria@demo.service',
                 'huilang-limit-xray@one.service', 'huilang-limit-hysteria@two.service'})
             calls.clear()
-            performance.apply_gogc(False)
+            performance.apply_gogc(150)
+            for unit in performance.GOGC_UNITS:
+                path = self.systemd / (unit + '.d') / '10-huilang-gogc.conf'
+                self.assertEqual(path.read_text(), '[Service]\nEnvironment=GOGC=150\n')
+            calls.clear()
+            performance.apply_gogc(50)
             for unit in performance.GOGC_UNITS:
                 self.assertFalse((self.systemd / (unit + '.d') / '10-huilang-gogc.conf').exists())
             self.assertIn(['systemctl', 'daemon-reload'], calls)
+
+    def test_detect_reports_current_system_state(self):
+        calls = []
+        with patch.object(performance, '_run', self.run_mock(calls)):
+            status = performance.detect()
+            self.assertEqual(status['settings'], {'bbr': False, 'gogc': 50, 'sniffing_off': False})
+            self.assertTrue(status['bbr']['supported'])
+            self.assertEqual(status['bbr']['available'], ['cubic', 'reno', 'bbr'])
+            self.assertEqual(status['bbr']['qdisc'], 'fq_codel')
+            self.assertEqual(status['bbr']['cc'], 'cubic')
+            self.assertFalse(status['bbr']['active'])
+            self.assertIsNone(status['bbr']['baseline'])
+            self.assertEqual(status['gogc']['dropins'], [])
+            self.assertEqual(set(status['gogc']['active_units']), {
+                'xray.service', 'huilang-hysteria@demo.service',
+                'huilang-limit-xray@one.service', 'huilang-limit-hysteria@two.service'})
+            self.assertIsNone(status['gogc']['error'])
+
+            performance.apply_bbr(True)
+            performance.apply_gogc(150)
+            status = performance.detect()
+            self.assertTrue(status['bbr']['active'])
+            self.assertEqual(status['bbr']['baseline'], {
+                'default_qdisc': 'fq_codel', 'tcp_congestion_control': 'cubic'})
+            self.assertEqual(set(status['gogc']['dropins']), set(performance.GOGC_UNITS))
+            self.assertEqual(set(status['gogc']['dropin_values'].values()), {150})
+
+    def test_detect_handles_missing_proc_and_service_errors(self):
+        self.cc_list.unlink()
+        with patch.object(performance, '_run', side_effect=RuntimeError('systemd unavailable')):
+            status = performance.detect()
+        self.assertFalse(status['bbr']['supported'])
+        self.assertEqual(status['bbr']['available'], [])
+        self.assertTrue(status['bbr']['errors'])
+        self.assertEqual(status['gogc']['active_units'], [])
+        self.assertIn('systemd unavailable', status['gogc']['error'])
 
 
 class LimitPerformanceConfigTests(unittest.TestCase):

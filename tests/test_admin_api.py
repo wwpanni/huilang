@@ -292,7 +292,7 @@ class AdminAPITests(unittest.TestCase):
                  'admin/billing','admin/usage','admin/setquota/demo','admin/reset/demo','admin/delete/demo','user/reset_traffic/demo',
                   'fail2ban/config','fail2ban/config/save','user/subscription','disk/scan','disk/policy','disk/clean',
                  'firewall/listeners','firewall/block','firewall/allow','firewall/comment','firewall/delete',
-                 'admin/performance']
+                 'admin/performance','admin/performance/status']
         for path in paths:
             self.assertEqual(self.post(path).status_code, 302)
         self.login()
@@ -337,10 +337,13 @@ class AdminAPITests(unittest.TestCase):
                 self.assertIn('BBR 已关闭', response.json['msg'])
 
                 gogc.reset_mock()
-                response = self.post('admin/performance', data={'gogc': '1'})
-                gogc.assert_called_once_with(True)
-                self.assertTrue(perf.settings()['gogc'])
+                response = self.post('admin/performance', data={'gogc': '100'})
+                gogc.assert_called_once_with(100)
+                self.assertEqual(perf.settings()['gogc'], 100)
                 self.assertIn('GOGC 已设为 100', response.json['msg'])
+
+                response = self.post('admin/performance', data={'gogc': '999'})
+                self.assertEqual(response.status_code, 400)
 
                 sniff.reset_mock()
                 marker.reset_mock()
@@ -391,6 +394,41 @@ class AdminAPITests(unittest.TestCase):
                                  {'enabled': True, 'destOverride': ['http', 'tls']})
                 self.assertFalse(self.main['_main_config_set_sniffing'](True))
                 self.assertEqual(restart.call_count, 2)
+
+    def test_performance_status_reports_detection_and_sniffing_counts(self):
+        self.login()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            limit = root / 'limit'
+            (limit / 'xray').mkdir(parents=True)
+            main_config = root / 'config.json'
+            main_config.write_text(json.dumps({'inbounds': [
+                {'protocol': 'vless', 'port': 443, 'sniffing': {'enabled': True}},
+                {'protocol': 'vless', 'port': 444},
+                {'protocol': 'dokodemo-door', 'port': 10185, 'sniffing': {'enabled': True}},
+            ]}))
+            (limit / 'xray' / 'ten.json').write_text(json.dumps({'inbounds': [
+                {'protocol': 'vless', 'port': 21001, 'sniffing': {'enabled': False}},
+                {'protocol': 'vless', 'port': 21002, 'sniffing': {'enabled': True}},
+            ]}))
+            detect = {
+                'settings': {'bbr': False, 'gogc': 100, 'sniffing_off': False},
+                'bbr': {'supported': True, 'available': ['cubic', 'bbr'],
+                        'qdisc': 'fq_codel', 'cc': 'cubic', 'active': False,
+                        'managed_sysctl': False, 'baseline': None, 'errors': []},
+                'gogc': {'dropins': ['xray.service'], 'dropin_values': {'xray.service': 100},
+                         'active_units': ['xray.service'], 'error': None},
+            }
+            with patch.dict(self.main, CONFIG_PATH=str(main_config), LIMIT_DATA_DIR=str(limit / 'data')), \
+                    patch.object(self.main['performance'], 'detect', return_value=detect):
+                response = self.post('admin/performance/status')
+            self.assertEqual(response.status_code, 200)
+            data = response.json
+            self.assertTrue(data['ok'])
+            self.assertEqual(data['gogc']['dropins'], ['xray.service'])
+            self.assertEqual(data['sniffing'], {
+                'main_total': 2, 'main_enabled': 1,
+                'tenant_total': 2, 'tenant_enabled': 1, 'errors': []})
 
     def test_timezone_preview_confirmation_and_stale_forms(self):
         self.login()

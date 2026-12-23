@@ -26,18 +26,35 @@ GOGC_UNITS = (
     "huilang-limit-xray@.service",
     "huilang-limit-hysteria@.service",
 )
-GOGC_DROPIN = "[Service]\nEnvironment=GOGC=100\n"
+GOGC_DEFAULT = 50
+GOGC_VALUES = (50, 100, 150, 200)
 KEYS = ("bbr", "gogc", "sniffing_off")
 
 
 def _defaults():
-    return {key: False for key in KEYS}
+    return {"bbr": False, "gogc": GOGC_DEFAULT, "sniffing_off": False}
+
+
+def _gogc_value(value):
+    if value is True:
+        return 100
+    if value is False or value is None:
+        return GOGC_DEFAULT
+    if isinstance(value, str) and value.isdigit():
+        value = int(value)
+    if isinstance(value, int) and not isinstance(value, bool) and value in GOGC_VALUES:
+        return value
+    return GOGC_DEFAULT
 
 
 def _settings(value):
     if not isinstance(value, dict):
         return _defaults()
-    return {key: value.get(key) is True for key in KEYS}
+    return {
+        "bbr": value.get("bbr") is True,
+        "gogc": _gogc_value(value.get("gogc")),
+        "sniffing_off": value.get("sniffing_off") is True,
+    }
 
 
 def settings():
@@ -50,6 +67,81 @@ def settings():
 
 def sniffing_enabled():
     return not settings()["sniffing_off"]
+
+
+def detect():
+    """Return the current system state without changing any setting."""
+    qdisc, qdisc_error = _safe_read_proc(PROC_QDISC)
+    cc, cc_error = _safe_read_proc(PROC_CC)
+    available_text, available_error = _safe_read_proc(PROC_CC_LIST)
+    available = available_text.split() if available_text else []
+    baseline = _read_state().get("bbr")
+    if not isinstance(baseline, dict) or "default_qdisc" not in baseline or "tcp_congestion_control" not in baseline:
+        baseline = None
+
+    dropins = []
+    dropin_values = {}
+    for unit in GOGC_UNITS:
+        path = SYSTEMD_DIR / (unit + ".d") / "10-huilang-gogc.conf"
+        if path.exists():
+            dropins.append(unit)
+            try:
+                text = path.read_text(encoding="utf-8")
+            except OSError:
+                text = ""
+            marker = "Environment=GOGC="
+            part = text.split(marker, 1)[-1] if marker in text else ""
+            digits = ""
+            for char in part:
+                if char.isdigit():
+                    digits += char
+                else:
+                    break
+            if digits:
+                dropin_values[unit] = int(digits)
+
+    active_units = []
+    gogc_error = None
+    try:
+        result = _run(
+            [
+                "systemctl",
+                "list-units",
+                "--type=service",
+                "--state=active",
+                "--plain",
+                "--no-legend",
+                "--no-pager",
+            ],
+            timeout=15,
+        )
+        for line in (result.stdout or "").splitlines():
+            parts = line.split()
+            unit = next((part for part in parts if part.endswith(".service")), "")
+            if unit and _is_gogc_unit(unit):
+                active_units.append(unit)
+    except RuntimeError as exc:
+        gogc_error = str(exc)
+
+    return {
+        "settings": settings(),
+        "bbr": {
+            "supported": "bbr" in available,
+            "available": available,
+            "qdisc": qdisc or None,
+            "cc": cc or None,
+            "active": cc == "bbr",
+            "managed_sysctl": SYSCTL_FILE.exists(),
+            "baseline": baseline,
+            "errors": [error for error in (qdisc_error, cc_error, available_error) if error],
+        },
+        "gogc": {
+            "dropins": dropins,
+            "dropin_values": dropin_values,
+            "active_units": sorted(set(active_units)),
+            "error": gogc_error,
+        },
+    }
 
 
 def _atomic_text(path, text, mode=0o644):
@@ -76,10 +168,10 @@ def _write_json(path, data, mode=0o600):
     _atomic_text(path, json.dumps(data, ensure_ascii=False) + "\n", mode)
 
 
-def save(bbr=False, gogc=False, sniffing_off=False):
+def save(bbr=False, gogc=GOGC_DEFAULT, sniffing_off=False):
     data = {
         "bbr": bbr is True,
-        "gogc": gogc is True,
+        "gogc": _gogc_value(gogc),
         "sniffing_off": sniffing_off is True,
     }
     _write_json(CONFIG, data, 0o644)
@@ -123,6 +215,13 @@ def _read_proc(path):
         return Path(path).read_text(encoding="utf-8").strip()
     except OSError as exc:
         raise RuntimeError("无法读取内核参数 %s：%s" % (path, exc)) from exc
+
+
+def _safe_read_proc(path):
+    try:
+        return _read_proc(path), None
+    except RuntimeError as exc:
+        return "", str(exc)
 
 
 def _sysctl_text(qdisc, cc):
@@ -247,7 +346,10 @@ def _restart_gogc_units():
         _run(["systemctl", "restart"] + sorted(set(units)), timeout=45)
 
 
-def apply_gogc(enabled):
+def apply_gogc(value):
+    value = _gogc_value(value)
+    dropin = "[Service]\nEnvironment=GOGC=%d\n" % value
+    enabled = value != GOGC_DEFAULT
     changed = False
     for unit in GOGC_UNITS:
         path = SYSTEMD_DIR / (unit + ".d") / "10-huilang-gogc.conf"
@@ -257,8 +359,8 @@ def apply_gogc(enabled):
                 current = path.read_text(encoding="utf-8")
             except OSError:
                 pass
-            if current != GOGC_DROPIN:
-                _atomic_text(path, GOGC_DROPIN, 0o644)
+            if current != dropin:
+                _atomic_text(path, dropin, 0o644)
                 changed = True
         elif path.exists():
             path.unlink()

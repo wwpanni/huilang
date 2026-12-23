@@ -1,4 +1,5 @@
 """Flask integration with temporary panel data and mocked system commands."""
+import json
 import subprocess
 import sys
 import tempfile
@@ -290,7 +291,8 @@ class AdminAPITests(unittest.TestCase):
                  'admin/add','admin/protocols/demo','admin/node_stats/demo','inbound/add','hy2node/add',
                  'admin/billing','admin/usage','admin/setquota/demo','admin/reset/demo','admin/delete/demo','user/reset_traffic/demo',
                   'fail2ban/config','fail2ban/config/save','user/subscription','disk/scan','disk/policy','disk/clean',
-                 'firewall/listeners','firewall/block','firewall/allow','firewall/comment','firewall/delete']
+                 'firewall/listeners','firewall/block','firewall/allow','firewall/comment','firewall/delete',
+                 'admin/performance']
         for path in paths:
             self.assertEqual(self.post(path).status_code, 302)
         self.login()
@@ -299,6 +301,96 @@ class AdminAPITests(unittest.TestCase):
                             {**HEADERS, 'Sec-Fetch-Site': 'cross-site'}):
                 self.assertEqual(self.post(path, headers).status_code, 403)
         self.run.assert_not_called()
+
+    def test_performance_switches_validate_save_and_rollback(self):
+        self.login()
+        with tempfile.TemporaryDirectory() as td:
+            cfg = Path(td) / 'performance.json'
+            perf = self.main['performance']
+            render = lambda flash_msg, flash_type, patch_name=None: (
+                '<div class="wrap"></div>', {'nodes': [], 'hy2': []})
+            sniff = Mock(return_value=True)
+            marker = Mock()
+            with patch.dict(self.main, _render_panel=render,
+                            _main_config_set_sniffing=sniff,
+                            _touch_limit_sync_marker=marker), \
+                    patch.object(perf, 'CONFIG', cfg), \
+                    patch.object(perf, 'apply_bbr') as bbr, \
+                    patch.object(perf, 'apply_gogc') as gogc:
+                self.assertEqual(self.post('admin/performance', data={'bbr': ['1', '1']}).status_code, 400)
+                bbr.assert_not_called()
+                response = self.post('admin/performance', data={})
+                self.assertEqual(response.status_code, 200)
+                self.assertIn('未变化', response.json['msg'])
+                bbr.assert_not_called()
+
+                response = self.post('admin/performance', data={'bbr': '1'})
+                self.assertTrue(response.json['ok'])
+                bbr.assert_called_once_with(True)
+                self.assertTrue(perf.settings()['bbr'])
+                self.assertIn('BBR 已开启', response.json['msg'])
+
+                bbr.reset_mock()
+                response = self.post('admin/performance')
+                bbr.assert_called_once_with(False)
+                self.assertFalse(perf.settings()['bbr'])
+                self.assertIn('BBR 已关闭', response.json['msg'])
+
+                gogc.reset_mock()
+                response = self.post('admin/performance', data={'gogc': '1'})
+                gogc.assert_called_once_with(True)
+                self.assertTrue(perf.settings()['gogc'])
+                self.assertIn('GOGC 已设为 100', response.json['msg'])
+
+                sniff.reset_mock()
+                marker.reset_mock()
+                response = self.post('admin/performance', data={'sniffing_off': '1'})
+                sniff.assert_called_once_with(False)
+                marker.assert_called_once_with()
+                self.assertTrue(perf.settings()['sniffing_off'])
+                self.assertIn('嗅探 已关闭', response.json['msg'])
+                sniff.reset_mock()
+                response = self.post('admin/performance')
+                sniff.assert_called_once_with(True)
+                self.assertFalse(perf.settings()['sniffing_off'])
+
+                calls = []
+                def flaky(enabled):
+                    calls.append(enabled)
+                    if enabled:
+                        raise RuntimeError('boom')
+                bbr.reset_mock()
+                bbr.side_effect = flaky
+                response = self.post('admin/performance', data={'bbr': '1'})
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(calls, [True, False])
+                self.assertFalse(perf.settings()['bbr'])
+                self.assertIn('boom', response.json['msg'])
+
+    def test_main_config_sniffing_updates_only_vless_inbounds(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / 'config.json'
+            path.write_text(json.dumps({'inbounds': [
+                {'protocol': 'vless', 'port': 443, 'settings': {},
+                 'sniffing': {'enabled': True, 'destOverride': ['http', 'tls']}},
+                {'protocol': 'dokodemo-door', 'port': 10185,
+                 'sniffing': {'enabled': False}},
+            ]}))
+            def write_restart(cfg):
+                path.write_text(json.dumps(cfg))
+                return True, None
+            restart = Mock(side_effect=write_restart)
+            with patch.dict(self.main, CONFIG_PATH=str(path), write_config_and_restart=restart):
+                self.assertTrue(self.main['_main_config_set_sniffing'](False))
+                updated = json.loads(path.read_text())
+                self.assertNotIn('sniffing', updated['inbounds'][0])
+                self.assertEqual(updated['inbounds'][1]['sniffing'], {'enabled': False})
+                self.assertTrue(self.main['_main_config_set_sniffing'](True))
+                updated = json.loads(path.read_text())
+                self.assertEqual(updated['inbounds'][0]['sniffing'],
+                                 {'enabled': True, 'destOverride': ['http', 'tls']})
+                self.assertFalse(self.main['_main_config_set_sniffing'](True))
+                self.assertEqual(restart.call_count, 2)
 
     def test_timezone_preview_confirmation_and_stale_forms(self):
         self.login()

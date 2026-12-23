@@ -46,6 +46,7 @@ import ufw_setup
 import subscriptions
 import disk_admin
 import login_retention
+import performance
 
 
 def atomic_write_json(path, data, keep=5, chmod=None, chown=None):
@@ -272,6 +273,22 @@ def _limit_update_locked(mutator, sync_ports):
         return True, res
     except Exception as e:
         return False, str(e)
+
+
+def _touch_limit_sync_marker():
+    """Wake the limit panel so tenant configs pick up shared performance settings."""
+    if not os.path.isdir(LIMIT_DATA_DIR):
+        return
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=LIMIT_DATA_DIR, delete=False) as f:
+            temp = f.name
+            os.fchmod(f.fileno(), 0o660)
+        os.replace(temp, os.path.join(LIMIT_DATA_DIR, '.sync-ports'))
+        temp = None
+    finally:
+        if temp:
+            Path(temp).unlink(missing_ok=True)
 
 def _limit_load(*, strict=False):
     try:
@@ -3128,6 +3145,16 @@ def _stream_settings(form):
         }
     return stream
 
+def _apply_inbound_sniffing(inbound, enabled=None):
+    if enabled is None:
+        enabled = performance.sniffing_enabled()
+    if enabled:
+        inbound["sniffing"] = {"enabled": True, "destOverride": ["http", "tls"]}
+    else:
+        inbound.pop("sniffing", None)
+    return inbound
+
+
 def vless_inbound_from_form(form):
     port = int(form.get("port"))
     remark = (form.get("remark") or "").strip()
@@ -3140,10 +3167,10 @@ def vless_inbound_from_form(form):
             "decryption": "none",
         },
         "streamSettings": _stream_settings(form),
-        "sniffing": {"enabled": True, "destOverride": ["http", "tls"]},
         "tag": "inbound-%d" % port,
         "ui_remark": remark,
     }
+    _apply_inbound_sniffing(inbound)
     return inbound
 
 def inbound_is_protected(port):
@@ -3196,6 +3223,28 @@ def write_config_and_restart(cfg):
     _c, _o = _xray_json_opts()
     atomic_write_json(CONFIG_PATH, cfg, chmod=_c, chown=_o)
     return _xray_restart_sync()
+
+
+def _main_config_set_sniffing(enabled):
+    try:
+        with open(CONFIG_PATH, encoding="utf-8") as f:
+            cfg = json.load(f)
+    except (OSError, ValueError) as exc:
+        raise RuntimeError("读取主节点配置失败：%s" % exc) from exc
+    changed = False
+    for inbound in cfg.get("inbounds", []):
+        if str(inbound.get("protocol", "")).lower() != "vless":
+            continue
+        before = inbound.get("sniffing")
+        _apply_inbound_sniffing(inbound, enabled)
+        if inbound.get("sniffing") != before:
+            changed = True
+    if not changed:
+        return False
+    ok, err = write_config_and_restart(cfg)
+    if not ok:
+        raise RuntimeError("主节点配置已更新，但 xray 重启失败：%s" % err)
+    return True
 
 
 def is_real_node(inbound):
@@ -4031,6 +4080,7 @@ def inbound_toggle(port):
             users = load_users()
             if users is not None:
                 rebuild_xray_from_users({'inbounds': [inbound]}, users['users'])
+            _apply_inbound_sniffing(inbound)
             inbounds.append(inbound)
             ok, err = write_config_and_restart(cfg)
             if ok:
@@ -4688,6 +4738,7 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
             nodes_json=json.dumps(nodes_json, ensure_ascii=False),
             hy2_json=json.dumps(hy2_json, ensure_ascii=False),
             clients=clients,
+            perf=performance.settings(),
             tenants=_limit_view(), protocol_labels=TENANT_PROTOCOLS,
             limit_on=_limit_on(),
             allowlist_hint=(not os.path.exists(ALLOWLIST_HINT_FILE)),
@@ -4703,6 +4754,7 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
                                       flash_msg=flash_msg, flash_type=flash_type,
                                       nodes=[], hy2_nodes=[], protocol_labels=TENANT_PROTOCOLS,
                                       nodes_json="[]", hy2_json="[]", clients=[], tenants=[],
+                                      perf=performance.settings(),
                                       panel_username=panel_username, version=panel_update.CURRENT,
                                       reality_sites=node_template.sites(NODE_TEMPLATE_PATH))
         return html, {"nodes": [], "hy2": []}
@@ -4789,6 +4841,78 @@ def admin_billing():
     billing.save(request.form.get('interval'), request.form.get('sample_interval', 1),
                  show_tenant_totals=show)
     return _panel_state('流量统计设置已保存，租户累计上传和下载已%s。' % ('显示' if show else '隐藏'))
+
+
+@panel.route('/admin/performance', methods=['POST'])
+@admin_api
+def admin_performance():
+    def flag(name):
+        values = request.form.getlist(name)
+        if values not in ([], ['1']):
+            raise ValueError('无效的性能优化设置')
+        return values == ['1']
+
+    old = performance.settings()
+    new = {name: flag(name) for name in performance.KEYS}
+    if new == old:
+        return _panel_state('性能优化设置未变化')
+
+    attempted = set()
+    try:
+        performance.save(**new)
+        if new['bbr'] != old['bbr']:
+            attempted.add('bbr')
+            performance.apply_bbr(new['bbr'])
+        if new['gogc'] != old['gogc']:
+            attempted.add('gogc')
+            performance.apply_gogc(new['gogc'])
+        if new['sniffing_off'] != old['sniffing_off']:
+            attempted.add('sniffing')
+            _main_config_set_sniffing(not new['sniffing_off'])
+        if 'sniffing' in attempted:
+            try:
+                _touch_limit_sync_marker()
+            except OSError as exc:
+                app.logger.warning('Performance sniffing sync marker failed: %s', exc)
+    except Exception as exc:
+        rollback_errors = []
+        try:
+            performance.save(**old)
+        except Exception as rollback_exc:
+            rollback_errors.append('保存设置：%s' % rollback_exc)
+        if 'bbr' in attempted:
+            try:
+                performance.apply_bbr(old['bbr'])
+            except Exception as rollback_exc:
+                rollback_errors.append('BBR：%s' % rollback_exc)
+        if 'gogc' in attempted:
+            try:
+                performance.apply_gogc(old['gogc'])
+            except Exception as rollback_exc:
+                rollback_errors.append('GOGC：%s' % rollback_exc)
+        if 'sniffing' in attempted:
+            try:
+                _main_config_set_sniffing(not old['sniffing_off'])
+            except Exception as rollback_exc:
+                rollback_errors.append('嗅探：%s' % rollback_exc)
+            try:
+                _touch_limit_sync_marker()
+            except OSError as marker_exc:
+                app.logger.warning('Performance rollback sync marker failed: %s', marker_exc)
+        suffix = ('；恢复时失败：' + '，'.join(rollback_errors)) if rollback_errors else ''
+        raise RuntimeError('性能优化设置应用失败：%s%s' % (exc, suffix)) from exc
+
+    changed = []
+    if new['bbr'] != old['bbr']:
+        changed.append('BBR ' + ('已开启' if new['bbr'] else '已关闭'))
+    if new['gogc'] != old['gogc']:
+        changed.append('GOGC ' + ('已设为 100' if new['gogc'] else '已恢复 50'))
+    if new['sniffing_off'] != old['sniffing_off']:
+        changed.append('嗅探 ' + ('已关闭' if new['sniffing_off'] else '已开启'))
+    message = '性能优化设置已保存'
+    if changed:
+        message += '：' + '，'.join(changed)
+    return _panel_state(message + '。')
 
 
 @panel.route("/admin/add", methods=["POST"])

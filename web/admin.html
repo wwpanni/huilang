@@ -319,6 +319,28 @@
         <button type="button" id="speed-retry" class="btn-sm-reset" hidden>重新读取</button>
       </fieldset>
     </form>
+    <form id="performanceForm" class="async-form" method="post" action="{{ url_for('panel.admin_performance') }}">
+      <fieldset class="settings-card">
+        <legend>性能优化</legend>
+        <p>默认全部关闭，可先逐项开启测试；应用时会重启相关 xray 和 hysteria 服务，连接可能短暂中断。</p>
+        <label class="ts-switch" for="perf-bbr">
+          <span>开启 BBR（fq + bbr）</span>
+          <input type="checkbox" role="switch" id="perf-bbr" name="bbr" value="1" aria-describedby="perf-bbr-help"{% if perf.bbr %} checked{% endif %}>
+        </label>
+        <p id="perf-bbr-help" class="hint">修改内核 sysctl 并重启 systemd-sysctl；关闭时恢复开启前记录的 qdisc 和拥塞控制算法。</p>
+        <label class="ts-switch" for="perf-gogc">
+          <span>开启 GOGC（GOGC=100）</span>
+          <input type="checkbox" role="switch" id="perf-gogc" name="gogc" value="1" aria-describedby="perf-gogc-help"{% if perf.gogc %} checked{% endif %}>
+        </label>
+        <p id="perf-gogc-help" class="hint">用 systemd drop-in 将 xray、hysteria 的 GOGC 从 50 调到 100，然后重启当前运行中的相关服务；关闭时删除 drop-in。</p>
+        <label class="ts-switch" for="perf-sniffing">
+          <span>关闭 sniffing（节点数据包嗅探）</span>
+          <input type="checkbox" role="switch" id="perf-sniffing" name="sniffing_off" value="1" aria-describedby="perf-sniffing-help"{% if perf.sniffing_off %} checked{% endif %}>
+        </label>
+        <p id="perf-sniffing-help" class="hint">移除主节点和租户节点配置中的 sniffing，减少 Xray 解析开销；关闭此开关会恢复默认启用。</p>
+        <div class="ts-actions"><button type="submit" class="btn-sm">保存并应用</button></div>
+      </fieldset>
+    </form>
   </div>
 </section>
 

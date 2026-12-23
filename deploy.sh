@@ -403,7 +403,8 @@ install -m 0600 "$SCRIPT_DIR/tls/huilang-cert-renew.service" "$SCRIPT_DIR/tls/hu
 install -m 0600 "$SCRIPT_DIR/lib/fail2ban_admin.py" "$SCRIPT_DIR/lib/panel_tasks.py" \
     "$SCRIPT_DIR/lib/disk_admin.py" "$SCRIPT_DIR/lib/login_retention.py" \
     "$SCRIPT_DIR/lib/access_log.py" "$SCRIPT_DIR/lib/limit_firewall.py" "$SCRIPT_DIR/lib/node_firewall.py" "$SCRIPT_DIR/lib/ufw_setup.py" \
-    "$SCRIPT_DIR/lib/subscriptions.py" "$SCRIPT_DIR/lib/billing.py" "$SCRIPT_DIR/lib/node_template.py" "$DEST/"
+    "$SCRIPT_DIR/lib/subscriptions.py" "$SCRIPT_DIR/lib/billing.py" "$SCRIPT_DIR/lib/node_template.py" \
+    "$SCRIPT_DIR/lib/performance.py" "$DEST/"
 # Legacy interval remains the billing period; missing sample_interval means 1 s.
 # Neither the policy nor the two private history databases are replaced on upgrade.
 if [ ! -e /opt/huilang/billing.json ]; then

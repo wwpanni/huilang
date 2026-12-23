@@ -32,6 +32,7 @@ import node_firewall
 import login_retention
 import subscriptions
 import node_template
+import performance
 
 BASE = "/opt/huilang/limit"
 DATA_DIR = BASE + "/data"
@@ -501,6 +502,7 @@ def _stream(node):
 def build_tenant_config(t, api_port):
     """Xray config for ONE tenant: its own process, own inbounds, own stats API."""
     inbounds = []
+    sniffing = performance.sniffing_enabled()
     for n in t.get("vless", []):
         if not _on(n):
             continue
@@ -508,11 +510,13 @@ def build_tenant_config(t, api_port):
         flow = _vless_flow(n)
         if flow:
             cl["flow"] = flow
-        inbounds.append({"listen": "0.0.0.0", "port": int(n["port"]), "protocol": "vless",
-                         "settings": {"clients": [cl], "decryption": "none"},
-                         "streamSettings": _stream(n),
-                         "sniffing": {"enabled": True, "destOverride": ["http", "tls"]},
-                         "tag": _vless_tag(t["id"], n["port"])})
+        inbound = {"listen": "0.0.0.0", "port": int(n["port"]), "protocol": "vless",
+                   "settings": {"clients": [cl], "decryption": "none"},
+                   "streamSettings": _stream(n),
+                   "tag": _vless_tag(t["id"], n["port"])}
+        if sniffing:
+            inbound["sniffing"] = {"enabled": True, "destOverride": ["http", "tls"]}
+        inbounds.append(inbound)
     inbounds.append({"listen": "127.0.0.1", "port": int(api_port),
                      "protocol": "dokodemo-door", "settings": {"address": "127.0.0.1"}, "tag": "api"})
     return {
@@ -540,7 +544,11 @@ def _sig(ts):
                           for n in t.get("vless", [])],
                     "h": [[h["id"], h.get("port"), h.get("listen"), h.get("secret"), h.get("sni"),
                            h.get("masquerade"), h.get("password"), _on(h)] for h in t.get("hy2", [])]})
-    return hashlib.sha256(json.dumps(rel, sort_keys=True).encode()).hexdigest()
+    if performance.sniffing_enabled():
+        payload = json.dumps(rel, sort_keys=True)
+    else:
+        payload = json.dumps({"tenants": rel, "sniffing_off": True}, sort_keys=True)
+    return hashlib.sha256(payload.encode()).hexdigest()
 
 
 def _hy2_yaml(port, password, listen, secret, masq):

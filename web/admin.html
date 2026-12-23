@@ -346,7 +346,7 @@
           <p class="perf-detail"><b>弊端：</b>内存占用更高；数值过高可能增加延迟或内存压力；修改后需要重启相关服务。</p>
         </div>
         <div class="perf-field">
-          <label for="perf-sniffing">sniffing（节点数据包嗅探）</label>
+          <label for="perf-sniffing">sniffing（域名嗅探）</label>
           <select id="perf-sniffing" name="sniffing_off">
             <option value="0"{% if not perf.sniffing_off %} selected{% endif %}>开启（默认，保留域名识别）</option>
             <option value="1"{% if perf.sniffing_off %} selected{% endif %}>关闭（减少解析开销）</option>

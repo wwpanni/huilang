@@ -292,7 +292,7 @@ class AdminAPITests(unittest.TestCase):
                  'admin/billing','admin/usage','admin/setquota/demo','admin/reset/demo','admin/delete/demo','user/reset_traffic/demo',
                   'fail2ban/config','fail2ban/config/save','user/subscription','disk/scan','disk/policy','disk/clean',
                  'firewall/listeners','firewall/block','firewall/allow','firewall/comment','firewall/delete',
-                 'admin/performance','admin/performance/status']
+                 'admin/performance']
         for path in paths:
             self.assertEqual(self.post(path).status_code, 302)
         self.login()
@@ -395,8 +395,7 @@ class AdminAPITests(unittest.TestCase):
                 self.assertFalse(self.main['_main_config_set_sniffing'](True))
                 self.assertEqual(restart.call_count, 2)
 
-    def test_performance_status_reports_detection_and_sniffing_counts(self):
-        self.login()
+    def test_performance_form_state_reads_current_sniffing_counts(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             limit = root / 'limit'
@@ -411,24 +410,15 @@ class AdminAPITests(unittest.TestCase):
                 {'protocol': 'vless', 'port': 21001, 'sniffing': {'enabled': False}},
                 {'protocol': 'vless', 'port': 21002, 'sniffing': {'enabled': True}},
             ]}))
-            detect = {
-                'settings': {'bbr': False, 'gogc': 100, 'sniffing_off': False},
-                'bbr': {'supported': True, 'available': ['cubic', 'bbr'],
-                        'qdisc': 'fq_codel', 'cc': 'cubic', 'active': False,
-                        'managed_sysctl': False, 'baseline': None, 'errors': []},
-                'gogc': {'dropins': ['xray.service'], 'dropin_values': {'xray.service': 100},
-                         'active_units': ['xray.service'], 'error': None},
-            }
-            with patch.dict(self.main, CONFIG_PATH=str(main_config), LIMIT_DATA_DIR=str(limit / 'data')), \
-                    patch.object(self.main['performance'], 'detect', return_value=detect):
-                response = self.post('admin/performance/status')
-            self.assertEqual(response.status_code, 200)
-            data = response.json
-            self.assertTrue(data['ok'])
-            self.assertEqual(data['gogc']['dropins'], ['xray.service'])
-            self.assertEqual(data['sniffing'], {
+            sniffing = {
                 'main_total': 2, 'main_enabled': 1,
-                'tenant_total': 2, 'tenant_enabled': 1, 'errors': []})
+                'tenant_total': 2, 'tenant_enabled': 1, 'errors': []}
+            expected = {'bbr': True, 'gogc': 100, 'sniffing_off': False}
+            with patch.dict(self.main, CONFIG_PATH=str(main_config), LIMIT_DATA_DIR=str(limit / 'data')), \
+                    patch.object(self.main['performance'], 'form_state', return_value=expected) as form_state:
+                data = self.main['_performance_form_state']()
+            self.assertEqual(data, expected)
+            form_state.assert_called_once_with(sniffing)
 
     def test_timezone_preview_confirmation_and_stale_forms(self):
         self.login()

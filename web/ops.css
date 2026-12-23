@@ -235,13 +235,6 @@ html.dark :is(.ops-panel,#fw-panel) {
   display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin:16px 0 0;
 }
 #traffic-settings-panel .ts-actions button { flex:0 0 auto; }
-#traffic-settings-panel #performance-status {
-  margin:14px 0 0; padding:10px 12px; border:1px solid var(--line); border-radius:8px;
-  background:var(--wash); color:var(--muted); font-size:12.5px; line-height:1.7;
-}
-#traffic-settings-panel #performance-status:empty { display:none; }
-#traffic-settings-panel #performance-status strong { color:var(--ink); font-weight:600; }
-#traffic-settings-panel #performance-status .perf-line + .perf-line { margin-top:5px; }
 #traffic-settings-panel #speed-storage {
   color:var(--muted); font-size:12px; background:var(--wash); border-radius:7px; padding:5px 9px; margin-left:auto;
 }

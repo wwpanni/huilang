@@ -3289,6 +3289,13 @@ def _performance_sniffing_status():
     }
 
 
+def _performance_form_state():
+    try:
+        return performance.form_state(_performance_sniffing_status())
+    except Exception:
+        return performance.settings()
+
+
 def is_real_node(inbound):
     return inbound.get("protocol", "").lower() not in EXCLUDED_PROTOCOLS
 
@@ -4780,7 +4787,7 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
             nodes_json=json.dumps(nodes_json, ensure_ascii=False),
             hy2_json=json.dumps(hy2_json, ensure_ascii=False),
             clients=clients,
-            perf=performance.settings(),
+            perf=_performance_form_state(),
             tenants=_limit_view(), protocol_labels=TENANT_PROTOCOLS,
             limit_on=_limit_on(),
             allowlist_hint=(not os.path.exists(ALLOWLIST_HINT_FILE)),
@@ -4796,7 +4803,7 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
                                       flash_msg=flash_msg, flash_type=flash_type,
                                       nodes=[], hy2_nodes=[], protocol_labels=TENANT_PROTOCOLS,
                                       nodes_json="[]", hy2_json="[]", clients=[], tenants=[],
-                                      perf=performance.settings(),
+                                      perf=_performance_form_state(),
                                       panel_username=panel_username, version=panel_update.CURRENT,
                                       reality_sites=node_template.sites(NODE_TEMPLATE_PATH))
         return html, {"nodes": [], "hy2": []}
@@ -4983,14 +4990,6 @@ def admin_performance():
     if changed:
         message += '：' + '，'.join(changed)
     return _panel_state(message + '。')
-
-
-@panel.route('/admin/performance/status', methods=['POST'])
-@admin_api
-def admin_performance_status():
-    status = performance.detect()
-    status["sniffing"] = _performance_sniffing_status()
-    return jsonify(ok=True, **status)
 
 
 @panel.route("/admin/add", methods=["POST"])

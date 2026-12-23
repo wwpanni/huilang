@@ -322,7 +322,7 @@
     <form id="performanceForm" class="async-form" method="post" action="{{ url_for('panel.admin_performance') }}">
       <fieldset class="settings-card">
         <legend>性能优化</legend>
-        <p>每个项目可单独选择取值；应用时会重启相关 xray 和 hysteria 服务，连接可能短暂中断。建议先点击「检测系统状态」，再决定是否调整。</p>
+        <p>每个项目可单独选择取值，打开页面时会自动读取当前系统配置并回填；应用时会重启相关 xray 和 hysteria 服务，连接可能短暂中断。</p>
         <div class="perf-field">
           <label for="perf-bbr">BBR（队列规则 + 拥塞控制）</label>
           <select id="perf-bbr" name="bbr">
@@ -337,7 +337,7 @@
           <label for="perf-gogc">GOGC（Go 垃圾回收触发阈值）</label>
           <select id="perf-gogc" name="gogc">
             <option value="50"{% if perf.gogc == 50 %} selected{% endif %}>50（默认，优先省内存）</option>
-            <option value="100"{% if perf.gogc == 100 %} selected{% endif %}>100（均衡，推荐测试）</option>
+            <option value="100"{% if perf.gogc == 100 %} selected{% endif %}>100（均衡，推荐）</option>
             <option value="150"{% if perf.gogc == 150 %} selected{% endif %}>150（更少 GC，较高内存）</option>
             <option value="200"{% if perf.gogc == 200 %} selected{% endif %}>200（更少 GC，高内存）</option>
           </select>
@@ -349,17 +349,15 @@
           <label for="perf-sniffing">sniffing（域名嗅探）</label>
           <select id="perf-sniffing" name="sniffing_off">
             <option value="0"{% if not perf.sniffing_off %} selected{% endif %}>开启（默认，保留域名识别）</option>
-            <option value="1"{% if perf.sniffing_off %} selected{% endif %}>关闭（减少解析开销）</option>
+            <option value="1"{% if perf.sniffing_off %} selected{% endif %}>关闭（减少解析开销，推荐）</option>
           </select>
           <p class="perf-detail"><b>有什么用：</b>让 Xray 解析 HTTP/TLS 等流量中的域名信息，供域名路由和分流规则使用。</p>
           <p class="perf-detail"><b>好处：</b>保留域名识别，兼容依赖域名的路由和分流规则。</p>
           <p class="perf-detail"><b>弊端：</b>增加解析 CPU 开销；关闭虽可减少开销，但依赖域名的路由/分流可能失效，主节点和租户配置都需要重新应用。</p>
         </div>
         <div class="ts-actions">
-          <button type="button" id="performance-check" class="btn-sm-reset">检测系统状态</button>
           <button type="submit" class="btn-sm">保存并应用</button>
         </div>
-        <div id="performance-status" class="perf-status" role="status" aria-live="polite" hidden></div>
       </fieldset>
     </form>
   </div>

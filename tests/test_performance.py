@@ -176,6 +176,33 @@ class PerformanceModuleTests(unittest.TestCase):
             self.assertEqual(set(status['gogc']['dropins']), set(performance.GOGC_UNITS))
             self.assertEqual(set(status['gogc']['dropin_values'].values()), {150})
 
+    def test_form_state_uses_current_system_configuration(self):
+        self.qdisc.write_text('fq\n')
+        self.cc.write_text('bbr\n')
+        self.config.write_text(json.dumps({'bbr': False, 'gogc': 100, 'sniffing_off': False}))
+        state = performance.form_state({
+            'main_total': 1, 'main_enabled': 0,
+            'tenant_total': 0, 'tenant_enabled': 0, 'errors': [],
+        })
+        self.assertEqual(state, {'bbr': True, 'gogc': 50, 'sniffing_off': True})
+
+        for index, unit in enumerate(performance.GOGC_UNITS[:2]):
+            path = self.systemd / (unit + '.d') / '10-huilang-gogc.conf'
+            path.parent.mkdir(parents=True)
+            path.write_text('[Service]\nEnvironment=GOGC=%d\n' % (150 if index == 0 else 50))
+        state = performance.form_state({
+            'main_total': 1, 'main_enabled': 1,
+            'tenant_total': 0, 'tenant_enabled': 0, 'errors': [],
+        })
+        self.assertEqual(state, {'bbr': True, 'gogc': 100, 'sniffing_off': False})
+
+        for unit in performance.GOGC_UNITS:
+            path = self.systemd / (unit + '.d') / '10-huilang-gogc.conf'
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('[Service]\nEnvironment=GOGC=150\n')
+        state = performance.form_state()
+        self.assertEqual(state, {'bbr': True, 'gogc': 150, 'sniffing_off': False})
+
     def test_detect_handles_missing_proc_and_service_errors(self):
         self.cc_list.unlink()
         with patch.object(performance, '_run', side_effect=RuntimeError('systemd unavailable')):

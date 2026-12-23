@@ -69,7 +69,7 @@ def sniffing_enabled():
     return not settings()["sniffing_off"]
 
 
-def detect():
+def detect(include_units=True):
     """Return the current system state without changing any setting."""
     qdisc, qdisc_error = _safe_read_proc(PROC_QDISC)
     cc, cc_error = _safe_read_proc(PROC_CC)
@@ -102,26 +102,27 @@ def detect():
 
     active_units = []
     gogc_error = None
-    try:
-        result = _run(
-            [
-                "systemctl",
-                "list-units",
-                "--type=service",
-                "--state=active",
-                "--plain",
-                "--no-legend",
-                "--no-pager",
-            ],
-            timeout=15,
-        )
-        for line in (result.stdout or "").splitlines():
-            parts = line.split()
-            unit = next((part for part in parts if part.endswith(".service")), "")
-            if unit and _is_gogc_unit(unit):
-                active_units.append(unit)
-    except RuntimeError as exc:
-        gogc_error = str(exc)
+    if include_units:
+        try:
+            result = _run(
+                [
+                    "systemctl",
+                    "list-units",
+                    "--type=service",
+                    "--state=active",
+                    "--plain",
+                    "--no-legend",
+                    "--no-pager",
+                ],
+                timeout=15,
+            )
+            for line in (result.stdout or "").splitlines():
+                parts = line.split()
+                unit = next((part for part in parts if part.endswith(".service")), "")
+                if unit and _is_gogc_unit(unit):
+                    active_units.append(unit)
+        except RuntimeError as exc:
+            gogc_error = str(exc)
 
     return {
         "settings": settings(),
@@ -143,6 +144,46 @@ def detect():
         },
     }
 
+
+
+def form_state(sniffing=None):
+    """Read the current configuration to choose the form's initial values."""
+    saved = settings()
+    status = detect(include_units=False)
+
+    bbr_status = status.get("bbr") or {}
+    if bbr_status.get("cc") or bbr_status.get("qdisc"):
+        bbr = bbr_status.get("active") is True
+    else:
+        bbr = saved["bbr"]
+
+    gogc_status = status.get("gogc") or {}
+    dropin_values = gogc_status.get("dropin_values") or {}
+    values = []
+    for value in dropin_values.values():
+        if isinstance(value, int) and not isinstance(value, bool) and value in GOGC_VALUES:
+            if value not in values:
+                values.append(value)
+    if gogc_status.get("dropins"):
+        gogc = values[0] if len(values) == 1 else saved["gogc"]
+    else:
+        gogc = GOGC_DEFAULT
+
+    if isinstance(sniffing, dict):
+        total = (sniffing.get("main_total") or 0) + (sniffing.get("tenant_total") or 0)
+        enabled = (sniffing.get("main_enabled") or 0) + (sniffing.get("tenant_enabled") or 0)
+        if total:
+            sniffing_off = enabled == 0
+        else:
+            sniffing_off = saved["sniffing_off"]
+    else:
+        sniffing_off = saved["sniffing_off"]
+
+    return {
+        "bbr": bbr,
+        "gogc": gogc,
+        "sniffing_off": sniffing_off,
+    }
 
 def _atomic_text(path, text, mode=0o644):
     path = Path(path)

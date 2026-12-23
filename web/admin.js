@@ -9,7 +9,12 @@ async function adminRequest(path, payload) {
   }
   const response = await fetch(APIBASE + path, options);
   if (response.redirected) throw Error('登录已过期，请刷新页面');
-  const data = await response.json();
+  let data;
+  try {
+    data = await response.json();
+  } catch (_) {
+    throw Error('服务器返回了非 JSON 响应，请刷新页面后重试');
+  }
   if (!response.ok || !data.ok) throw Error(data.msg || '请求失败，请刷新重试');
   return data;
 }
@@ -21,7 +26,7 @@ async function checkPerformance(button) {
   box.hidden = false;
   box.textContent = '正在检测系统状态…';
   try {
-    const data = await adminRequest('performance/status');
+    const data = await adminRequest('admin/performance/status');
     const addLine = (label, text) => {
       const line = document.createElement('div');
       line.className = 'perf-line';
@@ -74,6 +79,34 @@ async function checkPerformance(button) {
     }
     if (sniffing.errors && sniffing.errors.length) sniffText += `；读取异常：${sniffing.errors.join('；')}`;
     addLine('sniffing', sniffText);
+
+    // 检测完成后把当前系统实际状态回填到对应的下拉框。
+    const setSelect = (id, value) => {
+      const select = document.getElementById(id);
+      if (!select) return;
+      const normalized = String(value);
+      if (Array.from(select.options).some(option => option.value === normalized)) {
+        select.value = normalized;
+      }
+    };
+    const bbrDetected = (bbr.cc || bbr.qdisc)
+      ? (bbr.active ? '1' : '0')
+      : (settings.bbr ? '1' : '0');
+    setSelect('perf-bbr', bbrDetected);
+
+    const gogcValues = Object.values(gogc.dropin_values || {})
+      .filter(value => typeof value === 'number' && Number.isFinite(value));
+    let gogcDetected = 50;
+    if (gogc.dropins && gogc.dropins.length) {
+      if (gogcValues.length) gogcDetected = gogcValues[0];
+      else if (settings.gogc != null) gogcDetected = settings.gogc;
+    }
+    setSelect('perf-gogc', gogcDetected);
+
+    const sniffDetected = total > 0
+      ? (enabled > 0 ? '0' : '1')
+      : (settings.sniffing_off ? '1' : '0');
+    setSelect('perf-sniffing', sniffDetected);
   } catch (error) {
     box.textContent = '检测失败：' + error.message;
   } finally {

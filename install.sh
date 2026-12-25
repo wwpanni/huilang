@@ -220,6 +220,9 @@ fi
 if grep -q '^import performance$' "$SRC/app.py"; then
     _need lib/performance.py
 fi
+if grep -q '^import vps_test$' "$SRC/app.py"; then
+    _need lib/vps_test.py
+fi
 if grep -q '^SUBSCRIPTION_DIALOG =' "$SRC/app.py" && ! _src_has web/subscriptions.html; then
     echo 'Incomplete release: subscriptions.html'; exit 1
 fi

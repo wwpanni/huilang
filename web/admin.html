@@ -261,6 +261,148 @@
   </div>
 </section>
 
+<section class="panel ops-panel" id="performance-panel" hidden>
+  <div class="panel-head">
+    <div class="subscription-title">
+      <span>性能优化</span>
+      <small>BBR、GOGC、域名嗅探与整机 IPv6</small>
+    </div>
+    <div class="ph-actions"><a class="rate-link" href="#vps-test">VPS 性能测试 →</a></div>
+  </div>
+  <div class="settings-grid">
+      <form id="performanceForm" class="async-form" method="post" action="{{ url_for('panel.admin_performance') }}">
+        <fieldset class="settings-card">
+          <legend>性能优化</legend>
+          <p>每个项目可单独选择取值，打开页面时会自动读取当前系统配置并回填；应用时会重启相关 xray 和 hysteria 服务，连接可能短暂中断。</p>
+          <div class="perf-field">
+            <label for="perf-bbr">BBR（队列规则 + 拥塞控制）</label>
+            <select id="perf-bbr" name="bbr">
+              <option value="0"{% if not perf.bbr %} selected{% endif %}>关闭（保留当前内核设置）</option>
+              <option value="1"{% if perf.bbr %} selected{% endif %}>开启（fq + bbr，推荐）</option>
+            </select>
+            <p class="perf-detail"><b>有什么用：</b>把默认队列规则设为 fq、TCP 拥塞控制设为 bbr。</p>
+            <p class="perf-detail"><b>好处：</b>在高延迟或丢包链路上通常能提高吞吐、降低排队延迟。</p>
+            <p class="perf-detail"><b>弊端：</b>可能增加 CPU/内存开销；少数链路或共享网络环境可能不如默认 cubic；应用时会重载内核参数。</p>
+          </div>
+          <div class="perf-field">
+            <label for="perf-ipv6">IPv6（整机开关）</label>
+            <select id="perf-ipv6" name="ipv6">
+              <option value="0"{% if not perf.ipv6 %} selected{% endif %}>关闭（禁用整机 IPv6{% if perf_ipv6.kernel_enabled is not none and not perf_ipv6.available %}，推荐{% endif %}）</option>
+              <option value="1"{% if perf.ipv6 %} selected{% endif %}>开启（启用整机 IPv6{% if perf_ipv6.available %}，推荐{% endif %}）</option>
+            </select>
+            <p class="perf-detail"><b>有什么用：</b>通过系统 sysctl 在整机层面启用或禁用 IPv6。</p>
+            <p class="perf-detail"><b>好处：</b>不需要 IPv6 时，可避免域名解析或连接优先走不通的 IPv6 导致超时、变慢；需要时可一键恢复。</p>
+            <p class="perf-detail"><b>弊端：</b>关闭会中断本机全部 IPv6 连接（包括通过 IPv6 访问面板或 SSH）；开启后若线路 IPv6 不通，访问部分站点可能变慢。</p>
+            <p class="perf-detail"><b>当前检测：</b>
+              {% if perf_ipv6.kernel_enabled is none %}无法读取整机 IPv6 状态
+              {% elif perf_ipv6.kernel_enabled %}整机 IPv6 已启用
+              {% else %}整机 IPv6 已禁用{% endif %}
+              {% if perf_ipv6.addresses %} · 全局地址：{{ perf_ipv6.addresses[0] }}{% if perf_ipv6.addresses|length > 1 %}（共 {{ perf_ipv6.addresses|length }} 个）{% endif %}{% else %} · 未检测到全局 IPv6 地址{% endif %}
+              · 默认路由：{{ '有' if perf_ipv6.default_route else '无' }}
+              {% if perf_ipv6.errors %} · {{ perf_ipv6.errors|join('；') }}{% endif %}
+            </p>
+            <p class="perf-detail">保存后会写入 /etc/sysctl.d/99-huilang-ipv6.conf 并立即生效；不改变 Xray 监听地址。</p>
+          </div>
+          <div class="perf-field">
+            <label for="perf-gogc">GOGC（Go 垃圾回收触发阈值）</label>
+            <select id="perf-gogc" name="gogc">
+              <option value="50"{% if perf.gogc == 50 %} selected{% endif %}>50（默认，优先省内存）</option>
+              <option value="100"{% if perf.gogc == 100 %} selected{% endif %}>100（均衡，推荐）</option>
+              <option value="150"{% if perf.gogc == 150 %} selected{% endif %}>150（更少 GC，较高内存）</option>
+              <option value="200"{% if perf.gogc == 200 %} selected{% endif %}>200（更少 GC，高内存）</option>
+            </select>
+            <p class="perf-detail"><b>有什么用：</b>设置 Xray/Hysteria 的 Go 程序垃圾回收触发阈值，数值越高越少触发 GC。</p>
+            <p class="perf-detail"><b>好处：</b>减少 GC 频率，降低 CPU 抖动，高负载时可能提高吞吐。</p>
+            <p class="perf-detail"><b>弊端：</b>内存占用更高；数值过高可能增加延迟或内存压力；修改后需要重启相关服务。</p>
+          </div>
+          <div class="perf-field">
+            <label for="perf-sniffing">sniffing（域名嗅探）</label>
+            <select id="perf-sniffing" name="sniffing_off">
+              <option value="0"{% if not perf.sniffing_off %} selected{% endif %}>开启（默认，保留域名识别）</option>
+              <option value="1"{% if perf.sniffing_off %} selected{% endif %}>关闭（减少解析开销，推荐）</option>
+            </select>
+            <p class="perf-detail"><b>有什么用：</b>让 Xray 解析 HTTP/TLS 等流量中的域名信息，供域名路由和分流规则使用。</p>
+            <p class="perf-detail"><b>好处：</b>保留域名识别，兼容依赖域名的路由和分流规则。</p>
+            <p class="perf-detail"><b>弊端：</b>增加解析 CPU 开销；关闭虽可减少开销，但依赖域名的路由/分流可能失效，主节点和租户配置都需要重新应用。</p>
+          </div>
+          <div class="ts-actions">
+            <button type="submit" class="btn-sm">保存并应用</button>
+          </div>
+        </fieldset>
+      </form>
+  </div>
+</section>
+
+<section class="panel ops-panel vps-panel" id="vps-test-panel" hidden>
+  <div class="panel-head">
+    <div class="subscription-title">
+      <span>VPS 性能测试</span>
+      <small>回程线路检测 · 下载上传测速 · IP 解锁检测</small>
+    </div>
+    <div class="ph-actions"><span class="vps-ipv6-note" id="vps-ipv6-note"></span></div>
+  </div>
+  <div class="tab-strip" id="vps-tabs" role="group" aria-label="VPS 性能测试分类">
+    <button type="button" data-vps-tab="line" aria-pressed="true">线路测试</button>
+    <button type="button" data-vps-tab="speed" aria-pressed="false">测速</button>
+    <button type="button" data-vps-tab="unlock" aria-pressed="false">IP 解锁</button>
+  </div>
+  <div class="vps-body">
+    <div id="vps-line-view" class="vps-view">
+      <div class="vps-toolbar">
+        <div>
+          <h3>三网回程线路</h3>
+          <p>检测到上海电信、联通、移动方向的回程线路类型，IPv4 与 IPv6 分开检测；结果基于路由追踪，仅供参考。</p>
+        </div>
+        <div class="vps-controls">
+          <label class="vps-check"><input type="checkbox" id="vps-line-v4" checked> IPv4</label>
+          <label class="vps-check"><input type="checkbox" id="vps-line-v6" checked> IPv6</label>
+          <button type="button" class="btn-sm" id="vps-line-run">开始检测</button>
+        </div>
+      </div>
+      <div class="vps-status" id="vps-line-status" role="status"></div>
+      <div class="vps-result" id="vps-line-result"></div>
+      <div class="vps-history-head"><h3>历史记录</h3><span>最近 20 次</span></div>
+      <div class="vps-history" id="vps-line-history"></div>
+    </div>
+    <div id="vps-speed-view" class="vps-view" hidden>
+      <div class="vps-toolbar">
+        <div>
+          <h3>下载 / 上传测速</h3>
+          <p>使用 Cloudflare Speed 节点进行单线程测速，结果受线路、时段和服务器负载影响，仅供参考。</p>
+        </div>
+        <div class="vps-controls">
+          <label class="vps-select-label">测试协议
+            <select id="vps-speed-family"><option value="4">IPv4</option><option value="6">IPv6</option></select>
+          </label>
+          <button type="button" class="btn-sm" id="vps-speed-run">开始测速</button>
+        </div>
+      </div>
+      <div class="vps-status" id="vps-speed-status" role="status"></div>
+      <div class="vps-result" id="vps-speed-result"></div>
+      <div class="vps-history-head"><h3>测速历史</h3><span>最近 20 次</span></div>
+      <div class="vps-history" id="vps-speed-history"></div>
+    </div>
+    <div id="vps-unlock-view" class="vps-view" hidden>
+      <div class="vps-toolbar">
+        <div>
+          <h3>IP 解锁检测</h3>
+          <p>检测常见流媒体与 AI 服务的地区可用性；部分站点会触发人机验证，结果仅供参考。</p>
+        </div>
+        <div class="vps-controls">
+          <label class="vps-select-label">测试协议
+            <select id="vps-unlock-family"><option value="4">IPv4</option><option value="6">IPv6</option></select>
+          </label>
+          <button type="button" class="btn-sm" id="vps-unlock-run">开始检测</button>
+        </div>
+      </div>
+      <div class="vps-status" id="vps-unlock-status" role="status"></div>
+      <div class="vps-result" id="vps-unlock-result"></div>
+      <div class="vps-history-head"><h3>检测历史</h3><span>最近 20 次</span></div>
+      <div class="vps-history" id="vps-unlock-history"></div>
+    </div>
+  </div>
+</section>
+
 <section class="panel ops-panel" id="traffic-settings-panel" hidden>
   <div class="panel-head">
     <div class="subscription-title">
@@ -319,66 +461,7 @@
         <button type="button" id="speed-retry" class="btn-sm-reset" hidden>重新读取</button>
       </fieldset>
     </form>
-    <form id="performanceForm" class="async-form" method="post" action="{{ url_for('panel.admin_performance') }}">
-      <fieldset class="settings-card">
-        <legend>性能优化</legend>
-        <p>每个项目可单独选择取值，打开页面时会自动读取当前系统配置并回填；应用时会重启相关 xray 和 hysteria 服务，连接可能短暂中断。</p>
-        <div class="perf-field">
-          <label for="perf-bbr">BBR（队列规则 + 拥塞控制）</label>
-          <select id="perf-bbr" name="bbr">
-            <option value="0"{% if not perf.bbr %} selected{% endif %}>关闭（保留当前内核设置）</option>
-            <option value="1"{% if perf.bbr %} selected{% endif %}>开启（fq + bbr，推荐）</option>
-          </select>
-          <p class="perf-detail"><b>有什么用：</b>把默认队列规则设为 fq、TCP 拥塞控制设为 bbr。</p>
-          <p class="perf-detail"><b>好处：</b>在高延迟或丢包链路上通常能提高吞吐、降低排队延迟。</p>
-          <p class="perf-detail"><b>弊端：</b>可能增加 CPU/内存开销；少数链路或共享网络环境可能不如默认 cubic；应用时会重载内核参数。</p>
-        </div>
-        <div class="perf-field">
-          <label for="perf-ipv6">IPv6（整机开关）</label>
-          <select id="perf-ipv6" name="ipv6">
-            <option value="0"{% if not perf.ipv6 %} selected{% endif %}>关闭（禁用整机 IPv6{% if perf_ipv6.kernel_enabled is not none and not perf_ipv6.available %}，推荐{% endif %}）</option>
-            <option value="1"{% if perf.ipv6 %} selected{% endif %}>开启（启用整机 IPv6{% if perf_ipv6.available %}，推荐{% endif %}）</option>
-          </select>
-          <p class="perf-detail"><b>有什么用：</b>通过系统 sysctl 在整机层面启用或禁用 IPv6。</p>
-          <p class="perf-detail"><b>好处：</b>不需要 IPv6 时，可避免域名解析或连接优先走不通的 IPv6 导致超时、变慢；需要时可一键恢复。</p>
-          <p class="perf-detail"><b>弊端：</b>关闭会中断本机全部 IPv6 连接（包括通过 IPv6 访问面板或 SSH）；开启后若线路 IPv6 不通，访问部分站点可能变慢。</p>
-          <p class="perf-detail"><b>当前检测：</b>
-            {% if perf_ipv6.kernel_enabled is none %}无法读取整机 IPv6 状态
-            {% elif perf_ipv6.kernel_enabled %}整机 IPv6 已启用
-            {% else %}整机 IPv6 已禁用{% endif %}
-            {% if perf_ipv6.addresses %} · 全局地址：{{ perf_ipv6.addresses[0] }}{% if perf_ipv6.addresses|length > 1 %}（共 {{ perf_ipv6.addresses|length }} 个）{% endif %}{% else %} · 未检测到全局 IPv6 地址{% endif %}
-            · 默认路由：{{ '有' if perf_ipv6.default_route else '无' }}
-            {% if perf_ipv6.errors %} · {{ perf_ipv6.errors|join('；') }}{% endif %}
-          </p>
-          <p class="perf-detail">保存后会写入 /etc/sysctl.d/99-huilang-ipv6.conf 并立即生效；不改变 Xray 监听地址。</p>
-        </div>
-        <div class="perf-field">
-          <label for="perf-gogc">GOGC（Go 垃圾回收触发阈值）</label>
-          <select id="perf-gogc" name="gogc">
-            <option value="50"{% if perf.gogc == 50 %} selected{% endif %}>50（默认，优先省内存）</option>
-            <option value="100"{% if perf.gogc == 100 %} selected{% endif %}>100（均衡，推荐）</option>
-            <option value="150"{% if perf.gogc == 150 %} selected{% endif %}>150（更少 GC，较高内存）</option>
-            <option value="200"{% if perf.gogc == 200 %} selected{% endif %}>200（更少 GC，高内存）</option>
-          </select>
-          <p class="perf-detail"><b>有什么用：</b>设置 Xray/Hysteria 的 Go 程序垃圾回收触发阈值，数值越高越少触发 GC。</p>
-          <p class="perf-detail"><b>好处：</b>减少 GC 频率，降低 CPU 抖动，高负载时可能提高吞吐。</p>
-          <p class="perf-detail"><b>弊端：</b>内存占用更高；数值过高可能增加延迟或内存压力；修改后需要重启相关服务。</p>
-        </div>
-        <div class="perf-field">
-          <label for="perf-sniffing">sniffing（域名嗅探）</label>
-          <select id="perf-sniffing" name="sniffing_off">
-            <option value="0"{% if not perf.sniffing_off %} selected{% endif %}>开启（默认，保留域名识别）</option>
-            <option value="1"{% if perf.sniffing_off %} selected{% endif %}>关闭（减少解析开销，推荐）</option>
-          </select>
-          <p class="perf-detail"><b>有什么用：</b>让 Xray 解析 HTTP/TLS 等流量中的域名信息，供域名路由和分流规则使用。</p>
-          <p class="perf-detail"><b>好处：</b>保留域名识别，兼容依赖域名的路由和分流规则。</p>
-          <p class="perf-detail"><b>弊端：</b>增加解析 CPU 开销；关闭虽可减少开销，但依赖域名的路由/分流可能失效，主节点和租户配置都需要重新应用。</p>
-        </div>
-        <div class="ts-actions">
-          <button type="submit" class="btn-sm">保存并应用</button>
-        </div>
-      </fieldset>
-    </form>
+
   </div>
 </section>
 

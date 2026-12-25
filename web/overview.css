@@ -74,6 +74,25 @@ html.dark .admin-console .ov-page.panel {
 
 /* System resources */
 .ov-stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:18px; }
+.ov-ipcard { margin-top:var(--ov-gap); }
+.ov-ipcard .ov-head { margin-bottom:11px; }
+.ov-ipnote { color:var(--muted); font-size:12px; }
+.ov-iplist { display:flex; flex-wrap:wrap; align-items:center; gap:9px 30px; }
+.ov-ipitem { display:flex; align-items:center; gap:9px; min-width:0; flex:1 1 260px; }
+.ov-ipbadge {
+  flex:none; padding:3px 8px; border-radius:6px; font-size:11px; font-weight:650;
+  color:var(--ov-green); background:var(--ov-success-bg); letter-spacing:.2px;
+}
+.ov-ipbadge.v6 { color:var(--ov-blue); background:#eef3ff; }
+html.dark .ov-ipbadge.v6 { background:#26324e; }
+.ov-ipaddr { min-width:0; overflow-wrap:anywhere; font-size:14px; }
+.ov-ipaddr.muted { color:var(--muted); font-weight:500; }
+.ov-ipmore { color:var(--muted); font-size:11.5px; white-space:nowrap; }
+.ov-copy {
+  flex:none; border:0; background:none; padding:3px 0; margin-left:auto;
+  color:var(--accent); font:inherit; font-size:12px; font-weight:550;
+}
+.ov-copy:hover { text-decoration:underline; text-underline-offset:3px; }
 .ov-page .ov-stat {
   --ov-ring:var(--ov-green); position:relative; padding:19px 21px; min-height:142px;
   display:flex; flex-direction:column; justify-content:center; align-items:flex-start;

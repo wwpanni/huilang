@@ -292,7 +292,7 @@ class AdminAPITests(unittest.TestCase):
                  'admin/billing','admin/usage','admin/setquota/demo','admin/reset/demo','admin/delete/demo','user/reset_traffic/demo',
                   'fail2ban/config','fail2ban/config/save','user/subscription','disk/scan','disk/policy','disk/clean',
                  'firewall/listeners','firewall/block','firewall/allow','firewall/comment','firewall/delete',
-                 'admin/performance']
+                 'admin/performance','vps/history','vps/line','vps/speed','vps/unlock']
         for path in paths:
             self.assertEqual(self.post(path).status_code, 302)
         self.login()
@@ -474,6 +474,51 @@ class AdminAPITests(unittest.TestCase):
                 data = self.main['_performance_form_state']()
             self.assertEqual(data, expected)
             form_state.assert_called_once_with(sniffing)
+
+    def test_vps_diagnostics_endpoints_use_module_results_and_history(self):
+        self.login()
+        vps = self.main['vps_test']
+        history = {'line': [{'kind': 'line', 'at': 1}], 'speed': [], 'unlock': []}
+        def lookup(kind=None):
+            return history if kind is None else history.get(kind, [])
+        with patch.dict(self.main, _vps_ipv6_allowed=lambda: True), \
+                patch.object(vps, 'history', side_effect=lookup), \
+                patch.object(vps, 'run_line', return_value={'kind': 'line', 'at': 2}) as line, \
+                patch.object(vps, 'run_speed', return_value={'kind': 'speed', 'at': 3}) as speed, \
+                patch.object(vps, 'run_unlock', return_value={'kind': 'unlock', 'at': 4}) as unlock:
+            response = self.post('vps/history', data='{}', content_type='application/json')
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json['ipv6'], True)
+            self.assertEqual(response.json['line'], history['line'])
+            response = self.post('vps/line', data=json.dumps({'action': 'run', 'families': '4,6'}),
+                                 content_type='application/json')
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json['result']['at'], 2)
+            line.assert_called_once_with('4,6', True)
+            response = self.post('vps/speed', data=json.dumps({'action': 'run', 'family': '4'}),
+                                 content_type='application/json')
+            self.assertEqual(response.status_code, 200)
+            speed.assert_called_once_with('4', True)
+            response = self.post('vps/unlock', data=json.dumps({'action': 'run', 'family': '4'}),
+                                 content_type='application/json')
+            self.assertEqual(response.status_code, 200)
+            unlock.assert_called_once_with('4', True)
+
+    def test_home_ip_info_uses_configured_v4_and_hides_disabled_v6(self):
+        perf = self.main['performance']
+        with patch.dict(self.main, _server_addr=lambda: '203.0.113.8'), \
+                patch.object(perf, 'settings', return_value={'ipv6': True}), \
+                patch.object(perf, 'ipv6_status',
+                             return_value={'addresses': ['240e::1'], 'kernel_enabled': True}):
+            info = self.main['_home_ip_info']()
+        self.assertEqual(info, {'v4': '203.0.113.8', 'v6': ['240e::1'], 'show_v6': True})
+        with patch.dict(self.main, _server_addr=lambda: '203.0.113.8'), \
+                patch.object(perf, 'settings', return_value={'ipv6': False}), \
+                patch.object(perf, 'ipv6_status',
+                             return_value={'addresses': ['240e::1'], 'kernel_enabled': True}):
+            info = self.main['_home_ip_info']()
+        self.assertFalse(info['show_v6'])
+        self.assertEqual(info['v6'], [])
 
     def test_timezone_preview_confirmation_and_stale_forms(self):
         self.login()

@@ -241,7 +241,7 @@ fi
 echo -e "${YELLOW}[*] Installing dependencies...${NC}"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq python3 python3-pip curl unzip ufw openssl socat iproute2 ca-certificates tzdata >/dev/null 2>&1
+apt-get install -y -qq python3 python3-pip curl unzip ufw openssl socat iproute2 iputils-ping traceroute ca-certificates tzdata >/dev/null 2>&1
 # Only the nft CLI is needed. Do not enable nftables.service or load nftables.conf.
 command -v nft >/dev/null 2>&1 || apt-get install -y -qq --no-remove --no-install-recommends nftables
 if ! /usr/bin/python3 -I -c 'from zoneinfo import ZoneInfo' 2>/dev/null; then
@@ -404,7 +404,7 @@ install -m 0600 "$SCRIPT_DIR/lib/fail2ban_admin.py" "$SCRIPT_DIR/lib/panel_tasks
     "$SCRIPT_DIR/lib/disk_admin.py" "$SCRIPT_DIR/lib/login_retention.py" \
     "$SCRIPT_DIR/lib/access_log.py" "$SCRIPT_DIR/lib/limit_firewall.py" "$SCRIPT_DIR/lib/node_firewall.py" "$SCRIPT_DIR/lib/ufw_setup.py" \
     "$SCRIPT_DIR/lib/subscriptions.py" "$SCRIPT_DIR/lib/billing.py" "$SCRIPT_DIR/lib/node_template.py" \
-    "$SCRIPT_DIR/lib/performance.py" "$DEST/"
+    "$SCRIPT_DIR/lib/performance.py" "$SCRIPT_DIR/lib/vps_test.py" "$DEST/"
 # Legacy interval remains the billing period; missing sample_interval means 1 s.
 # Neither the policy nor the two private history databases are replaced on upgrade.
 if [ ! -e /opt/huilang/billing.json ]; then

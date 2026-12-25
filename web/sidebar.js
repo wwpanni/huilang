@@ -8,7 +8,9 @@ const renderSection = (() => {
     tasks: 'M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9M12 7v5l4 2',
     billing: 'M4 19h16M5 15V9m7 6V5m7 10v-4',
     system: 'M5 4h14l3 10v5H2v-5zM2 14h20M6 16.5h1M10 16.5h1',
-    security: 'M12 2 3 6v5c0 5 4 9 9 11 5-2 9-6 9-11V6zM8 12l3 3 5-6'
+    security: 'M12 2 3 6v5c0 5 4 9 9 11 5-2 9-6 9-11V6zM8 12l3 3 5-6',
+    performance: 'M4 19a8.5 8.5 0 1 1 15-6M12 13l4-4',
+    'vps-test': 'M3 12h4l2-6 4 12 2-6h6'
   };
   const menu = [
     ['home', '运行概览', 'sys-status'],
@@ -16,6 +18,8 @@ const renderSection = (() => {
     ['users','用户管理','clients-panel'], ['tenants','租户管理','admin-panel'],
     ['billing','流量统计','billing-panel'],
     ['tasks','计划任务','tasks-panel'],
+    ['performance','性能优化','performance-panel'],
+    ['vps-test','VPS 性能测试','vps-test-panel'],
     ['security','安全中心', [['firewall','防火墙','fw-panel'], ['fail2ban','Fail2ban','guard-panel'],
       ['logs','访问日志','access-panel']]],
     ['system','系统管理', [['traffic-settings','流量统计设置','traffic-settings-panel'], ['subscription','订阅模板','subscription-panel'], ['nodepool','节点域名池','nodepool-panel'], ['disk','磁盘清理','disk-panel'], ['retention','日志设置','retention-panel']]]
@@ -131,6 +135,7 @@ const renderSection = (() => {
     if (key === 'disk' || key === 'retention') loadDisk();
     if (key === 'subscription') loadSubscriptionTemplate();
     if (key === 'nodepool') loadNodePool();
+    if (key === 'vps-test') loadVpsTests();
   }
   window.addEventListener('hashchange', () => {
     drawer(false);

@@ -111,6 +111,32 @@
     </div>
   </div>
 
+  <section class="ov-card ov-ipcard" aria-label="服务器 IP 信息">
+    <div class="ov-head">
+      <h2>服务器 IP</h2>
+      <span class="ov-ipnote">面板访问与订阅使用</span>
+    </div>
+    <div class="ov-iplist">
+      <div class="ov-ipitem">
+        <span class="ov-ipbadge">IPv4</span>
+        <strong class="ov-ipaddr mono">{{ ip_info.v4 or '未检测到' }}</strong>
+        {% if ip_info.v4 %}<button type="button" class="ov-copy" data-copy="{{ ip_info.v4 }}" onclick="copyText(this.dataset.copy,'已复制 IPv4')" aria-label="复制 IPv4">复制</button>{% endif %}
+      </div>
+      {% if ip_info.show_v6 %}
+      <div class="ov-ipitem">
+        <span class="ov-ipbadge v6">IPv6</span>
+        {% if ip_info.v6 %}
+        <strong class="ov-ipaddr mono" title="{{ ip_info.v6|join(' / ') }}">{{ ip_info.v6[0] }}</strong>
+        {% if ip_info.v6|length > 1 %}<small class="ov-ipmore">等 {{ ip_info.v6|length }} 个</small>{% endif %}
+        <button type="button" class="ov-copy" data-copy="{{ ip_info.v6[0] }}" onclick="copyText(this.dataset.copy,'已复制 IPv6')" aria-label="复制 IPv6">复制</button>
+        {% else %}
+        <strong class="ov-ipaddr mono muted">未检测到</strong>
+        {% endif %}
+      </div>
+      {% endif %}
+    </div>
+  </section>
+
   <div class="ov-main">
     {{ ov_trend('sv') }}
     <section class="ov-card ov-services">

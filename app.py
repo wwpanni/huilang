@@ -47,6 +47,7 @@ import subscriptions
 import disk_admin
 import login_retention
 import performance
+import vps_test
 
 
 def atomic_write_json(path, data, keep=5, chmod=None, chown=None):
@@ -173,6 +174,21 @@ def _server_addr():
     except Exception:
         pass
     return "127.0.0.1"
+
+
+def _home_ip_info():
+    """Public address information for the overview page (no network probe)."""
+    address = _server_addr().strip()
+    if address in ("127.0.0.1", "YOUR_SERVER_IP", "SERVER_IP"):
+        address = ""
+    try:
+        status = performance.ipv6_status()
+    except Exception:
+        status = {}
+    show_v6 = performance.settings().get("ipv6", True) is not False
+    addresses = list(status.get("addresses") or []) if show_v6 else []
+    return {"v4": address, "v6": addresses, "show_v6": show_v6}
+
 
 panel = Blueprint("panel", __name__, url_prefix=PANEL_PREFIX)
 
@@ -3326,6 +3342,15 @@ def _performance_ipv6_status():
         }
 
 
+def _vps_ipv6_allowed():
+    try:
+        if performance.settings().get("ipv6", True) is False:
+            return False
+        return bool(performance.ipv6_status().get("kernel_enabled"))
+    except Exception:
+        return False
+
+
 def is_real_node(inbound):
     return inbound.get("protocol", "").lower() not in EXCLUDED_PROTOCOLS
 
@@ -4819,6 +4844,7 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
             clients=clients,
             perf=_performance_form_state(),
             perf_ipv6=_performance_ipv6_status(),
+            ip_info=_home_ip_info(),
             tenants=_limit_view(), protocol_labels=TENANT_PROTOCOLS,
             limit_on=_limit_on(),
             allowlist_hint=(not os.path.exists(ALLOWLIST_HINT_FILE)),
@@ -4836,6 +4862,7 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
                                       nodes_json="[]", hy2_json="[]", clients=[], tenants=[],
                                       perf=_performance_form_state(),
                                       perf_ipv6=_performance_ipv6_status(),
+                                      ip_info=_home_ip_info(),
                                       panel_username=panel_username, version=panel_update.CURRENT,
                                       reality_sites=node_template.sites(NODE_TEMPLATE_PATH))
         return html, {"nodes": [], "hy2": []}
@@ -5043,6 +5070,51 @@ def admin_performance():
     if changed:
         message += '：' + '，'.join(changed)
     return _panel_state(message + '。')
+
+
+@panel.route('/vps/history', methods=['POST'])
+@admin_api
+def vps_history():
+    _admin_data()
+    return jsonify(ok=True, ipv6=_vps_ipv6_allowed(), **vps_test.history())
+
+
+@panel.route('/vps/line', methods=['POST'])
+@admin_api
+def vps_line():
+    data = _admin_data()
+    action = data.get('action', 'run')
+    if action == 'history':
+        return jsonify(ok=True, ipv6=_vps_ipv6_allowed(), line=vps_test.history('line'))
+    if action != 'run':
+        raise ValueError('无效的线路测试操作')
+    families = data.get('families', '4,6')
+    if not isinstance(families, str):
+        families = str(families)
+    result = vps_test.run_line(families, _vps_ipv6_allowed())
+    return jsonify(ok=True, result=result, line=vps_test.history('line'))
+
+
+@panel.route('/vps/speed', methods=['POST'])
+@admin_api
+def vps_speed():
+    data = _admin_data()
+    if data.get('action', 'run') != 'run':
+        raise ValueError('无效的测速操作')
+    family = str(data.get('family', '4'))
+    result = vps_test.run_speed(family, _vps_ipv6_allowed())
+    return jsonify(ok=True, result=result, speed=vps_test.history('speed'))
+
+
+@panel.route('/vps/unlock', methods=['POST'])
+@admin_api
+def vps_unlock():
+    data = _admin_data()
+    if data.get('action', 'run') != 'run':
+        raise ValueError('无效的 IP 解锁检测操作')
+    family = str(data.get('family', '4'))
+    result = vps_test.run_unlock(family, _vps_ipv6_allowed())
+    return jsonify(ok=True, result=result, unlock=vps_test.history('unlock'))
 
 
 @panel.route("/admin/add", methods=["POST"])

@@ -1735,3 +1735,362 @@ $('nodepool-form').onsubmit = async e => {
 $('nodepool-reset').onclick = () => {
   $('nodepool-input').value = nodePoolDefaults.join('\n');
 };
+
+// --- VPS diagnostics --------------------------------------------------------
+const vpsState = {
+  tab: 'line',
+  ipv6: true,
+  history: {line: [], speed: [], unlock: []},
+  latest: {line: null, speed: null, unlock: null},
+  busy: {line: false, speed: false, unlock: false},
+};
+function vpsTime(at) {
+  const value = Number(at);
+  if (!Number.isFinite(value) || value <= 0) return '—';
+  const date = new Date(value * 1000);
+  const p = n => String(n).padStart(2, '0');
+  return `${p(date.getMonth() + 1)}-${p(date.getDate())} ${p(date.getHours())}:${p(date.getMinutes())}`;
+}
+function vpsMbps(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number.toFixed(2) : '—';
+}
+function vpsBadge(text, tone) {
+  const badge = element('span', text || '—', 'vps-badge');
+  badge.dataset.tone = tone || 'muted';
+  return badge;
+}
+function vpsLevelTone(level) {
+  return {top: 'ok', good: 'ok', ordinary: 'warn', unknown: 'muted'}[level] || 'muted';
+}
+function vpsVerdictTone(code) {
+  return {optimized: 'ok', partial: 'warn', ordinary: 'bad', error: 'bad', unavailable: 'muted'}[code] || 'muted';
+}
+function vpsUnlockTone(status) {
+  return {yes: 'ok', no: 'bad', partial: 'warn', error: 'bad'}[status] || 'muted';
+}
+function vpsSetStatus(kind, text, error = false) {
+  const node = $('vps-' + kind + '-status');
+  if (!node) return;
+  node.textContent = text || '';
+  node.classList.toggle('warn', !!error);
+  node.classList.toggle('ok', !error && !!text && /完成/.test(text));
+}
+function vpsPlaceholder(box, text) {
+  box.replaceChildren(element('div', text, 'vps-placeholder'));
+}
+function vpsShowTab(tab) {
+  if (!['line', 'speed', 'unlock'].includes(tab)) tab = 'line';
+  vpsState.tab = tab;
+  for (const button of document.querySelectorAll('#vps-tabs [data-vps-tab]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.vpsTab === tab));
+  }
+  for (const name of ['line', 'speed', 'unlock']) {
+    const view = $('vps-' + name + '-view');
+    if (view) view.hidden = name !== tab;
+  }
+}
+function vpsApplyIpv6() {
+  const allowed = vpsState.ipv6;
+  const note = $('vps-ipv6-note');
+  if (note) {
+    note.textContent = allowed ? 'IPv6 已开启' : 'IPv6 开关已关闭，仅检测 IPv4';
+    note.classList.toggle('bad', !allowed);
+  }
+  const v6 = $('vps-line-v6');
+  if (v6) {
+    v6.disabled = !allowed;
+    if (!allowed) v6.checked = false;
+  }
+  for (const id of ['vps-speed-family', 'vps-unlock-family']) {
+    const select = $(id);
+    if (!select) continue;
+    const option = select.querySelector('option[value="6"]');
+    if (option) option.disabled = !allowed;
+    if (!allowed && select.value === '6') select.value = '4';
+  }
+}
+function renderVpsLine(result) {
+  const box = $('vps-line-result');
+  if (!box) return;
+  box.replaceChildren();
+  if (!result || !result.families) {
+    vpsPlaceholder(box, '点击「开始检测」获取上海方向电信、联通、移动三网线路。');
+    return;
+  }
+  for (const family of ['4', '6']) {
+    const data = result.families[family];
+    if (!data) continue;
+    const card = element('section', undefined, 'vps-family');
+    const head = element('div', undefined, 'vps-family-head');
+    const titleBox = element('div');
+    titleBox.style.display = 'flex'; titleBox.style.alignItems = 'center'; titleBox.style.gap = '9px';
+    titleBox.append(element('strong', 'IPv' + family + ' 回程线路'),
+      element('span', data.available === false ? '未检测' : '上海方向 · 电信 / 联通 / 移动', 'vps-family-meta'));
+    const verdict = data.verdict || {};
+    head.append(titleBox, vpsBadge(verdict.label || '未检测', vpsVerdictTone(verdict.code)));
+    card.append(head);
+    if (data.available === false || !Array.isArray(data.targets) || !data.targets.length) {
+      card.append(element('p', data.error || '未执行检测', 'vps-family-note warn'));
+      box.append(card);
+      continue;
+    }
+    const grid = element('div', undefined, 'vps-targets');
+    for (const row of data.targets) {
+      const item = element('div', undefined, 'vps-target');
+      const carrier = element('div', undefined, 'vps-carrier');
+      carrier.append(element('strong', row.carrier || '—'),
+        element('span', row.ip || row.target || '', 'vps-target-ip'));
+      const line = element('div', undefined, 'vps-target-line');
+      line.append(vpsBadge(row.line || '线路未识别', vpsLevelTone(row.level)));
+      if (Array.isArray(row.key_hops) && row.key_hops.length) {
+        const evidence = row.key_hops.slice(0, 2)
+          .map(hop => `${hop.ip}${hop.tag ? ' [' + hop.tag + ']' : ''}`).join(' · ');
+        line.append(element('span', '判断节点：' + evidence, 'vps-hops'));
+      }
+      if (row.error) line.append(element('span', row.error, 'vps-hops'));
+      const side = element('div', undefined, 'vps-target-side');
+      side.append(element('span', row.latency_ms == null ? '— ms' : row.latency_ms + ' ms', 'vps-latency'));
+      if (row.loss_percent != null) side.append(element('span', '丢包 ' + row.loss_percent + '%', 'vps-hops'));
+      item.append(carrier, line, side);
+      if (Array.isArray(row.hops) && row.hops.length) {
+        const route = element('details', undefined, 'vps-route');
+        route.style.gridColumn = '1 / -1';
+        route.append(element('summary', '查看路由详情'));
+        const lines = row.hops.map(hop => {
+          const asn = hop.asns && hop.asns.length ? '  AS' + hop.asns.join('/AS') : '';
+          return `${String(hop.ttl).padStart(2, ' ')}  ${hop.ip}${asn}${hop.ms == null ? '' : '  ' + hop.ms + ' ms'}`;
+        });
+        route.append(element('pre', lines.join('\n')));
+        item.append(route);
+      }
+      grid.append(item);
+    }
+    card.append(grid);
+    box.append(card);
+  }
+}
+function renderVpsLineHistory(rows) {
+  const box = $('vps-line-history');
+  if (!box) return;
+  box.replaceChildren();
+  if (!rows || !rows.length) {
+    vpsPlaceholder(box, '暂无历史记录');
+    return;
+  }
+  for (const row of rows) {
+    const item = element('div', undefined, 'vps-history-item');
+    item.append(element('span', vpsTime(row.at), 'vps-history-time'));
+    const body = element('div', undefined, 'vps-history-body');
+    for (const family of ['4', '6']) {
+      const data = row.families && row.families[family];
+      if (!data) continue;
+      body.append(element('b', 'IPv' + family));
+      body.append(vpsBadge((data.verdict && data.verdict.label) || '未检测',
+        vpsVerdictTone(data.verdict && data.verdict.code)));
+      if (data.available !== false && Array.isArray(data.targets)) {
+        for (const target of data.targets) {
+          body.append(element('span', `${target.carrier || ''} ${target.line || '未识别'}`.trim()));
+        }
+      }
+    }
+    item.append(body);
+    box.append(item);
+  }
+}
+function renderVpsSpeed(result) {
+  const box = $('vps-speed-result');
+  if (!box) return;
+  box.replaceChildren();
+  if (!result) {
+    vpsPlaceholder(box, '点击「开始测速」检测下载与上传速度。');
+    return;
+  }
+  const meta = element('div', `IPv${result.family} · ${vpsTime(result.at)} · ${result.node || 'Cloudflare Speed'}`, 'vps-family-meta');
+  box.append(meta);
+  const grid = element('div', undefined, 'vps-speed-grid');
+  for (const [key, label, tone] of [['download', '↓ 下载', 'ok'], ['upload', '↑ 上传', 'warn']]) {
+    const part = result[key];
+    const card = element('div', undefined, 'vps-speed-card');
+    card.append(element('span', label));
+    const strong = element('strong', part ? vpsMbps(part.mbps) : '—');
+    strong.append(element('small', 'Mbps'));
+    card.append(strong);
+    let note = '测速失败';
+    if (part) {
+      note = `传输 ${typeof fmtB === 'function' ? fmtB(part.bytes) : part.bytes + ' B'} · 用时 ${(part.time_ms / 1000).toFixed(1)} 秒`;
+      if (part.partial) note += ' · 达到超时上限';
+    }
+    card.append(element('em', note));
+    grid.append(card);
+  }
+  box.append(grid);
+  if (result.error) box.append(element('p', result.error, 'vps-family-note warn'));
+}
+function renderVpsSpeedHistory(rows) {
+  const box = $('vps-speed-history');
+  if (!box) return;
+  box.replaceChildren();
+  if (!rows || !rows.length) {
+    vpsPlaceholder(box, '暂无测速记录');
+    return;
+  }
+  for (const row of rows) {
+    const item = element('div', undefined, 'vps-history-item');
+    item.append(element('span', vpsTime(row.at), 'vps-history-time'));
+    const body = element('div', undefined, 'vps-history-body');
+    body.append(element('b', 'IPv' + row.family));
+    body.append(element('span', `↓ ${row.download ? vpsMbps(row.download.mbps) + ' Mbps' : '—'}`));
+    body.append(element('span', `↑ ${row.upload ? vpsMbps(row.upload.mbps) + ' Mbps' : '—'}`));
+    item.append(body);
+    box.append(item);
+  }
+}
+function renderVpsUnlock(result) {
+  const box = $('vps-unlock-result');
+  if (!box) return;
+  box.replaceChildren();
+  if (!result) {
+    vpsPlaceholder(box, '点击「开始检测」查看流媒体与 AI 服务的 IP 解锁情况。');
+    return;
+  }
+  box.append(element('div', `IPv${result.family} · ${vpsTime(result.at)}`, 'vps-family-meta'));
+  const grid = element('div', undefined, 'vps-unlock-grid');
+  for (const service of result.services || []) {
+    const card = element('div', undefined, 'vps-unlock-item');
+    const top = element('div', undefined, 'vps-unlock-top');
+    top.append(element('b', service.name || service.key || '—'),
+      vpsBadge(service.label || '未识别', vpsUnlockTone(service.status)));
+    card.append(top);
+    const meta = [];
+    if (service.region) meta.push('地区 ' + service.region);
+    if (service.note) meta.push(service.note);
+    if (meta.length) card.append(element('span', meta.join(' · '), 'vps-unlock-meta'));
+    grid.append(card);
+  }
+  box.append(grid);
+}
+function renderVpsUnlockHistory(rows) {
+  const box = $('vps-unlock-history');
+  if (!box) return;
+  box.replaceChildren();
+  if (!rows || !rows.length) {
+    vpsPlaceholder(box, '暂无解锁检测记录');
+    return;
+  }
+  for (const row of rows) {
+    const item = element('div', undefined, 'vps-history-item');
+    item.append(element('span', vpsTime(row.at), 'vps-history-time'));
+    const body = element('div', undefined, 'vps-history-body');
+    const services = row.services || [];
+    const yes = services.filter(s => s.status === 'yes').length;
+    const no = services.filter(s => s.status === 'no').length;
+    body.append(element('b', 'IPv' + row.family));
+    body.append(element('span', `解锁 ${yes} · 屏蔽 ${no} · 其他 ${Math.max(0, services.length - yes - no)}`));
+    item.append(body);
+    box.append(item);
+  }
+}
+async function loadVpsTests() {
+  if (!$('vps-test-panel')) return;
+  try {
+    const data = await adminRequest('vps/history', {});
+    vpsState.ipv6 = Boolean(data.ipv6);
+    vpsState.history = {
+      line: Array.isArray(data.line) ? data.line : [],
+      speed: Array.isArray(data.speed) ? data.speed : [],
+      unlock: Array.isArray(data.unlock) ? data.unlock : [],
+    };
+    vpsState.latest = {
+      line: vpsState.history.line[0] || null,
+      speed: vpsState.history.speed[0] || null,
+      unlock: vpsState.history.unlock[0] || null,
+    };
+    vpsApplyIpv6();
+    renderVpsLine(vpsState.latest.line);
+    renderVpsSpeed(vpsState.latest.speed);
+    renderVpsUnlock(vpsState.latest.unlock);
+    renderVpsLineHistory(vpsState.history.line);
+    renderVpsSpeedHistory(vpsState.history.speed);
+    renderVpsUnlockHistory(vpsState.history.unlock);
+    vpsShowTab(vpsState.tab);
+  } catch (error) {
+    vpsSetStatus('line', '读取历史失败：' + error.message, true);
+  }
+}
+async function runVpsLine() {
+  if (vpsState.busy.line) return;
+  const families = [];
+  if ($('vps-line-v4') && $('vps-line-v4').checked) families.push('4');
+  if ($('vps-line-v6') && $('vps-line-v6').checked) families.push('6');
+  if (!families.length) return vpsSetStatus('line', '请至少选择 IPv4 或 IPv6', true);
+  vpsState.busy.line = true;
+  const button = $('vps-line-run');
+  if (button) button.disabled = true;
+  vpsSetStatus('line', '正在检测回程线路，预计 10–20 秒…');
+  try {
+    const data = await adminRequest('vps/line', {action: 'run', families: families.join(',')});
+    vpsState.latest.line = data.result || null;
+    if (Array.isArray(data.line)) vpsState.history.line = data.line;
+    renderVpsLine(vpsState.latest.line);
+    renderVpsLineHistory(vpsState.history.line);
+    vpsSetStatus('line', '检测完成 · ' + vpsTime(vpsState.latest.line && vpsState.latest.line.at));
+  } catch (error) {
+    vpsSetStatus('line', '检测失败：' + error.message, true);
+    showToastErr(error.message);
+  } finally {
+    vpsState.busy.line = false;
+    if (button) button.disabled = false;
+  }
+}
+async function runVpsSpeed() {
+  if (vpsState.busy.speed) return;
+  const family = $('vps-speed-family') ? $('vps-speed-family').value : '4';
+  vpsState.busy.speed = true;
+  const button = $('vps-speed-run');
+  if (button) button.disabled = true;
+  vpsSetStatus('speed', '正在测速（下载 + 上传），预计 10–30 秒…');
+  try {
+    const data = await adminRequest('vps/speed', {action: 'run', family});
+    vpsState.latest.speed = data.result || null;
+    if (Array.isArray(data.speed)) vpsState.history.speed = data.speed;
+    renderVpsSpeed(vpsState.latest.speed);
+    renderVpsSpeedHistory(vpsState.history.speed);
+    vpsSetStatus('speed', '测速完成 · ' + vpsTime(vpsState.latest.speed && vpsState.latest.speed.at));
+  } catch (error) {
+    vpsSetStatus('speed', '测速失败：' + error.message, true);
+    showToastErr(error.message);
+  } finally {
+    vpsState.busy.speed = false;
+    if (button) button.disabled = false;
+  }
+}
+async function runVpsUnlock() {
+  if (vpsState.busy.unlock) return;
+  const family = $('vps-unlock-family') ? $('vps-unlock-family').value : '4';
+  vpsState.busy.unlock = true;
+  const button = $('vps-unlock-run');
+  if (button) button.disabled = true;
+  vpsSetStatus('unlock', '正在检测流媒体与 AI 服务，预计 10–20 秒…');
+  try {
+    const data = await adminRequest('vps/unlock', {action: 'run', family});
+    vpsState.latest.unlock = data.result || null;
+    if (Array.isArray(data.unlock)) vpsState.history.unlock = data.unlock;
+    renderVpsUnlock(vpsState.latest.unlock);
+    renderVpsUnlockHistory(vpsState.history.unlock);
+    vpsSetStatus('unlock', '检测完成 · ' + vpsTime(vpsState.latest.unlock && vpsState.latest.unlock.at));
+  } catch (error) {
+    vpsSetStatus('unlock', '检测失败：' + error.message, true);
+    showToastErr(error.message);
+  } finally {
+    vpsState.busy.unlock = false;
+    if (button) button.disabled = false;
+  }
+}
+document.addEventListener('click', event => {
+  const tab = event.target.closest('#vps-tabs [data-vps-tab]');
+  if (tab) return vpsShowTab(tab.dataset.vpsTab);
+  if (event.target.closest('#vps-line-run')) return runVpsLine();
+  if (event.target.closest('#vps-speed-run')) return runVpsSpeed();
+  if (event.target.closest('#vps-unlock-run')) return runVpsUnlock();
+});

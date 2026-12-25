@@ -193,13 +193,13 @@ html.dark :is(.ops-panel,#fw-panel) {
 }
 
 /* Traffic statistics settings */
-#traffic-settings-panel .panel-head { align-items:flex-start; }
-#traffic-settings-panel .settings-grid { padding:18px var(--ops-pad) 22px; }
-#traffic-settings-panel #performanceForm { grid-column:1 / -1; }
-#traffic-settings-panel .settings-card { padding:14px 18px 18px; }
-#traffic-settings-panel .settings-card > p:first-of-type { margin-bottom:16px; }
-#traffic-settings-panel .form-grid .hint { display:block; color:var(--muted); font-size:11.5px; line-height:1.5; margin-top:5px; }
-#traffic-settings-panel #performanceForm .hint { display:block; color:var(--muted); font-size:11.5px; line-height:1.5; margin:6px 0 0; }
+#traffic-settings-panel .panel-head, #performance-panel .panel-head { align-items:flex-start; }
+#traffic-settings-panel .settings-grid, #performance-panel .settings-grid { padding:18px var(--ops-pad) 22px; }
+#performance-panel #performanceForm { grid-column:1 / -1; }
+#traffic-settings-panel .settings-card, #performance-panel .settings-card { padding:14px 18px 18px; }
+#traffic-settings-panel .settings-card > p:first-of-type, #performance-panel .settings-card > p:first-of-type { margin-bottom:16px; }
+#traffic-settings-panel .form-grid .hint, #performance-panel .form-grid .hint { display:block; color:var(--muted); font-size:11.5px; line-height:1.5; margin-top:5px; }
+#performance-panel #performanceForm .hint { display:block; color:var(--muted); font-size:11.5px; line-height:1.5; margin:6px 0 0; }
 #traffic-settings-panel .settings-preview { color:var(--accent); background:var(--tint); border-radius:9px; padding:10px 12px; margin:14px 0 0; font-size:12.5px; line-height:1.6; }
 #traffic-settings-panel .ts-switch {
   display:flex; align-items:center; justify-content:space-between; gap:12px; cursor:pointer;
@@ -215,21 +215,21 @@ html.dark :is(.ops-panel,#fw-panel) {
 #traffic-settings-panel .ts-switch input:checked { background:var(--primary); }
 #traffic-settings-panel .ts-switch input:checked::before { transform:translateX(20px); }
 #traffic-settings-panel .ts-switch input:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
-#traffic-settings-panel .perf-field {
+#traffic-settings-panel .perf-field, #performance-panel .perf-field {
   margin:16px 0 0; padding-top:12px; border-top:1px solid var(--line);
 }
-#traffic-settings-panel .perf-field label {
+#traffic-settings-panel .perf-field label, #performance-panel .perf-field label {
   display:block; margin-bottom:8px; font-weight:550;
 }
-#traffic-settings-panel .perf-field select {
+#traffic-settings-panel .perf-field select, #performance-panel .perf-field select {
   width:100%; min-height:38px; padding:7px 10px; border:1px solid var(--line);
   border-radius:8px; background:var(--surface); color:var(--ink); font-size:13px;
 }
-#traffic-settings-panel .perf-field select:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
-#traffic-settings-panel .perf-detail {
+#traffic-settings-panel .perf-field select:focus-visible, #performance-panel .perf-field select:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+#traffic-settings-panel .perf-detail, #performance-panel .perf-detail {
   margin:5px 0 0; color:var(--muted); font-size:12px; line-height:1.6;
 }
-#traffic-settings-panel .perf-detail b { color:var(--ink); font-weight:600; }
+#traffic-settings-panel .perf-detail b, #performance-panel .perf-detail b { color:var(--ink); font-weight:600; }
 #traffic-settings-panel #tenant-totals-help { margin:0; }
 #traffic-settings-panel .ts-actions {
   display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin:16px 0 0;
@@ -361,4 +361,76 @@ html .console .fw-rule-modal .fw-modal-head h3 { margin:0 0 4px; font-size:18px;
   #fw-panel .fw-table tr td:nth-child(3) { max-width:5.5em; }
   .ops-quick .ops-actions button, .ops-quick #cert-actions button { flex:1 1 42%; }
   :is(.ops-panel,#fw-panel) .tab-strip button { padding-inline:4px; }
+}
+
+/* VPS diagnostics */
+.vps-panel .panel-head { align-items:flex-start; }
+.vps-ipv6-note { color:var(--muted); font-size:12px; }
+.vps-ipv6-note.bad { color:var(--warn); }
+.vps-body { padding:18px var(--ops-pad) 24px; display:grid; gap:18px; }
+.vps-view { display:grid; gap:16px; }
+.vps-toolbar { display:flex; align-items:flex-end; justify-content:space-between; gap:16px; flex-wrap:wrap; }
+.vps-toolbar > div:first-child { min-width:220px; flex:1 1 380px; }
+.vps-toolbar h3, .vps-history-head h3 { margin:0; font-size:15px; font-weight:650; letter-spacing:-.1px; }
+.vps-toolbar p { margin:6px 0 0; color:var(--muted); font-size:12.5px; line-height:1.65; }
+.vps-controls { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
+.vps-check { display:inline-flex; align-items:center; gap:6px; font-size:12.5px; color:var(--ink); }
+.vps-check input { width:15px; height:15px; accent-color:var(--accent); }
+.vps-select-label { display:flex; align-items:center; gap:7px; font-size:12.5px; color:var(--muted); }
+.vps-select-label select { min-height:34px; padding:5px 9px; border:1px solid var(--line); border-radius:8px; background:var(--surface); color:var(--ink); font-size:12.5px; }
+.vps-status { min-height:18px; color:var(--muted); font-size:12.5px; line-height:1.6; }
+.vps-status.warn { color:var(--warn); }
+.vps-status.ok { color:var(--ops-ok); }
+.vps-result { display:grid; gap:14px; }
+.vps-placeholder { padding:26px 16px; border:1px dashed var(--line); border-radius:13px; text-align:center; color:var(--muted); font-size:13px; line-height:1.7; }
+.vps-family { border:1px solid var(--line); border-radius:14px; overflow:hidden; background:var(--surface); box-shadow:0 2px 4px #0a294006; }
+.vps-family-head { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; padding:12px 15px; background:var(--wash); border-bottom:1px solid var(--line); }
+.vps-family-head strong { font-size:13.5px; }
+.vps-family-meta { color:var(--muted); font-size:12px; }
+.vps-targets { display:grid; }
+.vps-target { display:grid; grid-template-columns:minmax(130px,1.2fr) minmax(130px,1fr) auto; gap:10px 16px; align-items:center; padding:12px 15px; border-bottom:1px solid var(--line); }
+.vps-target:last-child { border-bottom:0; }
+.vps-carrier { display:flex; align-items:center; gap:8px; min-width:0; }
+.vps-carrier strong { font-size:13px; white-space:nowrap; }
+.vps-target small, .vps-hops { color:var(--muted); font-size:11.5px; line-height:1.5; overflow-wrap:anywhere; }
+.vps-target-ip { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:11.5px; color:var(--muted); }
+.vps-target-line { display:flex; flex-direction:column; gap:4px; min-width:0; }
+.vps-target-side { display:flex; align-items:center; justify-content:flex-end; gap:10px; flex-wrap:wrap; }
+.vps-latency { font-size:13px; font-weight:600; color:var(--ink); white-space:nowrap; }
+.vps-badge { display:inline-flex; align-items:center; gap:5px; padding:4px 9px; border-radius:999px; font-size:11.5px; font-weight:600; line-height:1.35; white-space:nowrap; background:var(--wash); color:var(--muted); }
+.vps-badge[data-tone=ok] { color:var(--ops-ok); background:var(--ops-ok-bg); }
+.vps-badge[data-tone=warn] { color:var(--warn); background:var(--ops-warn-bg); }
+.vps-badge[data-tone=bad] { color:var(--danger); background:var(--danger-bg); }
+.vps-badge[data-tone=muted] { color:var(--muted); background:var(--wash); }
+.vps-family-note { margin:0; padding:11px 15px; color:var(--muted); font-size:12px; line-height:1.6; }
+.vps-family-note.warn { color:var(--warn); background:var(--ops-warn-bg); }
+.vps-route { padding:0 15px 12px 15px; border-top:1px dashed var(--line); }
+.vps-route summary { cursor:pointer; padding:9px 0 0; color:var(--accent); font-size:12px; font-weight:550; }
+.vps-route pre { margin:8px 0 0; padding:10px 12px; border-radius:9px; background:var(--wash); color:var(--muted); font:11.5px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace; white-space:pre-wrap; overflow-wrap:anywhere; }
+.vps-history-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:4px; }
+.vps-history-head span { color:var(--muted); font-size:12px; }
+.vps-history { display:grid; gap:9px; }
+.vps-history-item { display:flex; gap:12px; align-items:flex-start; justify-content:space-between; flex-wrap:wrap; padding:11px 13px; border:1px solid var(--line); border-radius:11px; background:var(--surface); }
+.vps-history-time { color:var(--muted); font-size:11.5px; white-space:nowrap; padding-top:2px; }
+.vps-history-body { display:flex; flex-wrap:wrap; gap:7px 12px; align-items:center; flex:1 1 320px; min-width:0; font-size:12px; color:var(--muted); line-height:1.55; }
+.vps-history-body b { color:var(--ink); font-weight:600; }
+.vps-speed-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+.vps-speed-card { padding:18px 18px 16px; border:1px solid var(--line); border-radius:14px; background:var(--surface); box-shadow:0 2px 4px #0a294006; }
+.vps-speed-card span { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:12.5px; }
+.vps-speed-card strong { display:block; margin:9px 0 5px; font-size:clamp(26px,3.2vw,38px); line-height:1.1; font-weight:660; letter-spacing:-1px; }
+.vps-speed-card strong small { font-size:13px; font-weight:550; color:var(--muted); letter-spacing:0; margin-left:4px; }
+.vps-speed-card em { font-style:normal; color:var(--muted); font-size:11.5px; }
+.vps-unlock-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:11px; }
+.vps-unlock-item { display:flex; flex-direction:column; gap:8px; padding:13px 14px; border:1px solid var(--line); border-radius:12px; background:var(--surface); box-shadow:0 1px 2px #0a294006; }
+.vps-unlock-top { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.vps-unlock-top b { font-size:13px; overflow-wrap:anywhere; }
+.vps-unlock-meta { color:var(--muted); font-size:11.5px; line-height:1.5; }
+.vps-unlock-region { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; color:var(--ink); font-weight:600; }
+@media (max-width:720px) {
+  .vps-target { grid-template-columns:minmax(0,1fr) auto; }
+  .vps-target-line { grid-column:1 / -1; }
+  .vps-target-side { justify-content:flex-start; grid-column:1 / -1; }
+  .vps-speed-grid { grid-template-columns:1fr; }
+  .vps-controls { width:100%; }
+  .vps-controls .btn-sm { flex:1 1 auto; }
 }

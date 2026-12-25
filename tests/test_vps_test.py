@@ -297,12 +297,26 @@ traceroute to 240e:96c:6000:2100::cf, 18 hops max
             if 'cloudflare' in url:
                 body = 'ip=203.0.113.10\nloc=CN\n'
             elif 'ipinfo' in url:
-                body = json.dumps({'ip': '203.0.113.10', 'country': 'US',
-                                   'city': 'Los Angeles', 'region': 'California',
-                                   'org': 'AS64500 Example'})
-            else:
+                body = json.dumps({'data': {
+                    'ip': '203.0.113.10', 'country': 'US',
+                    'city': 'Los Angeles', 'region': 'California',
+                    'org': 'AS64500 Example',
+                    'asn': {'asn': 'AS64500', 'name': 'Example', 'type': 'hosting'},
+                    'privacy': {'vpn': False, 'proxy': True, 'hosting': True},
+                    'is_hosting': True, 'is_mobile': False,
+                    'timezone': 'America/Los_Angeles',
+                }})
+            elif 'ip.sb' in url:
                 body = json.dumps({'ip': '203.0.113.10', 'country_code': 'US',
                                    'isp': 'Example ISP'})
+            elif 'ipwho' in url:
+                body = json.dumps({'success': True, 'ip': '203.0.113.10',
+                                   'country_code': 'US', 'city': 'Los Angeles',
+                                   'connection': {'isp': 'Example ISP'}})
+            elif 'scamalytics' in url:
+                body = '<div>Fraud Score: 12</div>'
+            else:
+                raise AssertionError(url)
             return {'code': 200, 'url': url, 'body': body, 'error': ''}
 
         with patch.object(vps_test, '_http', side_effect=fake_http):
@@ -311,8 +325,11 @@ traceroute to 240e:96c:6000:2100::cf, 18 hops max
         self.assertEqual(identity['countries'], ['CN', 'US'])
         self.assertEqual(identity['verdict']['code'], 'partial-china')
         self.assertTrue(identity['china'])
+        self.assertEqual(identity['quality']['risk']['score'], 12)
+        self.assertEqual(identity['quality']['network_type'], '机房/IDC')
+        self.assertIn('代理', identity['quality']['privacy_flags'])
         self.assertEqual({source['key'] for source in identity['sources']},
-                         {'cloudflare', 'ipinfo', 'ip.sb'})
+                         {'cloudflare', 'ipinfo', 'ip.sb', 'ipwho'})
 
     def test_ipv6_requests_are_rejected_when_switch_is_off(self):
         with self.assertRaises(ValueError):

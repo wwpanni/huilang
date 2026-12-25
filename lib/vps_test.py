@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 
 MAIN = Path('/opt/huilang/main')
@@ -591,40 +592,84 @@ def _ip_source_cloudflare(family):
         key, sep, value = line.partition('=')
         if sep:
             fields[key.strip()] = value.strip()
-    item['ip'] = _ip_address(fields.get('ip'), family)
-    item['country'] = _ip_country(fields.get('loc'))
+    raw_ip = fields.get('ip')
+    item['ip'] = _ip_address(raw_ip, family)
+    if raw_ip and not item['ip']:
+        item['error'] = 'Cloudflare 出口地址不是 IPv%s' % ('6' if family == '6' else '4')
+        return item
+    item['country'] = _ip_country(fields.get('loc')) if item['ip'] else ''
     if not item['ip'] and not item['country']:
         item['error'] = 'Cloudflare 未返回地址或归属'
     return item
 
 
-def _ip_source_ipinfo(family):
-    response = _http(family, 'https://ipinfo.io/json', timeout=5)
-    data = _ip_json(response)
+def _ip_source_ipinfo(family, ip=None):
+    url = ('https://ipinfo.io/widget/demo/' + quote(ip, safe='')) if ip else 'https://ipinfo.io/json'
+    response = _http(family, url, timeout=6)
+    raw = _ip_json(response)
+    data = raw.get('data') if isinstance(raw.get('data'), dict) else raw
     item = {'key': 'ipinfo', 'name': 'ipinfo.io', 'ip': '', 'country': '',
-            'region': '', 'org': '', 'error': ''}
+            'region': '', 'org': '', 'error': '', 'quality': {}}
     if not data:
         item['error'] = response.get('error') or 'ipinfo.io 返回异常'
         return item
-    item['ip'] = _ip_address(data.get('ip'), family)
+    item['ip'] = _ip_address(data.get('ip') or ip, family)
     item['country'] = _ip_country(data.get('country'))
     item['region'] = ' · '.join(filter(None, (str(data.get('city') or '').strip(),
                                               str(data.get('region') or '').strip())))
-    item['org'] = str(data.get('org') or '').strip()
+    asn = data.get('asn') if isinstance(data.get('asn'), dict) else {}
+    company = data.get('company') if isinstance(data.get('company'), dict) else {}
+    privacy = data.get('privacy') if isinstance(data.get('privacy'), dict) else {}
+    item['org'] = str(data.get('org') or asn.get('name') or company.get('name') or '').strip()
+    privacy_flags = []
+    for key, label in (('vpn', 'VPN'), ('proxy', '代理'), ('tor', 'Tor'),
+                       ('relay', 'Relay'), ('hosting', '机房')):
+        if privacy.get(key) is True:
+            privacy_flags.append(label)
+    hosting = bool(data.get('is_hosting') or privacy.get('hosting'))
+    mobile = bool(data.get('is_mobile'))
+    asn_type = str(asn.get('type') or '')
+    company_type = str(company.get('type') or '')
+    if mobile:
+        network_type = '移动网络'
+    elif hosting or asn_type == 'hosting':
+        network_type = '机房/IDC'
+    elif asn_type == 'isp' or company_type == 'isp':
+        network_type = '家宽/ISP'
+    else:
+        network_type = asn_type or company_type
+    item['quality'] = {
+        'asn': str(asn.get('asn') or ''),
+        'org': item['org'],
+        'asn_type': asn_type,
+        'company_type': company_type,
+        'network_type': network_type,
+        'hosting': hosting,
+        'mobile': mobile,
+        'anonymous': bool(data.get('is_anonymous')),
+        'anycast': bool(data.get('is_anycast')),
+        'timezone': str(data.get('timezone') or ''),
+        'abuse_country': _ip_country((data.get('abuse') or {}).get('country')
+                                     if isinstance(data.get('abuse'), dict) else ''),
+        'privacy': {key: privacy.get(key) is True
+                    for key in ('vpn', 'proxy', 'tor', 'relay', 'hosting')},
+        'privacy_flags': privacy_flags,
+    }
     if not item['ip'] and not item['country']:
         item['error'] = 'ipinfo.io 未返回地址或归属'
     return item
 
 
-def _ip_source_ipsb(family):
-    response = _http(family, 'https://api.ip.sb/geoip', timeout=5)
+def _ip_source_ipsb(family, ip=None):
+    url = ('https://api.ip.sb/geoip/' + quote(ip, safe='')) if ip else 'https://api.ip.sb/geoip'
+    response = _http(family, url, timeout=6)
     data = _ip_json(response)
     item = {'key': 'ip.sb', 'name': 'ip.sb', 'ip': '', 'country': '',
             'region': '', 'org': '', 'error': ''}
     if not data:
         item['error'] = response.get('error') or 'ip.sb 返回异常'
         return item
-    item['ip'] = _ip_address(data.get('ip'), family)
+    item['ip'] = _ip_address(data.get('ip') or ip, family)
     item['country'] = _ip_country(data.get('country_code'))
     item['region'] = ' · '.join(filter(None, (str(data.get('city') or '').strip(),
                                               str(data.get('region') or '').strip())))
@@ -632,6 +677,41 @@ def _ip_source_ipsb(family):
     if not item['ip'] and not item['country']:
         item['error'] = 'ip.sb 未返回地址或归属'
     return item
+
+
+def _ip_source_ipwho(family, ip=None):
+    url = ('https://ipwho.is/' + quote(ip, safe='')) if ip else 'https://ipwho.is/'
+    response = _http(family, url, timeout=6)
+    data = _ip_json(response)
+    item = {'key': 'ipwho', 'name': 'ipwho.is', 'ip': '', 'country': '',
+            'region': '', 'org': '', 'error': ''}
+    if not data or data.get('success') is False:
+        item['error'] = response.get('error') or 'ipwho.is 返回异常'
+        return item
+    item['ip'] = _ip_address(data.get('ip') or ip, family)
+    item['country'] = _ip_country(data.get('country_code'))
+    item['region'] = ' · '.join(filter(None, (str(data.get('city') or '').strip(),
+                                              str(data.get('region') or '').strip())))
+    connection = data.get('connection') if isinstance(data.get('connection'), dict) else {}
+    item['org'] = str(connection.get('isp') or connection.get('org') or '').strip()
+    if not item['ip'] and not item['country']:
+        item['error'] = 'ipwho.is 未返回地址或归属'
+    return item
+
+
+def _ip_risk_scamalytics(family, ip):
+    if not ip:
+        return {}
+    try:
+        response = _http(family, 'https://scamalytics.com/ip/' + quote(ip, safe=''), timeout=6)
+    except Exception:
+        return {}
+    match = re.search(r'Fraud Score:\s*(\d{1,3})', response.get('body') or '')
+    if not match:
+        return {}
+    score = min(100, int(match.group(1)))
+    level = '低风险' if score < 20 else '中风险' if score < 50 else '高风险'
+    return {'source': 'Scamalytics', 'score': score, 'level': level}
 
 
 def _ip_identity_result(sources):
@@ -687,6 +767,10 @@ def _ip_identity_result(sources):
         notes.append('多个来源的出口地址和归属国家一致；原生判定不代表住宅 IP')
     elif code == 'error':
         notes.append('所有地理来源均不可用，请检查服务器网络或稍后重试')
+    info = next((source for source in rows
+                 if source.get('key') == 'ipinfo'
+                 and isinstance(source.get('quality'), dict)), None)
+    quality = dict(info.get('quality') or {}) if info else {}
     return {
         'address': primary.get('ip', ''),
         'addresses': addresses,
@@ -697,31 +781,70 @@ def _ip_identity_result(sources):
         'china': 'CN' in countries,
         'verdict': {'code': code, 'label': label},
         'note': '；'.join(notes),
+        'quality': quality,
         'sources': rows,
     }
 
 
 def _unlock_ip_identity(family):
     family = _family(family)
+    cloudflare = _ip_source_cloudflare(family)
+    ip = cloudflare.get('ip') or ''
+    if not ip:
+        for probe in (_ip_source_ipinfo, _ip_source_ipsb, _ip_source_ipwho):
+            try:
+                item = probe(family)
+            except Exception:
+                continue
+            if item.get('ip'):
+                ip = item['ip']
+                break
+
     probes = (
-        ('cloudflare', 'Cloudflare', _ip_source_cloudflare),
-        ('ipinfo', 'ipinfo.io', _ip_source_ipinfo),
-        ('ip.sb', 'ip.sb', _ip_source_ipsb),
+        ('ipinfo', 'ipinfo.io', lambda: _ip_source_ipinfo(family, ip)),
+        ('ip.sb', 'ip.sb', lambda: _ip_source_ipsb(family, ip)),
+        ('ipwho', 'ipwho.is', lambda: _ip_source_ipwho(family, ip)),
+        ('risk', 'Scamalytics', lambda: _ip_risk_scamalytics(family, ip)),
     )
     results = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-        pending = {}
-        for key, name, probe in probes:
-            future = pool.submit(probe, family)
-            pending[future] = (key, name)
-        for future in concurrent.futures.as_completed(pending):
-            key, name = pending[future]
+    if ip:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            pending = {}
+            for key, name, probe in probes:
+                future = pool.submit(probe)
+                pending[future] = (key, name)
+            for future in concurrent.futures.as_completed(pending):
+                key, name = pending[future]
+                try:
+                    results[key] = future.result()
+                except Exception:
+                    results[key] = {'key': key, 'name': name, 'ip': '', 'country': '',
+                                    'region': '', 'org': '', 'error': '检测任务失败'}
+    else:
+        # The egress IP could not be confirmed; query caller-IP endpoints as a
+        # last resort, but never mix those addresses into a single-IP verdict.
+        for key, name, probe in (
+            ('ipinfo', 'ipinfo.io', lambda: _ip_source_ipinfo(family)),
+            ('ip.sb', 'ip.sb', lambda: _ip_source_ipsb(family)),
+            ('ipwho', 'ipwho.is', lambda: _ip_source_ipwho(family)),
+        ):
             try:
-                results[key] = future.result()
+                results[key] = probe()
             except Exception:
                 results[key] = {'key': key, 'name': name, 'ip': '', 'country': '',
                                 'region': '', 'org': '', 'error': '检测任务失败'}
-    return _ip_identity_result([results[key] for key, _name, _probe in probes])
+
+    sources = [cloudflare]
+    for key, name in (('ipinfo', 'ipinfo.io'), ('ip.sb', 'ip.sb'), ('ipwho', 'ipwho.is')):
+        sources.append(results.get(key) or {
+            'key': key, 'name': name, 'ip': '', 'country': '',
+            'region': '', 'org': '', 'error': '检测任务失败',
+        })
+    identity = _ip_identity_result(sources)
+    risk = results.get('risk') if isinstance(results.get('risk'), dict) else {}
+    if risk and ip:
+        identity.setdefault('quality', {})['risk'] = risk
+    return identity
 
 
 def _unlock_native_label(region, local_country):
@@ -914,6 +1037,31 @@ def _unlock_reddit(family):
     return _service('reddit', 'Reddit', 'unknown', region)
 
 
+def _unlock_tiktok(family):
+    page = _http(family, 'https://www.tiktok.com/', timeout=7)
+    body = page['body']
+    if not body:
+        return _service('tiktok', 'TikTok', 'error', note=page['error'])
+    region = ''
+    for pattern in (
+        r'"region"\s*:\s*"([A-Za-z]{2})"',
+        r'"regionCode"\s*:\s*"([A-Za-z]{2})"',
+        r'countryCode["\']?\s*[:=]\s*["\']([A-Za-z]{2})',
+    ):
+        match = re.search(pattern, body)
+        if match:
+            region = match.group(1).upper()
+            break
+    lowered = body.lower()
+    if page['code'] in (403, 451) or 'not available in your region' in lowered:
+        return _service('tiktok', 'TikTok', 'no', region)
+    if region:
+        return _service('tiktok', 'TikTok', 'yes', region)
+    if page['code'] == 200:
+        return _service('tiktok', 'TikTok', 'yes')
+    return _service('tiktok', 'TikTok', 'unknown', region)
+
+
 def _unlock_gemini(family):
     page = _http(
         family, 'https://gemini.google.com/app',
@@ -943,6 +1091,7 @@ UNLOCK_SERVICES = (
     ('grok', 'Grok', _unlock_grok),
     ('gemini', 'Gemini', _unlock_gemini),
     ('reddit', 'Reddit', _unlock_reddit),
+    ('tiktok', 'TikTok', _unlock_tiktok),
 )
 
 

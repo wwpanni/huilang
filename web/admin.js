@@ -1791,6 +1791,22 @@ function vpsIpIdentityCard(identity) {
   }
   card.append(line);
   if (identity.note) card.append(element('p', identity.note, 'vps-ipcheck-note'));
+  const quality = identity.quality || {};
+  const qualityBits = [];
+  if (quality.asn || quality.org) {
+    qualityBits.push([quality.asn, quality.org].filter(Boolean).join(' '));
+  }
+  if (quality.network_type) qualityBits.push('类型 ' + quality.network_type);
+  if (quality.risk && quality.risk.score != null) {
+    qualityBits.push('风险 ' + (quality.risk.source || '') + ' ' +
+      quality.risk.score + (quality.risk.level ? '（' + quality.risk.level + '）' : ''));
+  }
+  if (Array.isArray(quality.privacy_flags) && quality.privacy_flags.length) {
+    qualityBits.push('标记 ' + quality.privacy_flags.join('/'));
+  }
+  if (qualityBits.length) {
+    card.append(element('div', qualityBits.join(' · '), 'vps-ipquality'));
+  }
   const sources = Array.isArray(identity.sources) ? identity.sources : [];
   if (sources.length) {
     const grid = element('div', undefined, 'vps-ipcheck-sources');

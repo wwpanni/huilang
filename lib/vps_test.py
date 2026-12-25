@@ -208,15 +208,15 @@ def _classify(isp, tags, *, backbone_163=None):
         if '163' in tags:
             return '电信 163', 'ordinary'
     elif isp == 'unicom':
-        if '4837' in tags:
-            return '联通 4837', 'ordinary'
         if 'CN2' in tags:
             return 'CN2 转联通', 'good'
+        if '4837' in tags:
+            return '联通 4837', 'ordinary'
     elif isp == 'mobile':
-        if 'CMNET' in tags:
-            return '移动 CMNET', 'ordinary'
         if 'CN2' in tags:
             return 'CN2 转移动', 'good'
+        if 'CMNET' in tags:
+            return '移动 CMNET', 'ordinary'
     return '线路未识别', 'unknown'
 
 
@@ -263,7 +263,11 @@ def _probe_target(family, target):
         tags = set()
         for hop in hops:
             tags.update(_hop_tags(hop))
-        backbone_163 = any(str(hop.get('ip', '')).startswith('202.97.') for hop in hops)
+        backbone_163 = any(
+            str(hop.get('ip', '')).startswith('202.97.')
+            or (family == '6' and 4134 in (hop.get('asns') or []))
+            for hop in hops
+        )
         line, level = _classify(target['key'], tags, backbone_163=backbone_163)
         reached = any(hop.get('ip') == ip for hop in hops)
         status = 'ok' if reached else ('partial' if hops else 'error')
@@ -745,6 +749,13 @@ def _unlock_netflix(family):
         return _service('netflix', 'Netflix', 'error', note=first['error'])
     url_match = re.search(r'netflix\.com/([a-z]{2})/', first['url'] or second['url'])
     region = url_match.group(1).upper() if url_match else ''
+    if not region:
+        body = first['body'] or second['body']
+        locale = re.search(r'property="og:locale"\s+content="[A-Za-z]{2}[-_]([A-Za-z]{2})"', body)
+        if not locale:
+            locale = re.search(r'"browserLocale"\s*:\s*"[a-z]{2}[-_]([A-Z]{2})"', body)
+        if locale:
+            region = locale.group(1).upper()
     oh_first = 'Oh no!' in first['body']
     oh_second = 'Oh no!' in second['body']
     if first['body'] and second['body']:
@@ -789,6 +800,8 @@ def _unlock_prime(family):
     if 'servicerestricted' in url or 'unavailable' in url:
         return _service('prime', 'Prime Video', 'no')
     match = re.search(r'"currentTerritory"\s*:\s*"([A-Z]{2})"', body)
+    if not match:
+        match = re.search(r'"recordTerritory"\s*:\s*"([A-Z]{2})"', body)
     if match:
         return _service('prime', 'Prime Video', 'yes', match.group(1))
     return _service('prime', 'Prime Video', 'no')
@@ -805,6 +818,13 @@ def _unlock_disney(family):
     if page['code'] == 200:
         match = re.search(r'disneyplus\.com/([a-z]{2})-([a-z]{2})', url)
         region = match.group(2).upper() if match else ''
+        if not region:
+            for pattern in (r'"location"\s*:\s*"([A-Za-z]{2})"',
+                            r'"countryCode"\s*:\s*"([A-Za-z]{2})"'):
+                found = re.search(pattern, body)
+                if found:
+                    region = found.group(1).upper()
+                    break
         return _service('disney', 'Disney+', 'yes', region)
     return _service('disney', 'Disney+', 'unknown')
 
@@ -871,6 +891,8 @@ def _unlock_reddit(family):
         return _service('reddit', 'Reddit', 'error', note=page['error'])
     region = ''
     match = re.search(r'country="([A-Za-z]{2})"', page['body'])
+    if not match:
+        match = re.search(r'"country(?:Code)?"\s*:\s*"([A-Za-z]{2})"', page['body'])
     if match:
         region = match.group(1).upper()
     if page['code'] == 200:
@@ -940,8 +962,23 @@ def run_unlock(family='4', ipv6_allowed=True):
         local_country = ip_identity.get('country') or next(
             iter(ip_identity.get('countries') or []), '')
         for service in services:
-            native, native_label = _unlock_native_label(
-                service.get('region'), local_country)
+            region = _ip_country(service.get('region')) or service.get('region') or ''
+            region_source = 'service' if region else ''
+            if not region and local_country and service.get('status') != 'error':
+                region = local_country
+                region_source = 'local'
+            service['region'] = region
+            service['region_source'] = region_source
+            if service.get('status') == 'error':
+                native, native_label = None, ''
+            elif service.get('status') in ('yes', 'partial'):
+                native, native_label = _unlock_native_label(region, local_country)
+            elif region == 'CN':
+                native, native_label = False, '被识别为中国'
+            elif local_country == 'CN':
+                native, native_label = False, '本机被识别为中国'
+            else:
+                native, native_label = None, ''
             service['native'] = native
             service['native_label'] = native_label
         result = {

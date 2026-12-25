@@ -2036,7 +2036,10 @@ function renderVpsUnlock(result, target) {
     card.append(top);
     const meta = [];
     if (service.native_label) meta.push(service.native_label);
-    if (service.region) meta.push('地区 ' + service.region);
+    if (service.region) {
+      meta.push('地区 ' + service.region +
+        (service.region_source === 'local' ? '（本机归属）' : ''));
+    }
     if (service.note) meta.push(service.note);
     if (meta.length) {
       const metaEl = element('span', meta.join(' · '), 'vps-unlock-meta');

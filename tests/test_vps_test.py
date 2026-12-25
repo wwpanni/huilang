@@ -61,7 +61,11 @@ traceroute to 240e:96c:6000:2100::cf, 18 hops max
         self.assertEqual(vps_test._classify('telecom', {'CN2', '163'}, backbone_163=True),
                          ('电信 CN2 GT', 'good'))
         self.assertEqual(vps_test._classify('unicom', {'9929'}), ('联通 9929', 'top'))
+        self.assertEqual(vps_test._classify('unicom', {'CN2', '4837'}),
+                         ('CN2 转联通', 'good'))
         self.assertEqual(vps_test._classify('mobile', {'CMIN2'}), ('移动 CMIN2', 'top'))
+        self.assertEqual(vps_test._classify('mobile', {'CN2', 'CMNET'}),
+                         ('CN2 转移动', 'good'))
         rows = [self.target_result('4', target) for target in vps_test.TARGETS]
         self.assertEqual(vps_test._verdict(rows)['label'], '三网优化')
         rows[2]['level'] = 'ordinary'
@@ -95,6 +99,33 @@ traceroute to 240e:96c:6000:2100::cf, 18 hops max
             ' 3  59.43.1.1 [AS4809]  20.0 ms\n'
             ' 4  61.152.25.117 [AS4812]  30.0 ms\n'
             ' 5  101.94.166.1 [AS4812]  31.0 ms\n'
+        )
+        self.assertEqual(gt['line'], '电信 CN2 GT')
+        self.assertEqual(gt['level'], 'good')
+
+    def test_ipv6_probe_distinguishes_cn2_gia_from_gt(self):
+        target = next(row for row in vps_test.TARGETS if row['key'] == 'telecom')
+
+        def probe(trace):
+            with patch.object(vps_test, '_candidate_ips', return_value=[target['ip6']]), \
+                 patch.object(vps_test, '_run', side_effect=[
+                     (0, trace, ''), (0, '', ''),
+                 ]):
+                return vps_test._probe_target('6', target)
+
+        gia = probe(
+            'traceroute to 240e:96c:6000:2100::cf (240e:96c:6000:2100::cf), 18 hops max\n'
+            ' 1  2408:8000::1 [AS4809]  20.0 ms\n'
+            ' 2  240e:96c::1 [AS4812]  30.0 ms\n'
+            ' 3  240e:96c:6000:2100::cf [AS4812]  31.0 ms\n'
+        )
+        self.assertEqual(gia['line'], '电信 CN2 GIA')
+        self.assertEqual(gia['level'], 'top')
+        gt = probe(
+            'traceroute to 240e:96c:6000:2100::cf (240e:96c:6000:2100::cf), 18 hops max\n'
+            ' 1  2408:8000::1 [AS4809]  20.0 ms\n'
+            ' 2  240e:8000::1 [AS4134]  25.0 ms\n'
+            ' 3  240e:96c:6000:2100::cf [AS4812]  31.0 ms\n'
         )
         self.assertEqual(gt['line'], '电信 CN2 GT')
         self.assertEqual(gt['level'], 'good')
@@ -170,6 +201,32 @@ traceroute to 240e:96c:6000:2100::cf, 18 hops max
         self.assertEqual(vps_test.history('unlock'), [])
         with self.assertRaises(ValueError):
             vps_test.clear_history('bad')
+
+    def test_unlock_region_fallback_and_native_status(self):
+        def check(key, status, region=''):
+            return lambda _family: vps_test._service(key, key, status, region)
+
+        services = (
+            ('yes', 'Yes', check('yes', 'yes')),
+            ('no', 'No', check('no', 'no')),
+            ('cn', 'CN', check('cn', 'no', 'CN')),
+            ('jp', 'JP', check('jp', 'yes', 'JP')),
+        )
+        with patch.object(vps_test, 'UNLOCK_SERVICES', services), \
+             patch.object(vps_test, '_unlock_ip_identity', return_value={
+                 'address': '203.0.113.10', 'country': 'US', 'countries': ['US'],
+                 'verdict': {'code': 'native', 'label': '原生'}, 'sources': [],
+             }):
+            result = vps_test.run_unlock('4')
+        by = {service['key']: service for service in result['services']}
+        self.assertEqual(by['yes']['region'], 'US')
+        self.assertEqual(by['yes']['region_source'], 'local')
+        self.assertEqual(by['yes']['native_label'], '原生')
+        self.assertEqual(by['no']['region'], 'US')
+        self.assertEqual(by['no']['region_source'], 'local')
+        self.assertEqual(by['no']['native_label'], '')
+        self.assertEqual(by['cn']['native_label'], '被识别为中国')
+        self.assertEqual(by['jp']['native_label'], '地区不一致')
 
     def test_ip_identity_classifies_native_china_and_broadcast(self):
         def source(key, country, ip='203.0.113.10'):

@@ -257,6 +257,27 @@ class MenuTests(unittest.TestCase):
 
 
 class InstallFragments(unittest.TestCase):
+    def test_uninstall_removes_command_node_stack_and_huilang_files(self):
+        text = (ROOT / 'install.sh').read_text()
+        start = text.index('if [ "$1" = "uninstall" ]; then\n    echo -e')
+        section = text[start:text.index('\nfi\n\n# Optional version', start)]
+        for needle in (
+            'rm -f /usr/local/bin/huilang',
+            'rm -rf /opt/huilang',
+            'rm -rf /usr/local/etc/xray /etc/hysteria /usr/local/share/xray',
+            'rm -f /usr/local/bin/xray /usr/local/bin/hysteria',
+            'rm -f /etc/sysctl.d/99-huilang-performance.conf /etc/sysctl.d/99-huilang-ipv6.conf',
+            '/etc/systemd/journald.conf.d/99-huilang-retention.conf',
+            'rm -rf /var/lib/huilang-firewall /var/log/huilang',
+            'rm -rf /var/lib/huilang-geo',
+            'rm -rf /run/huilang-meter',
+            'rm -f /run/huilang-*',
+            'performance.apply_ipv6(True)',
+            'performance.apply_bbr(False)',
+        ):
+            self.assertIn(needle, section)
+        self.assertNotIn('binaries left in place', section)
+
     def test_uninstall_confirmation_only(self):
         # Extract only the prompt, ending before any locks, commands or removal.
         text = (ROOT / 'install.sh').read_text()

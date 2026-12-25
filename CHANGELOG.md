@@ -1,5 +1,9 @@
 # 更新日志
 
+## v2.0.23 · 2026-12-25
+
+- **卸载彻底清理**：`huilang uninstall` / 菜单 `5` / `install.sh uninstall` 现在会同时移除 `huilang` 终端命令、`/opt/huilang` 全部数据、Xray/Hysteria 配置与二进制、系统性能与防火墙配置、防火墙快照、GOGC drop-in、日志和运行时文件；卸载前会恢复 IPv6/BBR 运行时设置并清理 HuiLang 跟踪的 UFW 节点规则。UFW、Fail2ban 等系统软件包和系统账号保留。
+
 ## v2.0.22 · 2026-12-25
 
 - **SSH 菜单新增清空防火墙黑名单**：`huilang` 菜单新增选项 `6`，列出 UFW 入站 DENY/REJECT 黑名单规则，确认后逐条删除并触发防火墙快照保存；不会清理 Fail2ban 的独立封禁记录。

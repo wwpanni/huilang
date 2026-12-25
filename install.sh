@@ -22,7 +22,7 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 if [ "$1" = uninstall ]; then
-    echo '警告：卸载会停止服务、删除主面板目录和租户数据，不可撤销。更新版本不需要卸载。'
+    echo '警告：卸载会停止服务，删除 HuiLang 面板、租户和节点数据、Xray/Hysteria 配置与二进制、性能/防火墙配置及 huilang 命令，不可撤销。更新版本不需要卸载。'
     if [ ! -t 0 ] || ! read -r -p '确认已备份并卸载 HuiLang？输入大写 UNINSTALL 继续，其他输入取消：' answer || [ "$answer" != UNINSTALL ]; then
         echo '已取消卸载。'
         exit 1
@@ -60,11 +60,7 @@ if [ "$1" = "uninstall" ]; then
     systemctl disable --now huilang-geo.timer >/dev/null 2>&1 || true
     systemctl stop huilang-geo.service >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/huilang-geo.{service,timer}
-    if [ ! -L /var/lib/huilang-geo ]; then
-        rm -f /var/lib/huilang-geo/dbip-city-lite.mmdb
-        rm -f /var/lib/huilang-geo/ip2region_v{4,6}.xdb
-        rmdir /var/lib/huilang-geo 2>/dev/null || true
-    fi
+    rm -rf /var/lib/huilang-geo
     rm -f /etc/systemd/system/huilang-maintenance.{service,timer}
     rm -f /etc/systemd/system/huilang-tasks.{service,timer}
     rm -f /etc/systemd/system/huilang-update.service
@@ -82,13 +78,72 @@ if [ "$1" = "uninstall" ]; then
     mapfile -t instances < <(systemctl list-unit-files 'huilang-hysteria@*' 'huilang-limit-xray@*' 'huilang-limit-hysteria@*' --state=enabled,enabled-runtime --no-legend --plain | awk '{print $1}')
     if (( ${#instances[@]} )); then systemctl disable --now "${instances[@]}"; fi
     systemctl stop 'huilang-hysteria@*.service' 'huilang-limit-xray@*.service' 'huilang-limit-hysteria@*.service' || true
-    rm -f /usr/local/libexec/huilang/{firewall,huilang-limit-helper,node_firewall,nft_meter}.py /usr/local/libexec/huilang/apply-cert.sh /run/huilang-firewall.ready
-    rm -f /etc/systemd/system/{xray,huilang-main,huilang-hysteria@,huilang-limit,huilang-limit-xray,huilang-limit-xray@,huilang-limit-hysteria@,huilang-limit-helper,huilang-limit-firewall}.service
+    if [ -f /opt/huilang/main/node_firewall.py ]; then
+        python3 -I - <<'FW_CLEAN' || echo '[!] 节点防火墙规则未完全清理，请核对 UFW。'
+import sys
+from pathlib import Path
+sys.path.insert(0, '/opt/huilang/main')
+try:
+    import node_firewall
+except Exception as exc:
+    print('警告：无法加载节点防火墙模块：%s' % exc)
+    raise SystemExit(0)
+for name, tenant in (('/opt/huilang/main/ufw_ports.json', False),
+                     ('/opt/huilang/limit/data/ufw_ports.json', True)):
+    path = Path(name)
+    if not path.is_file():
+        continue
+    try:
+        def apply(action, port, proto, comment, _tenant=tenant):
+            return node_firewall.change(action, port, proto, comment, tenant=_tenant)
+        with node_firewall.lock():
+            node_firewall.reconcile(path, {}, apply)
+    except Exception as exc:
+        print('警告：清理 %s 记录的 UFW 规则失败：%s' % (name, exc))
+FW_CLEAN
+    fi
+    if [ -f /opt/huilang/main/performance.py ]; then
+        python3 -I - <<'PERF_CLEAN' || echo '[!] 性能设置未完全恢复，请重启后核对 IPv6/BBR。'
+import sys
+sys.path.insert(0, '/opt/huilang/main')
+try:
+    import performance
+except Exception as exc:
+    print('警告：无法加载性能模块：%s' % exc)
+    raise SystemExit(0)
+try:
+    snapshot = getattr(performance, 'IPV6_STATE', None)
+    if performance.SYSCTL_IPV6_FILE.exists() or (snapshot is not None and snapshot.exists()):
+        performance.apply_ipv6(True)
+except Exception as exc:
+    print('警告：恢复 IPv6 失败：%s' % exc)
+try:
+    if performance.SYSCTL_FILE.exists():
+        performance.apply_bbr(False)
+except Exception as exc:
+    print('警告：恢复 BBR 失败：%s' % exc)
+PERF_CLEAN
+    fi
+    rm -rf /usr/local/libexec/huilang
+    rm -f /etc/systemd/system/xray.service.d/10-huilang-gogc.conf \
+        /etc/systemd/system/huilang-hysteria@.service.d/10-huilang-gogc.conf \
+        /etc/systemd/system/huilang-limit-xray@.service.d/10-huilang-gogc.conf \
+        /etc/systemd/system/huilang-limit-hysteria@.service.d/10-huilang-gogc.conf
+    rmdir /etc/systemd/system/xray.service.d /etc/systemd/system/huilang-hysteria@.service.d \
+        /etc/systemd/system/huilang-limit-xray@.service.d /etc/systemd/system/huilang-limit-hysteria@.service.d 2>/dev/null || true
+    rm -f /etc/systemd/system/{xray,xray@,huilang-main,huilang-hysteria@,huilang-limit,huilang-limit-xray,huilang-limit-xray@,huilang-limit-hysteria@,huilang-limit-helper,huilang-limit-firewall}.service
     systemctl daemon-reload >/dev/null 2>&1 || true
-    rm -rf /opt/huilang/main /opt/huilang/limit
-    rm -f /opt/huilang/billing.json /opt/huilang/speed-settings.json
+    rm -f /etc/systemd/journald.conf.d/99-huilang-retention.conf
+    rm -f /etc/sysctl.d/99-huilang-performance.conf /etc/sysctl.d/99-huilang-ipv6.conf
+    rm -rf /usr/local/etc/xray /etc/hysteria /usr/local/share/xray
+    rm -f /usr/local/bin/xray /usr/local/bin/hysteria
+    rm -rf /var/lib/huilang-firewall /var/log/huilang
+    rm -rf /opt/huilang
     rm -f /usr/local/bin/huilang
-    echo -e "${GREEN}[*] Removed panel files. (xray/hysteria binaries left in place.)${NC}"
+    rm -rf /run/huilang-meter
+    rm -f /run/huilang-*
+    echo -e "${GREEN}[*] HuiLang 已彻底卸载（包括面板/节点数据、Xray/Hysteria 配置与二进制、防火墙快照和 huilang 命令）。${NC}"
+    echo -e "${GREEN}[*] 未卸载 UFW、Fail2ban 等系统软件包及系统账号。${NC}"
     exit 0
 fi
 

@@ -63,7 +63,7 @@ huilang update
 
 ### 一键卸载
 
-> **会删除面板和租户数据。** 请先备份，更新时不要执行此命令。
+> **会删除 HuiLang 全部数据：面板与租户数据、节点配置、Xray/Hysteria 配置与二进制、性能与防火墙配置、防火墙快照以及 `huilang` 终端命令。** 不会卸载 UFW、Fail2ban 等系统软件包或系统账号。请先备份，更新时不要执行此命令。
 
 ```bash
 huilang uninstall

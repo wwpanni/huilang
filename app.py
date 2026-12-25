@@ -607,10 +607,10 @@ USER_PANEL_HTML = METER_HTML + r"""  <div class="panel" id="clients-panel">
     </div>
     {% if clients %}
     <table>
-      <thead><tr><th>用户</th><th>绑定节点</th><th>流量</th><th>状态</th><th>操作</th></tr></thead>
+      <thead><tr><th>用户</th><th>绑定节点</th><th>流量</th><th>配额 / 有效期</th><th>状态</th><th>操作</th></tr></thead>
       <tbody>
       {% for c in clients %}
-      <tr class="{{ 'paused' if c.status == 'paused' else '' }}" data-cid="{{ c.id }}" data-type="user" data-admin="{{ '1' if c.is_admin else '' }}">
+      <tr class="{{ 'paused' if c.status != 'running' else '' }}" data-cid="{{ c.id }}" data-type="user" data-admin="{{ '1' if c.is_admin else '' }}">
         <td><span class="mono">{{ c.label }}</span></td>
         <td data-label="绑定节点">
           <div class="node-chips">
@@ -622,23 +622,41 @@ USER_PANEL_HTML = METER_HTML + r"""  <div class="panel" id="clients-panel">
           </div>
         </td>
         {{ meter(c, 'user', c.id) }}
+        <td data-label="配额 / 有效期" class="user-quota-cell">
+          {% if c.quota_bytes %}
+          <strong class="tenant-total">已用 {{ c.used_h }} / {{ c.quota_h }}</strong>
+          <span class="tenant-left">{{ c.pct }}% · 剩余 {{ c.remaining_h }}</span>
+          {% else %}
+          <span class="badge-flow">不限流量</span>
+          {% endif %}
+          <div class="tenant-renewal">{{ c.reset_note }}</div>
+          <div class="tenant-expiry">{{ c.expiry }}{% if c.expiry != '不限时' %} 到期{% endif %}</div>
+        </td>
         <td class="row-state">
-          {% if c.status == 'paused' %}
-            <span class="tag status-pause">已暂停</span>
+          {% if c.status != 'running' %}
+            <span class="tag status-pause">{{ c.status_label }}</span>
           {% else %}
             <span class="tag status-run">运行中</span>
           {% endif %}
         </td>
         <td>
           <div class="row-actions">
+            <button type="button" class="btn-sm" onclick="openUserQuotaModal(this.dataset)"
+              data-id="{{ c.id }}" data-name="{{ c.label }}" data-gb="{{ c.quota_gb }}" data-used="{{ c.used_gb }}"
+              data-expiry="{{ c.expiry }}" data-expired="{{ 1 if c.expired else 0 }}" data-revision="{{ c.revision }}"
+              data-reset-note="{{ c.reset_note }}" data-last-reset="{{ c.last_reset }}" data-next-reset="{{ c.next_reset }}"
+              data-next-quota-gb="{{ c.next_quota_gb if c.next_quota_gb is not none else '' }}"
+              data-renewal-gb="{{ c.renewal_gb if c.renewal_gb is not none else '' }}"
+              data-renewal-dates='{{ c.renewal_dates|default({})|tojson }}'
+              data-reset-day="{{ c.reset_day or '' }}" data-reset-time="{{ c.reset_time or '' }}">调整配额</button>
             <button type="button" class="btn-sm" onclick="openAddNodeModal(this.closest('tr').dataset.cid)">节点</button>
             <button type="button" class="btn-sm" onclick="exportUserYaml(this.closest('tr').dataset.cid)" title="导出该用户名下所有启用节点（mihomo/Clash YAML）">导出YAML</button>
             <button type="button" class="btn-sm" onclick="exportUserLink(this.closest('tr').dataset.cid)" title="复制标准分享链接（vless:// / hysteria2://）">复制链接</button>
             <button type="button" class="btn-sm" onclick="openSubscription(this)" aria-haspopup="dialog">复制订阅</button>
             <button type="button" class="btn-sm" data-label="{{ c.label }}" onclick="showUserQR(this.closest('tr').dataset.cid,this.dataset.label)" title="显示节点二维码">二维码</button>
             <form class="async-form" method="post" action="{{ url_for('panel.user_toggle', name=c.id) }}" style="margin:0;">
-              <input type="hidden" name="disabled" value="{{ '0' if c.status == 'paused' else '1' }}">
-              {% if c.status == 'paused' %}
+              <input type="hidden" name="disabled" value="{{ '0' if c.manual_disabled else '1' }}">
+              {% if c.manual_disabled %}
                 <button type="submit" class="btn-sm-resume">恢复</button>
               {% else %}
                 <button type="submit" class="btn-sm-warn">暂停</button>
@@ -1128,6 +1146,12 @@ PANEL_HTML = METER_HTML + r"""
           <label>用户名称（唯一）</label>
           <input type="text" name="name" id="au-name" required autocomplete="off" placeholder="user-01">
         </div>
+        <div class="full">
+          <label for="au-quota-label" id="au-quota-label">总流量配额（GB，留空不限）</label>
+          <input type="number" inputmode="decimal" name="quota_gb" id="au-quota" min="0" step="any" placeholder="留空或 0 表示不限流量">
+        </div>
+        {{ validity_fields('au') }}
+        <div class="full quota-preview" role="status"></div>
       </div>
       <div class="full" style="margin-top:14px;">
         <div class="modal-sub-label">添加到以下节点（可多选）</div>
@@ -1280,6 +1304,7 @@ async function showUserQR(name, label){
 }
 function openAddUserModal(){
   $('addUserForm').reset();
+  validityPreview($('addUserForm'));
   const list = $('au-node-list');
   list.innerHTML = '';
   let any = false;
@@ -1338,6 +1363,12 @@ function quotaPreview(form){
     const monthly = form.elements.validity.value !== 'unlimited';
     $('tenant-quota-label').textContent = monthly ? '每月流量配额（GB）' : '总流量配额（GB）';
     hint.textContent = monthly ? '所有节点共用月配额。每月按开通日重置，短月取月底，余量不结转。' : '所有节点共用总配额，不按月重置。';
+    return;
+  }
+  if(form.id === 'addUserForm'){
+    const monthly = form.elements.validity.value !== 'unlimited';
+    $('au-quota-label').textContent = monthly ? '每月流量配额（GB，留空不限）' : '总流量配额（GB，留空不限）';
+    hint.textContent = (monthly ? '所有节点共用月配额。每月按开通日重置，短月取月底，余量不结转。' : '所有节点共用总配额，不按月重置。') + ' 留空或 0 表示不限流量。';
     return;
   }
   const {validity,until,quota_gb,renewal} = form.elements;
@@ -1445,13 +1476,13 @@ function validityPreview(form){
   const edit = form.id === 'quotaForm';
   let note = '流量用完或到期即停用，不自动续期。';
   if (validity.value === 'unlimited') note = '不设到期时间，流量用完即停用，不按月重置。';
-  else if (validity.value === 'keep') note = '修改流量不会续期。已到期的租户需续期或改为不限时。';
+  else if (validity.value === 'keep') note = '修改流量不会续期。已到期的账号需续期或改为不限时。';
   else if (!custom && !edit) note = '从创建时算起，按自然月计算。' + note;
   else if (edit) note = '有效期内按月重置流量；续期时可选择续期流量处理，也可以直接调整每月重置日和时间。';
   form.querySelector('.validity-hint').textContent = note;
   quotaPreview(form);
 }
-for (const form of [$('tenantForm'), $('quotaForm')]) {
+for (const form of [$('tenantForm'), $('quotaForm'), $('addUserForm')]) {
   form.addEventListener('input', () => quotaPreview(form));
   form.addEventListener('change', () => validityPreview(form));
 }
@@ -1490,11 +1521,9 @@ function openTenantModal(button){
   $('tenantModal').classList.add('open');
   form.querySelector('input:enabled').focus();
 }
-function openQuotaModal({id, name, gb, used, expiry, expired, revision, resetNote, lastReset, nextReset, nextQuotaGb, renewalDates, renewalGb, resetDay, resetTime}){
+function fillQuotaModal({id, name, gb, used, expiry, expired, revision, resetNote, lastReset, nextReset, nextQuotaGb, renewalDates, renewalGb, resetDay, resetTime}){
   const f = $('quotaForm');
   f.reset();
-  f.action = APIBASE + 'admin/setquota/' + id;
-  $('quotaModalTitle').textContent = '调整配额 · ' + name;
   $('quota-current').textContent = expiry === '不限时' ? ' · 当前不限时' : ' · 当前到期：' + expiry + zoneSuffix;
   f.elements.revision.value = revision;
   f.elements.next_quota_gb.value = nextQuotaGb || gb;
@@ -1502,6 +1531,30 @@ function openQuotaModal({id, name, gb, used, expiry, expired, revision, resetNot
   const expiryMatch = /^\d{4}-\d{2}-\d{2} (\d{2}:\d{2})/.exec(expiry || '');
   f.elements.renewal_day.value = resetDay || (expiryMatch ? String(Number(expiry.slice(8, 10))) : '1');
   f.elements.renewal_time.value = resetTime || (expiryMatch ? expiryMatch[1] : '');
+  return f;
+}
+function openQuotaModal(data){
+  const f = fillQuotaModal(data);
+  f.action = APIBASE + 'admin/setquota/' + data.id;
+  $('quotaModalTitle').textContent = '调整配额 · ' + data.name;
+  f.elements.quota_gb.required = true;
+  f.elements.quota_gb.min = '0.01';
+  f.elements.quota_gb.placeholder = '';
+  f.elements.next_quota_gb.required = true;
+  f.elements.next_quota_gb.min = '0.01';
+  validityPreview(f);
+  $('quotaModal').classList.add('open');
+  $('quota-validity').focus();
+}
+function openUserQuotaModal(data){
+  const f = fillQuotaModal(data);
+  f.action = APIBASE + 'user/quota/' + encodeURIComponent(data.id || data.name);
+  $('quotaModalTitle').textContent = '用户配额 · ' + data.name;
+  f.elements.quota_gb.required = false;
+  f.elements.quota_gb.min = '0';
+  f.elements.quota_gb.placeholder = '留空或 0 表示不限';
+  f.elements.next_quota_gb.required = false;
+  f.elements.next_quota_gb.min = '0';
   validityPreview(f);
   $('quotaModal').classList.add('open');
   $('quota-validity').focus();
@@ -2537,6 +2590,66 @@ def _usage_of(traffic, name):
     return {"up": int(a.get("up", 0)) + int(b.get("up", 0)),
             "down": int(a.get("down", 0)) + int(b.get("down", 0))}
 
+
+_USER_QUOTA_FIELDS = (
+    "quota_bytes", "expires_at", "quota_next", "quota_day", "quota_zone",
+    "quota_time", "quota_resets", "quota_bridge", "expiry_calendar", "meter_epoch",
+)
+
+
+def _user_quota_record(u, traffic=None):
+    traffic = traffic if traffic is not None else traffic_store.read_totals()
+    usage = _usage_of(traffic if isinstance(traffic, dict) else {}, u.get("name"))
+    try:
+        quota_bytes = max(0, int(u.get("quota_bytes") or 0))
+    except (TypeError, ValueError):
+        quota_bytes = 0
+    try:
+        expires_at = max(0, int(u.get("expires_at") or 0))
+    except (TypeError, ValueError):
+        expires_at = 0
+    rec = {key: u[key] for key in _USER_QUOTA_FIELDS if key in u}
+    rec.update(
+        quota_bytes=quota_bytes, expires_at=expires_at,
+        used_up=int(usage.get("up", 0)), used_down=int(usage.get("down", 0)),
+        enabled=not bool(u.get("disabled")),
+    )
+    return rec
+
+
+def _user_quota_view(u, traffic=None):
+    return billing.admin_usage(_user_quota_record(u, traffic), human_bytes)
+
+
+def _merge_user_quota_fields(u, rec):
+    changed = False
+    for key in _USER_QUOTA_FIELDS:
+        if key in rec:
+            if u.get(key) != rec[key]:
+                u[key] = rec[key]
+                changed = True
+        elif key in u:
+            del u[key]
+            changed = True
+    return changed
+
+
+def _clear_user_traffic(name):
+    key = traffic_store.user_key(name)
+    traffic_store.reset_entry(key)
+    traffic_store.reset_entry(key + "_hy2")
+
+
+def _user_quota_blocked(u, traffic=None, now=None):
+    rec = _user_quota_record(u, traffic)
+    if now is not None:
+        try:
+            billing.apply_due(rec, now=now)
+        except (ValueError, TypeError, OverflowError):
+            pass
+    return bool(billing.expired(rec) or billing.exhausted(rec))
+
+
 def load_disabled():
     if not os.path.exists(DISABLED_PATH):
         return []
@@ -2648,7 +2761,7 @@ def rebuild_xray_from_users(cfg, users):
         port = ib.get("port")
         clients = []
         for u in users:
-            if u.get("disabled"):
+            if u.get("disabled") or u.get("quota_blocked"):
                 continue
             if not any(b["proto"] == "vless" and str(b["node"]) == str(port) for b in u.get("bindings", [])):
                 continue
@@ -2667,7 +2780,7 @@ def rebuild_hy2_users(nodes, users):
         hid = h.get("id")
         new_users = []
         for u in users:
-            if u.get("disabled"):
+            if u.get("disabled") or u.get("quota_blocked"):
                 continue
             if not any(b["proto"] == "hy2" and str(b["node"]) == str(hid) for b in u.get("bindings", [])):
                 continue
@@ -2762,7 +2875,11 @@ def _apply_user_change(users):
             else:
                 main_err += "；%s 服务重启失败：%s" % (h.get("name") or h.get("id"), err2)
     if touched:
-        g.node_warning = _ufw_reconcile()
+        warning = _ufw_reconcile()
+        try:
+            g.node_warning = warning
+        except RuntimeError:
+            pass
     return main_err is None, main_err
 
 def _prune_user_bindings(users, proto, node):
@@ -3487,6 +3604,40 @@ def _node_write(fn):
     return wrapped
 
 
+@_node_write
+def _sync_user_quotas(now=None):
+    data = get_users()
+    users = data["users"]
+    traffic = traffic_store.read_totals()
+    now = int(time.time()) if now is None else now
+    changed = False
+    resets = []
+    for u in users:
+        rec = _user_quota_record(u, traffic)
+        if not (rec.get("quota_bytes") or rec.get("expires_at")
+                or any(key in rec for key in ("quota_next", "quota_day", "quota_time",
+                                              "quota_resets", "expiry_calendar"))):
+            if u.pop("quota_blocked", None) is not None:
+                changed = True
+            continue
+        due = billing.apply_due(rec, now=now)
+        if due:
+            resets.append(u.get("name"))
+        blocked = bool(billing.expired(rec) or billing.exhausted(rec))
+        if _merge_user_quota_fields(u, rec):
+            changed = True
+        if bool(u.get("quota_blocked")) != blocked:
+            u["quota_blocked"] = blocked
+            changed = True
+    if changed:
+        ok, err = _apply_user_change(users)
+        if not ok:
+            app.logger.warning("Main user quota apply failed: %s", err)
+    for name in resets:
+        _clear_user_traffic(name)
+    return changed
+
+
 def _reserve_node(fn):
     # Order is main configuration -> shared tenant lock -> firewall lock. A
     # tenant checks the main reservations under the middle lock via its helper.
@@ -3532,10 +3683,17 @@ def user_add():
         nodes = _node_keys_from_form()
         if not nodes:
             raise RuntimeError("请至少选择 1 个节点")
+        expected_zone = request.form.get("expected_zone", clock.zone_name())
+        _check_zone(expected_zone)
+        quota_text = (request.form.get("quota_gb") or "").strip()
+        quota_bytes = 0 if quota_text in ("", "0") else billing.quota_bytes(quota_text)
+        term = billing.validity(request.form.get("validity", "unlimited"), request.form.get("until"))
         uid = _gen_unique_uid(users)
         rec = {"name": name, "uuid": uid, "flow": DEFAULT_FLOW,
                "password": uid, "hy2_name": "", "disabled": False,
                "bindings": [{"proto": b["proto"], "node": b["node"]} for b in nodes]}
+        rec["quota_bytes"] = quota_bytes
+        billing.set_validity(rec, term)
         users.append(rec)
         ok, err = _apply_user_change(users)
         parts = ["用户 %s 已创建并绑定 %d 个节点"
@@ -3670,8 +3828,13 @@ def user_toggle(name):
             return _panel_state("无效的用户状态", False)
         paused = (not rec.get("disabled")) if target is None else target == "1"
         rec["disabled"] = paused
+        view = _user_quota_record(rec, traffic_store.read_totals())
+        blocked = bool(billing.expired(view) or billing.exhausted(view))
+        rec["quota_blocked"] = blocked
         ok, err = _apply_user_change(users)
-        state = "已在全部节点暂停" if paused else "已在全部节点恢复"
+        state = ("已在全部节点暂停" if paused else
+                 ("已恢复手动暂停，但账号已到期或流量用尽，节点仍不可用"
+                  if blocked else "已在全部节点恢复"))
         if err:
             return _panel_state("状态已更改，但 %s" % err, False)
         msg = "用户 %s %s" % (name, state)
@@ -3689,10 +3852,15 @@ def user_reset_traffic(name):
         rec = next((u for u in data["users"] if u.get("name") == name), None)
         if rec is None:
             raise RuntimeError("未找到用户 %s" % name)
-        key = traffic_store.user_key(name)
         _settle_before_change()
-        traffic_store.reset_entry(key)
-        traffic_store.reset_entry(key + "_hy2")
+        _clear_user_traffic(name)
+        view = _user_quota_record(rec, traffic_store.read_totals())
+        blocked = bool(billing.expired(view) or billing.exhausted(view))
+        if bool(rec.get("quota_blocked")) != blocked:
+            rec["quota_blocked"] = blocked
+            ok, err = _apply_user_change(data["users"])
+            if not ok:
+                return _panel_state("流量已清零，但 %s" % err, False)
         msg = "用户 %s 的流量统计已清零" % name
     except Exception as e:
         msg = "重置失败：%s" % e
@@ -3902,10 +4070,25 @@ def user_subscription():
         return jsonify(ok=True, grants=user['subscriptions'])
     if action not in ('list', 'create'):
         raise ValueError('无效的订阅操作')
-    nodes = [] if user.get('disabled') else _user_proxy_entries(user, metadata_only=True)
+    view = _user_quota_record(user, traffic_store.read_totals())
+    try:
+        billing.apply_due(view, now=int(time.time()))
+    except (ValueError, TypeError, OverflowError):
+        pass
+    expired = bool(billing.expired(view))
+    exhausted = bool(billing.exhausted(view))
+    blocked = expired or exhausted
+    reason = ''
+    if blocked:
+        reason = ('用户已到期且流量已用尽' if expired and exhausted else
+                  '用户已到期' if expired else '用户流量已用尽')
+    nodes = ([] if user.get('disabled') or blocked
+             else _user_proxy_entries(user, metadata_only=True))
     if action == 'list':
         return jsonify(ok=True, nodes=nodes, disabled=bool(user.get('disabled')),
-                       grants=user.get('subscriptions', []))
+                       blocked=blocked, reason=reason, grants=user.get('subscriptions', []))
+    if blocked:
+        raise ValueError(reason + '，无法生成订阅')
     if not subscriptions.server_host(_server_addr()):
         raise ValueError('节点服务器地址不可用，请先在 server_ip 中配置有效的 IPv4 或域名')
     grant_id, created = subscriptions.issue(user, data.get('nodes'), {n['key'] for n in nodes})
@@ -3990,6 +4173,14 @@ def subscription_feed(token):
         user = subscriptions.resolve(store['users'], grant_id) if store else None
         if not user:
             return '', 404
+        traffic = traffic_store.read_totals()
+        view = _user_quota_record(user, traffic)
+        try:
+            billing.apply_due(view, now=int(time.time()))
+        except (ValueError, TypeError, OverflowError):
+            pass
+        if billing.expired(view) or billing.exhausted(view):
+            return '', 404
         # Never use the anonymous request's Host as a destination for credentials.
         server = subscriptions.server_host(_server_addr())
         if not server:
@@ -4005,7 +4196,14 @@ def subscription_feed(token):
         else:
             links = '\n'.join(_proxy_link(entry) for _, entry in entries) + '\n'
             body = base64.b64encode(links.encode('utf-8'))
-        return body, 200, {'Content-Type': 'text/plain; charset=utf-8', 'Vary': 'User-Agent'}
+        headers = {
+            'Content-Type': 'text/plain; charset=utf-8', 'Vary': 'User-Agent',
+            'Subscription-Userinfo': subscriptions.userinfo_header(
+                upload=view.get('used_up', 0), download=view.get('used_down', 0),
+                total=view.get('quota_bytes', 0), expire=view.get('expires_at', 0),
+            ),
+        }
+        return body, 200, headers
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
         # Do not include request paths, grant contents or node secrets in errors.
         return '', 503
@@ -4789,10 +4987,42 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
             if patch_name is not None and uname != patch_name:
                 continue
             t = _usage_of(traffic, uname)
+            try:
+                qv = _user_quota_view(u, traffic)
+            except Exception:
+                qv = {}
+            if u.get("disabled"):
+                status, status_label = "paused", "已暂停"
+            elif qv.get("expired"):
+                status, status_label = "expired", "已到期"
+            elif qv.get("exhausted"):
+                status, status_label = "exhausted", "已用尽"
+            else:
+                status, status_label = "running", "运行中"
             row = {
                 "type": "user", "id": uname, "label": uname,
                 **_traffic_view(t, include_bytes=True),
-                "status": "paused" if u.get("disabled") else "running",
+                "status": status, "status_label": status_label,
+                "manual_disabled": bool(u.get("disabled")),
+                "quota_bytes": int(u.get("quota_bytes") or 0),
+                "quota_gb": qv.get("quota_gb", 0),
+                "quota_h": qv.get("quota_h", "不限"),
+                "used_h": qv.get("used_h", human_bytes(t["up"] + t["down"])),
+                "used_gb": qv.get("used_gb", 0),
+                "remaining_h": qv.get("remaining_h", "不限"),
+                "pct": qv.get("pct", 0),
+                "expiry": qv.get("expiry", "不限时"),
+                "expired": bool(qv.get("expired")),
+                "exhausted": bool(qv.get("exhausted")),
+                "reset_note": qv.get("reset_note", ""),
+                "last_reset": qv.get("last_reset", ""),
+                "next_reset": qv.get("next_reset", ""),
+                "next_quota_gb": qv.get("next_quota_gb"),
+                "renewal_gb": qv.get("renewal_gb"),
+                "renewal_dates": qv.get("renewal_dates") or {},
+                "revision": qv.get("revision", ""),
+                "reset_day": qv.get("reset_day"),
+                "reset_time": qv.get("reset_time"),
                 "has_hy2": False,
                 "has_vless": False,
                 "is_admin": bool(uname in ADMIN_USERS),
@@ -5236,6 +5466,56 @@ def admin_setquota(tid):
         return _panel_state(message, ok=True)
     return _panel_state("调整失败：%s" % message, ok=False)
 
+
+@panel.route("/user/quota/<name>", methods=["POST"])
+@admin_api
+@_node_write
+def user_quota(name):
+    try:
+        expected_zone = request.form.get("expected_zone", clock.zone_name())
+        _check_zone(expected_zone)
+        quota_text = (request.form.get("quota_gb") or "").strip()
+        q = 0 if quota_text in ("", "0") else billing.quota_bytes(quota_text)
+        next_q = None
+        if "next_quota_gb" in request.form:
+            next_text = (request.form.get("next_quota_gb") or "").strip()
+            if next_text not in ("", "0"):
+                next_q = billing.quota_bytes(next_text)
+        mode = request.form.get("validity", "keep")
+        term = None if mode == "keep" else billing.validity(mode, request.form.get("until"))
+        renewal = request.form.get("renewal", "keep")
+        renewal_at = monthly_day = monthly_time = None
+        if "renewal_day" in request.form or "renewal_time" in request.form:
+            monthly_day = request.form.get("renewal_day")
+            monthly_time = request.form.get("renewal_time")
+        elif renewal == "date":
+            renewal_at = billing.renewal_time(request.form.get("renewal_at"))
+        expected = request.form.get("revision")
+        data = get_users()
+        rec = next((u for u in data["users"] if u.get("name") == name), None)
+        if rec is None:
+            raise RuntimeError("未找到用户 %s" % name)
+        _check_zone(expected_zone)
+        _settle_before_change()
+        view = _user_quota_record(rec, traffic_store.read_totals())
+        before_epoch = int(view.get("meter_epoch") or 0)
+        message = billing.adjust_quota(
+            view, q, term, renewal, expected, next_quota=next_q,
+            renewal_at=renewal_at, monthly_day=monthly_day, monthly_time=monthly_time,
+        )
+        reset = int(view.get("meter_epoch") or 0) != before_epoch
+        _merge_user_quota_fields(rec, view)
+        rec["quota_blocked"] = bool(billing.expired(view) or billing.exhausted(view))
+        ok, err = _apply_user_change(data["users"])
+        if reset:
+            _clear_user_traffic(name)
+        if not ok:
+            return _panel_state("用户配额已保存，但 %s" % err, False)
+        return _panel_state(message, True)
+    except Exception as exc:
+        return _panel_state("调整失败：%s" % exc, False)
+
+
 @panel.route("/admin/delete/<tid>", methods=["POST"])
 @admin_api
 def admin_delete(tid):
@@ -5360,6 +5640,7 @@ def _port_tick(meter, policy):
 def _meter_loop():
     global _meter_warning
     meter = port_usage.Cadence()
+    next_user_sync = 0.0
     while True:
         start = time.monotonic()
         policy = billing.settings()
@@ -5376,6 +5657,12 @@ def _meter_loop():
                                        (start, {}, True), meter.settled)
                 except (KeyError, OSError):
                     pass  # A stale frame also becomes unavailable on the reader.
+        if time.monotonic() >= next_user_sync:
+            try:
+                _sync_user_quotas()
+            except Exception:
+                app.logger.exception('Main user quota sync failed')
+            next_user_sync = time.monotonic() + 5
         time.sleep(max(.1, policy['sample_interval'] - (time.monotonic() - start)))
 
 

@@ -155,6 +155,68 @@ class SubscriptionTests(unittest.TestCase):
                                    headers={'User-Agent': 'v2rayN/7.0'})
         self.assertTrue(response.get_data(as_text=True).startswith('proxies:\n'))
 
+    def test_subscription_userinfo_header_and_quota_gate(self):
+        self.main['traffic_store'].read_totals.return_value = {
+            'alice': {'up': 10, 'down': 20},
+        }
+        path = self.issue()
+        response = self.reader.get(path, base_url=ORIGIN)
+        self.assertEqual(response.headers.get('Subscription-Userinfo'),
+                         'upload=10; download=20; total=0; expire=0')
+        users = self.main['load_users']()['users']
+        alice = next(user for user in users if user['name'] == 'alice')
+        alice.update(quota_bytes=1000, expires_at=4102444800)
+        self.main['save_users']({'users': users})
+        response = self.reader.get(path, base_url=ORIGIN)
+        self.assertEqual(response.headers.get('Subscription-Userinfo'),
+                         'upload=10; download=20; total=1000; expire=4102444800')
+        alice['expires_at'] = 1
+        self.main['save_users']({'users': users})
+        self.assertEqual(self.reader.get(path, base_url=ORIGIN).status_code, 404)
+        alice['expires_at'] = 0
+        alice['quota_bytes'] = 20
+        self.main['save_users']({'users': users})
+        self.assertEqual(self.reader.get(path, base_url=ORIGIN).status_code, 404)
+
+    def test_main_user_add_quota_validity_and_adjustment(self):
+        self.main['traffic_store'].read_totals.return_value = {}
+        response = self.admin.post(
+            '/private-panel/user/add', base_url=ORIGIN,
+            headers={'X-HuiLang-Admin': '1', 'Origin': ORIGIN},
+            data={'name': 'carol', 'nodes': ['vless:443'], 'quota_gb': '10', 'validity': '1m'},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json['ok'], response.json)
+        users = self.main['load_users']()['users']
+        carol = next(user for user in users if user['name'] == 'carol')
+        self.assertEqual(carol['quota_bytes'], 10 * 1024 ** 3)
+        self.assertGreater(carol['expires_at'], int(time.time()))
+        self.assertIn('quota_next', carol)
+
+        before = self.main['_user_quota_view'](carol)
+        with patch.dict(self.main, _settle_before_change=lambda: None):
+            response = self.admin.post(
+                '/private-panel/user/quota/carol', base_url=ORIGIN,
+                headers={'X-HuiLang-Admin': '1', 'Origin': ORIGIN},
+                data={'quota_gb': '20', 'validity': 'keep', 'renewal': 'keep',
+                      'revision': before['revision']},
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json['ok'], response.json)
+        carol = next(user for user in self.main['load_users']()['users'] if user['name'] == 'carol')
+        self.assertEqual(carol['quota_bytes'], 20 * 1024 ** 3)
+
+        self.main['traffic_store'].read_totals.return_value = {
+            'carol': {'up': 21 * 1024 ** 3, 'down': 0},
+        }
+        self.main['_sync_user_quotas']()
+        carol = next(user for user in self.main['load_users']()['users'] if user['name'] == 'carol')
+        self.assertTrue(carol['quota_blocked'])
+        self.main['traffic_store'].read_totals.return_value = {'carol': {'up': 0, 'down': 0}}
+        self.main['_sync_user_quotas']()
+        carol = next(user for user in self.main['load_users']()['users'] if user['name'] == 'carol')
+        self.assertFalse(carol['quota_blocked'])
+
     def test_pause_unbind_and_rebind(self):
         fixed = self.issue(['hy2:h1'])
         auto = self.issue()

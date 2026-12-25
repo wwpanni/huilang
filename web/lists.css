@@ -45,6 +45,11 @@ html.dark .list-avatar[data-tone="2"] { color:#d4bfff; background:#382f50; }
 .list-protected { display:inline-block; padding:2px 6px; margin-left:4px; border-radius:6px; font-size:11px; font-weight:520; }
 #clients-panel .node-chip { border-radius:7px; padding:4px 8px; line-height:1.45; }
 :is(#clients-panel,#vless-panel,#hy2-panel) .usage-cell strong { font-size:13px; color:var(--ink); }
+#clients-panel .user-quota-cell { color:var(--muted); font-size:12px; white-space:normal; overflow-wrap:anywhere; }
+#clients-panel .user-quota-cell .tenant-total { display:block; font-size:13px; color:var(--ink); }
+#clients-panel .user-quota-cell .tenant-left { color:var(--alert,var(--muted)); }
+#clients-panel .user-quota-cell .tenant-renewal:not(:empty) { margin-top:3px; text-wrap:pretty; }
+#clients-panel .user-quota-cell .tenant-expiry { color:var(--ink); font-weight:540; margin-top:6px; padding-top:5px; border-top:1px dashed var(--line); }
 
 /* pollUsage owns the dynamic strings, level and meter width. */
 #admin-panel .tenant-grants { gap:5px; }

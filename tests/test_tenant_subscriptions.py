@@ -120,7 +120,7 @@ class TenantSubscriptionTests(unittest.TestCase):
         text = self.reader.get(A + auto + '?format=clash').get_data(as_text=True)
         for expected in ['proxies:', 'short-id: "00001234"', 'name: "测试: A :30001"', 'password: "demo/pw"']:
             self.assertIn(expected, text)
-        for expected in ['proxy-groups:', 'type: "select"', 'MATCH,🚀 节点选择']:
+        for expected in ['proxy-groups:', 'type: "select"', 'MATCH,漏网之鱼']:
             self.assertIn(expected, text)
         for excluded in ['never-export', 'paused-pw', 'bob-only', 'forward.example', 'private-a']:
             self.assertNotIn(excluded, text)

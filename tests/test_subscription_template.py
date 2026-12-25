@@ -70,6 +70,7 @@ class SubscriptionTemplateTests(unittest.TestCase):
     def test_builtin_huilang_template(self):
         preset = subscriptions.builtin_template('huilang')
         self.assertIsNotNone(preset)
+        self.assertEqual(preset['name'], 'HuiLang模板')
         self.assertTrue(preset['builtin'])
         self.assertEqual(preset['url'], 'builtin://huilang')
         content = subscriptions.builtin_template_content('huilang')
@@ -91,6 +92,38 @@ class SubscriptionTemplateTests(unittest.TestCase):
             self.assertEqual(summary['preset'], 'huilang')
             self.assertEqual(summary['group_count'], 25)
             self.assertEqual(summary['rule_count'], 28)
+            self.assertFalse(summary['default'])
+
+    def test_unsaved_and_cleared_template_use_builtin_huilang_default(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'subscription-template.json'
+            summary = subscriptions.template_summary(path)
+            self.assertTrue(summary['default'])
+            self.assertEqual(summary['preset'], 'huilang')
+            self.assertEqual(summary['url'], 'builtin://huilang')
+            self.assertEqual(summary['group_count'], 25)
+            self.assertEqual(summary['rule_count'], 28)
+            self.assertEqual(summary['rule_provider_count'], 27)
+            self.assertEqual(subscriptions.template_text(path),
+                             subscriptions.builtin_template_content('huilang'))
+
+            proxies = [{'name': '节点A', 'type': 'vless', 'server': '203.0.113.1',
+                        'port': 443, 'uuid': 'uuid-a'}]
+            text = subscriptions.clash_config(proxies, subscriptions.template_text(path))
+            self.assertIn('rule-providers:', text)
+            self.assertIn('MATCH,漏网之鱼', text)
+
+            subscriptions.save_template_settings(path, 'https://example.com/a.ini', SAMPLE)
+            summary = subscriptions.template_summary(path)
+            self.assertFalse(summary['default'])
+            self.assertEqual(summary['preset'], 'custom')
+
+            subscriptions.save_template_settings(path, '', '')
+            summary = subscriptions.template_summary(path)
+            self.assertTrue(summary['default'])
+            self.assertEqual(summary['preset'], 'huilang')
 
     def test_unknown_builtin_template_rejected(self):
         with self.assertRaises(ValueError):

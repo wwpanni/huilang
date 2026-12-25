@@ -3910,7 +3910,7 @@ def subscription_template():
         message = '订阅模板已保存并应用'
     else:
         subscriptions.save_template_settings(SUBSCRIPTION_TEMPLATE_PATH, '', '')
-        message = '订阅模板已清除，恢复使用内置策略'
+        message = '订阅模板已清除，恢复使用默认模板「HuiLang模板」'
     return jsonify(ok=True, msg=message, **subscriptions.template_summary(SUBSCRIPTION_TEMPLATE_PATH))
 
 

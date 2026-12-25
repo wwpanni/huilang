@@ -17,7 +17,7 @@ MAX_TEMPLATE_BYTES = 256 * 1024
 _ACL4SSR = 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/config/'
 HUILANG_TEMPLATE = r"""[custom]
 ; HuiLang 订阅模板（由 汇聚订阅.yaml 转换）
-; 可直接在 HuiLang 后台「系统管理 → 订阅模板」中选择「HuiLang 聚合模板」使用。
+; 可直接在 HuiLang 后台「系统管理 → 订阅模板」中选择「HuiLang模板」使用。
 ; 当前 HuiLang 生成的是 classical/text 规则集，因此这里使用声明为 classical 的文本规则列表。
 ; 如果 git.6666519.xyz 镜像不可用，可将下面 URL 中的
 ;   https://git.6666519.xyz/https://raw.githubusercontent.com/
@@ -118,7 +118,7 @@ BUILTIN_TEMPLATES = [
     },
     {
         'key': 'huilang',
-        'name': 'HuiLang 聚合模板',
+        'name': 'HuiLang模板',
         'description': '自建直连/代理 + 常用媒体与 AI 分流（后台内置）',
         'url': 'builtin://huilang',
         'builtin': True,
@@ -323,15 +323,24 @@ def load_template_settings(path):
 
 
 def template_text(path):
-    return load_template_settings(path).get('content', '')
+    content = load_template_settings(path).get('content', '')
+    return content if content else HUILANG_TEMPLATE
 
 
 def template_summary(path):
     data = load_template_settings(path)
+    is_default = not data.get('url') and not data.get('content')
+    if is_default:
+        data = {
+            'url': 'builtin://huilang',
+            'content': HUILANG_TEMPLATE,
+            'updated_at': 0,
+        }
     summary = {
         'url': data.get('url', ''),
         'updated_at': data.get('updated_at', 0),
         'preset': '',
+        'default': is_default,
         'group_count': 0,
         'rule_count': 0,
         'rule_provider_count': 0,

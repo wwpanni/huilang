@@ -1529,6 +1529,7 @@ $('disk-run').onclick = async () => {
 
 let subscriptionTemplateRequest = 0;
 let subscriptionTemplatePresets = [];
+const HUILANG_TEMPLATE_NAME = 'HuiLang模板';
 function syncSubscriptionPreset(url, presetKey = '') {
   const value = (url || '').trim();
   const key = (presetKey || '').trim();
@@ -1603,12 +1604,13 @@ function renderSubscriptionTemplate(data) {
   const presetKey = (data.preset || '').trim();
   const preset = subscriptionTemplatePresets.find(item => item.key === presetKey);
   const builtin = Boolean(preset && preset.builtin);
+  const isDefault = Boolean(data.default);
   $('subscription-template-url').value = builtin ? '' : url;
   $('subscription-template-preset').value = builtin ? presetKey : '';
   syncSubscriptionPreset(builtin ? '' : url, builtin ? presetKey : '');
   status.classList.remove('ops-warning');
   if (!url) {
-    status.textContent = '未设置模板，当前订阅使用内置策略。';
+    status.textContent = `未设置模板，当前订阅使用默认模板「${HUILANG_TEMPLATE_NAME}」。`;
     previewCard.hidden = true;
     preview.textContent = '';
     groups.replaceChildren();
@@ -1616,9 +1618,11 @@ function renderSubscriptionTemplate(data) {
     return;
   }
   const updated = data.updated_at ? new Date(data.updated_at * 1000).toLocaleString() : '未知时间';
-  status.textContent = builtin
-    ? `已保存内置模板「${preset.name}」 · 更新于 ${updated}`
-    : `已保存模板 · 更新于 ${updated}`;
+  status.textContent = isDefault
+    ? `当前使用默认模板「${preset ? preset.name : HUILANG_TEMPLATE_NAME}」。`
+    : builtin
+      ? `已保存内置模板「${preset.name}」 · 更新于 ${updated}`
+      : `已保存模板 · 更新于 ${updated}`;
   if (data.error) {
     status.textContent += ' · 解析错误：' + data.error;
     status.classList.add('ops-warning');
@@ -1672,7 +1676,7 @@ $('subscription-template-form').onsubmit = async e => {
   }
 };
 $('subscription-template-clear').onclick = async () => {
-  if (!confirm('清除订阅模板？订阅将恢复使用内置策略。')) return;
+  if (!confirm('清除订阅模板？订阅将恢复使用默认模板「HuiLang模板」。')) return;
   const status = $('subscription-template-status');
   try {
     const data = await adminRequest('subscription/template', {action:'save', url:'', preset:''});

@@ -132,7 +132,7 @@ class SubscriptionTests(unittest.TestCase):
         self.assertIn('tls: true\n', text)
         self.assertIn('proxy-groups:', text)
         self.assertIn('type: "select"', text)
-        self.assertIn('MATCH,🚀 节点选择', text)
+        self.assertIn('MATCH,漏网之鱼', text)
         for field in ['demo-private', 'demo/pw', 'other-user', 'hysteria2', 'private-panel']:
             self.assertNotIn(field, text)
         self.assertTrue(response.cache_control.no_store)

@@ -63,6 +63,29 @@ traceroute to 240e:96c:6000:2100::cf, 18 hops max
         self.assertEqual(vps_test._classify('unicom', {'9929'}), ('联通 9929', 'top'))
         self.assertEqual(vps_test._classify('unicom', {'CN2', '4837'}),
                          ('CN2 转联通', 'good'))
+        cn2_before_local = [
+            {'ip': '59.43.1.1', 'asns': [4809]},
+            {'ip': '59.43.2.2', 'asns': [4809]},
+            {'ip': '219.158.1.1', 'asns': [4837]},
+        ]
+        self.assertEqual(
+            vps_test._classify('unicom', {'CN2', '4837'}, hops=cn2_before_local),
+            ('CN2 转联通', 'good'))
+        local_before_cn2 = [
+            {'ip': '219.158.1.1', 'asns': [4837]},
+            {'ip': '59.43.1.1', 'asns': [4809]},
+            {'ip': '59.43.2.2', 'asns': [4809]},
+        ]
+        self.assertEqual(
+            vps_test._classify('unicom', {'CN2', '4837'}, hops=local_before_cn2),
+            ('联通 4837', 'ordinary'))
+        single_cn2 = [
+            {'ip': '59.43.1.1', 'asns': [4809]},
+            {'ip': '219.158.1.1', 'asns': [4837]},
+        ]
+        self.assertEqual(
+            vps_test._classify('unicom', {'CN2', '4837'}, hops=single_cn2),
+            ('联通 4837', 'ordinary'))
         self.assertEqual(vps_test._classify('mobile', {'CMIN2'}), ('移动 CMIN2', 'top'))
         self.assertEqual(vps_test._classify('mobile', {'CN2', 'CMNET'}),
                          ('CN2 转移动', 'good'))

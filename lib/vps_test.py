@@ -186,7 +186,19 @@ def _evidence(hops):
     return rows[:6]
 
 
-def _classify(isp, tags, *, backbone_163=None):
+def _cn2_transfer(hops, local_tag):
+    """Require a real CN2 segment before the local carrier backbone."""
+    if hops is None:
+        return True
+    ordered = [(index, _hop_tags(hop)) for index, hop in enumerate(hops)]
+    cn2 = [index for index, tags in ordered if 'CN2' in tags]
+    local = [index for index, tags in ordered if local_tag in tags]
+    if len(cn2) < 2:
+        return False
+    return not local or any(index < follow for index in cn2 for follow in local)
+
+
+def _classify(isp, tags, *, backbone_163=None, hops=None):
     if '9929' in tags:
         return '联通 9929', 'top'
     if 'CUG' in tags:
@@ -208,12 +220,12 @@ def _classify(isp, tags, *, backbone_163=None):
         if '163' in tags:
             return '电信 163', 'ordinary'
     elif isp == 'unicom':
-        if 'CN2' in tags:
+        if 'CN2' in tags and _cn2_transfer(hops, '4837'):
             return 'CN2 转联通', 'good'
         if '4837' in tags:
             return '联通 4837', 'ordinary'
     elif isp == 'mobile':
-        if 'CN2' in tags:
+        if 'CN2' in tags and _cn2_transfer(hops, 'CMNET'):
             return 'CN2 转移动', 'good'
         if 'CMNET' in tags:
             return '移动 CMNET', 'ordinary'
@@ -268,7 +280,7 @@ def _probe_target(family, target):
             or (family == '6' and 4134 in (hop.get('asns') or []))
             for hop in hops
         )
-        line, level = _classify(target['key'], tags, backbone_163=backbone_163)
+        line, level = _classify(target['key'], tags, backbone_163=backbone_163, hops=hops)
         reached = any(hop.get('ip') == ip for hop in hops)
         status = 'ok' if reached else ('partial' if hops else 'error')
         if latency is None and hops:

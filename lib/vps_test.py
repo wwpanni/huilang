@@ -199,24 +199,33 @@ def _cn2_transfer(hops, local_tag):
     return not local or any(index < follow for index in cn2 for follow in local)
 
 
-def _classify(isp, tags, *, backbone_163=None, hops=None):
-    if '9929' in tags:
+def _classify(isp, tags, *, backbone_163=None, hops=None, family=None):
+    counts = {}
+    if family == '6' and hops is not None:
+        for hop in hops:
+            for tag in _hop_tags(hop):
+                counts[tag] = counts.get(tag, 0) + 1
+
+    def enough(tag):
+        return family != '6' or hops is None or counts.get(tag, 0) >= 2
+
+    if '9929' in tags and enough('9929'):
         return '联通 9929', 'top'
-    if 'CUG' in tags:
+    if 'CUG' in tags and enough('CUG'):
         return ('联通 CUG+4837' if '4837' in tags else '联通 CUG'), 'good'
-    if 'CMIN2' in tags:
+    if 'CMIN2' in tags and enough('CMIN2'):
         return '移动 CMIN2', 'top'
-    if 'CMI' in tags:
+    if 'CMI' in tags and enough('CMI'):
         return '移动 CMI', 'good'
     if isp == 'telecom':
-        if 'CN2' in tags:
+        if 'CN2' in tags and enough('CN2'):
             # Final local China Telecom ASNs also carry tag 163, so production
             # passes whether a 202.97.x.x (163 backbone) hop was actually seen.
             gt = ('163' in tags) if backbone_163 is None else bool(backbone_163)
             if gt:
                 return '电信 CN2 GT', 'good'
             return '电信 CN2 GIA', 'top'
-        if 'CTG' in tags:
+        if 'CTG' in tags and enough('CTG'):
             return '电信 CTG', 'good'
         if '163' in tags:
             return '电信 163', 'ordinary'
@@ -281,7 +290,8 @@ def _probe_target(family, target):
             or (family == '6' and 4134 in (hop.get('asns') or []))
             for hop in hops
         )
-        line, level = _classify(target['key'], tags, backbone_163=backbone_163, hops=hops)
+        line, level = _classify(target['key'], tags, backbone_163=backbone_163,
+                                hops=hops, family=family)
         reached = any(hop.get('ip') == ip for hop in hops)
         status = 'ok' if reached else ('partial' if hops else 'error')
         if latency is None and hops:

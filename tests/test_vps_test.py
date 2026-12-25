@@ -139,19 +139,29 @@ traceroute to 240e:96c:6000:2100::cf, 18 hops max
         gia = probe(
             'traceroute to 240e:96c:6000:2100::cf (240e:96c:6000:2100::cf), 18 hops max\n'
             ' 1  2408:8000::1 [AS4809]  20.0 ms\n'
-            ' 2  240e:96c::1 [AS4812]  30.0 ms\n'
-            ' 3  240e:96c:6000:2100::cf [AS4812]  31.0 ms\n'
+            ' 2  2408:8000::2 [AS4809]  21.0 ms\n'
+            ' 3  240e:96c::1 [AS4812]  30.0 ms\n'
+            ' 4  240e:96c:6000:2100::cf [AS4812]  31.0 ms\n'
         )
         self.assertEqual(gia['line'], '电信 CN2 GIA')
         self.assertEqual(gia['level'], 'top')
         gt = probe(
             'traceroute to 240e:96c:6000:2100::cf (240e:96c:6000:2100::cf), 18 hops max\n'
             ' 1  2408:8000::1 [AS4809]  20.0 ms\n'
-            ' 2  240e:8000::1 [AS4134]  25.0 ms\n'
-            ' 3  240e:96c:6000:2100::cf [AS4812]  31.0 ms\n'
+            ' 2  2408:8000::2 [AS4809]  21.0 ms\n'
+            ' 3  240e:8000::1 [AS4134]  25.0 ms\n'
+            ' 4  240e:96c:6000:2100::cf [AS4812]  31.0 ms\n'
         )
         self.assertEqual(gt['line'], '电信 CN2 GT')
         self.assertEqual(gt['level'], 'good')
+        single = probe(
+            'traceroute to 240e:96c:6000:2100::cf (240e:96c:6000:2100::cf), 18 hops max\n'
+            ' 1  2408:8000::1 [AS4809]  20.0 ms\n'
+            ' 2  240e:96c::1 [AS4812]  30.0 ms\n'
+            ' 3  240e:96c:6000:2100::cf [AS4812]  31.0 ms\n'
+        )
+        self.assertEqual(single['line'], '电信 163')
+        self.assertEqual(single['level'], 'ordinary')
 
     def test_run_line_reports_v6_disabled_and_keeps_compact_history(self):
         seen = []

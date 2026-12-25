@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-if systemctl is-enabled --quiet nftables.service || systemctl is-active --quiet nftables.service; then
+if systemctl is-enabled --quiet nftables.service 2>/dev/null || systemctl is-active --quiet nftables.service 2>/dev/null; then
     echo "Native nftables detected. Leave existing policy under its owner." >&2
     exit 1
 fi

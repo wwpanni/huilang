@@ -1,5 +1,9 @@
 # 更新日志
 
+## v2.0.12 · 2026-12-25
+
+- **修复安装时的 nftables 检测提示**：预检系统是否存在原生 nftables 管理时，不再输出 `nftables.service` 不存在时 `systemctl` 打印的 “Failed to get unit file state…” 提示；检测逻辑不变。
+
 ## v2.0.11 · 2026-12-25
 
 - **系统整机 IPv6 开关**：在后台「流量统计设置 → 性能优化」的 BBR 下方新增 IPv6 开关；打开页面时自动读取当前系统 IPv6 状态并回填开关，显示全局 IPv6 地址和默认路由检测结果；保存后写入 `/etc/sysctl.d/99-huilang-ipv6.conf` 并立即启用或禁用整机 IPv6，失败时自动恢复原配置。该开关不改变 Xray 的监听地址。

@@ -110,7 +110,6 @@ def _rand_site():
 app = Flask(__name__)
 
 SECRET_KEY_FILE = "/opt/huilang/main/secret_key"
-ALLOWLIST_HINT_FILE = "/opt/huilang/main/.allowlist_hint_done"
 def _load_secret_key():
     try:
         with open(SECRET_KEY_FILE) as f:
@@ -696,19 +695,6 @@ PANEL_HTML = METER_HTML + r"""
     <script>var INIT_FLASH = {{ ({"m": flash_msg, "t": flash_type}) | tojson }};</script>
   {% else %}
     <script>var INIT_FLASH = null;</script>
-  {% endif %}
-
-  {% if allowlist_hint %}
-  <div class="panel" id="allowlist-hint" style="border-left:4px solid #f0a020;">
-    <div class="panel-head" style="border-bottom:none;">
-      <span style="color:#c67c00;">⚠ 安全提示：面板端口当前对任意 IP（Anywhere）开放</span>
-      <span style="flex:1;"></span>
-      <button type="button" class="btn-sm" onclick="ackAllowlist()">知道了</button>
-    </div>
-    <div class="hint">
-      请先在「<a href="#firewall">安全 → 防火墙</a>」放行当前 IP，再删除面板端口的 Anywhere 规则，把面板限制为白名单 IP 访问。
-    </div>
-  </div>
   {% endif %}
 
 """ + OVERVIEW + r"""
@@ -1866,13 +1852,6 @@ document.addEventListener('submit', function(e){
   e.preventDefault();
   asyncPost(form);
 });
-function ackAllowlist(){
-  var b = document.getElementById('allowlist-hint');
-  fetch(APIBASE + 'panel_ack_allowlist', { method:'POST', credentials:'same-origin' })
-    .then(function(r){ return r.json(); })
-    .then(function(){ if(b){ b.style.display='none'; } showToast('已记录。可在「安全 → 防火墙」中放行你的 IP 并删除 Anywhere 规则', false); })
-    .catch(function(){ if(b){ b.style.display='none'; } });
-}
 var FW = { ip: '', port: 0, off: false };
 function fwEsc(s){
   return String(s == null ? '' : s)
@@ -5078,7 +5057,6 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
             ip_info=_home_ip_info(),
             tenants=_limit_view(), protocol_labels=TENANT_PROTOCOLS,
             limit_on=_limit_on(),
-            allowlist_hint=(not os.path.exists(ALLOWLIST_HINT_FILE)),
             last_update=clock.stamp(time.time()), server_zone=clock.zone_name(),
             panel_username=panel_username, version=panel_update.CURRENT,
             reality_sites=node_template.sites(NODE_TEMPLATE_PATH),
@@ -5563,16 +5541,6 @@ def admin_limit_toggle():
         return jsonify(ok=True, msg=msg, limit=access)
     except (RuntimeError, OSError, subprocess.SubprocessError):
         return jsonify(ok=True, msg='租户服务已开启，暂时无法核对防火墙，请重试检查')
-
-
-@panel.route("/panel_ack_allowlist", methods=["POST"])
-@login_required
-def panel_ack_allowlist():
-    try:
-        open(ALLOWLIST_HINT_FILE, "w").write("1")
-    except Exception:
-        pass
-    return jsonify({"ok": True})
 
 
 def _panel_state(msg, ok=True, warning=None):

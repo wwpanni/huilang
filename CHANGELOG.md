@@ -1,5 +1,9 @@
 # 更新日志
 
+## v2.0.24 · 2026-12-25
+
+- **移除首页安全提示**：不再显示「面板端口对任意 IP（Anywhere）开放」的黄色提示条，避免遮挡工作台；面板端口限制仍请在「安全 → 防火墙」中自行维护。
+
 ## v2.0.23 · 2026-12-25
 
 - **卸载彻底清理**：`huilang uninstall` / 菜单 `5` / `install.sh uninstall` 现在会同时移除 `huilang` 终端命令、`/opt/huilang` 全部数据、Xray/Hysteria 配置与二进制、系统性能与防火墙配置、防火墙快照、GOGC drop-in、日志和运行时文件；卸载前会恢复 IPv6/BBR 运行时设置并清理 HuiLang 跟踪的 UFW 节点规则。UFW、Fail2ban 等系统软件包和系统账号保留。

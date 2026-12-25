@@ -186,7 +186,7 @@ def _evidence(hops):
     return rows[:6]
 
 
-def _classify(isp, tags):
+def _classify(isp, tags, *, backbone_163=None):
     if '9929' in tags:
         return '联通 9929', 'top'
     if 'CUG' in tags:
@@ -197,7 +197,10 @@ def _classify(isp, tags):
         return '移动 CMI', 'good'
     if isp == 'telecom':
         if 'CN2' in tags:
-            if '163' in tags:
+            # Final local China Telecom ASNs also carry tag 163, so production
+            # passes whether a 202.97.x.x (163 backbone) hop was actually seen.
+            gt = ('163' in tags) if backbone_163 is None else bool(backbone_163)
+            if gt:
                 return '电信 CN2 GT', 'good'
             return '电信 CN2 GIA', 'top'
         if 'CTG' in tags:
@@ -260,7 +263,8 @@ def _probe_target(family, target):
         tags = set()
         for hop in hops:
             tags.update(_hop_tags(hop))
-        line, level = _classify(target['key'], tags)
+        backbone_163 = any(str(hop.get('ip', '')).startswith('202.97.') for hop in hops)
+        line, level = _classify(target['key'], tags, backbone_163=backbone_163)
         reached = any(hop.get('ip') == ip for hop in hops)
         status = 'ok' if reached else ('partial' if hops else 'error')
         if latency is None and hops:

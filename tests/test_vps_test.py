@@ -56,6 +56,10 @@ traceroute to 240e:96c:6000:2100::cf, 18 hops max
         self.assertEqual(vps_test._classify('telecom', {'CN2', '163'}),
                          ('电信 CN2 GT', 'good'))
         self.assertEqual(vps_test._classify('telecom', {'CN2'}), ('电信 CN2 GIA', 'top'))
+        self.assertEqual(vps_test._classify('telecom', {'CN2', '163'}, backbone_163=False),
+                         ('电信 CN2 GIA', 'top'))
+        self.assertEqual(vps_test._classify('telecom', {'CN2', '163'}, backbone_163=True),
+                         ('电信 CN2 GT', 'good'))
         self.assertEqual(vps_test._classify('unicom', {'9929'}), ('联通 9929', 'top'))
         self.assertEqual(vps_test._classify('mobile', {'CMIN2'}), ('移动 CMIN2', 'top'))
         rows = [self.target_result('4', target) for target in vps_test.TARGETS]
@@ -63,6 +67,37 @@ traceroute to 240e:96c:6000:2100::cf, 18 hops max
         rows[2]['level'] = 'ordinary'
         rows[2]['line'] = '移动 CMNET'
         self.assertEqual(vps_test._verdict(rows)['label'], '部分优化')
+
+    def test_probe_distinguishes_cn2_gia_from_gt_by_163_backbone(self):
+        target = next(row for row in vps_test.TARGETS if row['key'] == 'telecom')
+
+        def probe(trace):
+            with patch.object(vps_test, '_candidate_ips', return_value=[target['ip4']]), \
+                 patch.object(vps_test, '_run', side_effect=[
+                     (0, trace, ''), (0, '', ''),
+                 ]):
+                return vps_test._probe_target('4', target)
+
+        gia = probe(
+            'traceroute to 101.94.166.1 (101.94.166.1), 18 hops max\n'
+            ' 1  10.0.0.1  1.0 ms\n'
+            ' 2  59.43.1.1 [AS4809]  20.0 ms\n'
+            ' 3  59.43.2.2 [AS4809]  21.0 ms\n'
+            ' 4  61.152.25.117 [AS4812]  30.0 ms\n'
+            ' 5  101.94.166.1 [AS4812]  31.0 ms\n'
+        )
+        self.assertEqual(gia['line'], '电信 CN2 GIA')
+        self.assertEqual(gia['level'], 'top')
+        gt = probe(
+            'traceroute to 101.94.166.1 (101.94.166.1), 18 hops max\n'
+            ' 1  10.0.0.1  1.0 ms\n'
+            ' 2  202.97.108.193 [AS4134]  15.0 ms\n'
+            ' 3  59.43.1.1 [AS4809]  20.0 ms\n'
+            ' 4  61.152.25.117 [AS4812]  30.0 ms\n'
+            ' 5  101.94.166.1 [AS4812]  31.0 ms\n'
+        )
+        self.assertEqual(gt['line'], '电信 CN2 GT')
+        self.assertEqual(gt['level'], 'good')
 
     def test_run_line_reports_v6_disabled_and_keeps_compact_history(self):
         seen = []

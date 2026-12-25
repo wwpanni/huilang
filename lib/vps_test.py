@@ -384,6 +384,19 @@ def history(kind=None):
     return data.get(kind, [])
 
 
+def clear_history(kind=None):
+    if kind is not None and kind not in KINDS:
+        raise ValueError('无效的历史记录类型')
+    with _test_lock():
+        data = _load_history()
+        if kind is None:
+            data = _empty_history()
+        else:
+            data[kind] = []
+        _save_history(data)
+    return data
+
+
 def run_line(families='4,6', ipv6_allowed=True):
     requested = _parse_families(families)
     with _test_lock():
@@ -695,6 +708,23 @@ def _unlock_ip_identity(family):
     return _ip_identity_result([results[key] for key, _name, _probe in probes])
 
 
+def _unlock_native_label(region, local_country):
+    """Compare an unlock service's region with the machine's main IP country."""
+    region = _ip_country(region)
+    local_country = _ip_country(local_country)
+    if not region:
+        return None, ''
+    if region == 'CN':
+        return False, '被识别为中国'
+    if local_country == 'CN':
+        return False, '本机被识别为中国'
+    if not local_country:
+        return None, ''
+    if region == local_country:
+        return True, '原生'
+    return False, '地区不一致'
+
+
 def _service(key, name, status, region='', note='', label=None):
     return {
         'key': key, 'name': name, 'status': status,
@@ -907,9 +937,16 @@ def run_unlock(family='4', ipv6_allowed=True):
         services = []
         for key, name, _check in UNLOCK_SERVICES:
             services.append(results.get(key) or _service(key, name, 'error', note='检测任务失败'))
+        local_country = ip_identity.get('country') or next(
+            iter(ip_identity.get('countries') or []), '')
+        for service in services:
+            native, native_label = _unlock_native_label(
+                service.get('region'), local_country)
+            service['native'] = native
+            service['native_label'] = native_label
         result = {
             'kind': 'unlock', 'at': int(time.time()), 'family': family,
-            'ip': ip_identity, 'services': services,
+            'ip': ip_identity, 'local_country': local_country, 'services': services,
         }
         _append_history('unlock', result)
         return result

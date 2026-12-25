@@ -1783,9 +1783,11 @@ function vpsIpIdentityCard(identity) {
   const line = element('div', undefined, 'vps-ipcheck-address');
   line.append(element('span', '识别地址'));
   line.append(element('code', identity.address || '—'));
-  if (Array.isArray(identity.countries) && identity.countries.length) {
-    line.append(element('span', '归属 ' + identity.countries.join(' / '),
-      'vps-ipcheck-country'));
+  const countries = Array.isArray(identity.countries) ? identity.countries : [];
+  if (identity.country || countries.length) {
+    const label = '本机归属 ' + (identity.country || '未知') +
+      (countries.length > 1 ? '（来源：' + countries.join(' / ') + '）' : '');
+    line.append(element('span', label, 'vps-ipcheck-country'));
   }
   card.append(line);
   if (identity.note) card.append(element('p', identity.note, 'vps-ipcheck-note'));
@@ -1834,7 +1836,7 @@ function vpsApplyIpv6() {
   const allowed = vpsState.ipv6;
   const note = $('vps-ipv6-note');
   if (note) {
-    note.textContent = allowed ? 'IPv6 已开启' : 'IPv6 开关已关闭，仅检测 IPv4';
+    note.textContent = allowed ? 'IPv6 已开启且可用' : 'IPv6 已关闭或不可用，仅检测 IPv4';
     note.classList.toggle('bad', !allowed);
   }
   const v6 = $('vps-line-v6');
@@ -1850,8 +1852,8 @@ function vpsApplyIpv6() {
     if (!allowed && select.value === '6') select.value = '4';
   }
 }
-function renderVpsLine(result) {
-  const box = $('vps-line-result');
+function renderVpsLine(result, target) {
+  const box = target || $('vps-line-result');
   if (!box) return;
   box.replaceChildren();
   if (!result || !result.families) {
@@ -1910,6 +1912,41 @@ function renderVpsLine(result) {
     box.append(card);
   }
 }
+function vpsHistoryItem(row, buildSummary, buildDetail) {
+  const item = element('div', undefined, 'vps-history-item');
+  item.tabIndex = 0;
+  item.setAttribute('role', 'button');
+  item.setAttribute('aria-expanded', 'false');
+  item.title = '点击查看详情';
+  const time = element('span', vpsTime(row.at), 'vps-history-time');
+  const body = element('div', undefined, 'vps-history-body');
+  buildSummary(body);
+  const hint = element('span', '点击查看', 'vps-history-hint');
+  body.append(hint);
+  const detail = element('div', undefined, 'vps-history-detail');
+  detail.hidden = true;
+  detail.addEventListener('click', event => event.stopPropagation());
+  let built = false;
+  function toggle() {
+    const open = detail.hidden;
+    detail.hidden = !open;
+    item.classList.toggle('open', open);
+    item.setAttribute('aria-expanded', String(open));
+    hint.textContent = open ? '收起' : '点击查看';
+    if (open && !built) {
+      buildDetail(detail);
+      built = true;
+    }
+  }
+  item.addEventListener('click', toggle);
+  item.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    toggle();
+  });
+  item.append(time, body, detail);
+  return item;
+}
 function renderVpsLineHistory(rows) {
   const box = $('vps-line-history');
   if (!box) return;
@@ -1919,27 +1956,24 @@ function renderVpsLineHistory(rows) {
     return;
   }
   for (const row of rows) {
-    const item = element('div', undefined, 'vps-history-item');
-    item.append(element('span', vpsTime(row.at), 'vps-history-time'));
-    const body = element('div', undefined, 'vps-history-body');
-    for (const family of ['4', '6']) {
-      const data = row.families && row.families[family];
-      if (!data) continue;
-      body.append(element('b', 'IPv' + family));
-      body.append(vpsBadge((data.verdict && data.verdict.label) || '未检测',
-        vpsVerdictTone(data.verdict && data.verdict.code)));
-      if (data.available !== false && Array.isArray(data.targets)) {
-        for (const target of data.targets) {
-          body.append(element('span', `${target.carrier || ''} ${target.line || '未识别'}`.trim()));
+    box.append(vpsHistoryItem(row, body => {
+      for (const family of ['4', '6']) {
+        const data = row.families && row.families[family];
+        if (!data) continue;
+        body.append(element('b', 'IPv' + family));
+        body.append(vpsBadge((data.verdict && data.verdict.label) || '未检测',
+          vpsVerdictTone(data.verdict && data.verdict.code)));
+        if (data.available !== false && Array.isArray(data.targets)) {
+          for (const target of data.targets) {
+            body.append(element('span', `${target.carrier || ''} ${target.line || '未识别'}`.trim()));
+          }
         }
       }
-    }
-    item.append(body);
-    box.append(item);
+    }, detail => renderVpsLine(row, detail)));
   }
 }
-function renderVpsSpeed(result) {
-  const box = $('vps-speed-result');
+function renderVpsSpeed(result, target) {
+  const box = target || $('vps-speed-result');
   if (!box) return;
   box.replaceChildren();
   if (!result) {
@@ -1976,18 +2010,15 @@ function renderVpsSpeedHistory(rows) {
     return;
   }
   for (const row of rows) {
-    const item = element('div', undefined, 'vps-history-item');
-    item.append(element('span', vpsTime(row.at), 'vps-history-time'));
-    const body = element('div', undefined, 'vps-history-body');
-    body.append(element('b', 'IPv' + row.family));
-    body.append(element('span', `↓ ${row.download ? vpsMbps(row.download.mbps) + ' Mbps' : '—'}`));
-    body.append(element('span', `↑ ${row.upload ? vpsMbps(row.upload.mbps) + ' Mbps' : '—'}`));
-    item.append(body);
-    box.append(item);
+    box.append(vpsHistoryItem(row, body => {
+      body.append(element('b', 'IPv' + row.family));
+      body.append(element('span', `↓ ${row.download ? vpsMbps(row.download.mbps) + ' Mbps' : '—'}`));
+      body.append(element('span', `↑ ${row.upload ? vpsMbps(row.upload.mbps) + ' Mbps' : '—'}`));
+    }, detail => renderVpsSpeed(row, detail)));
   }
 }
-function renderVpsUnlock(result) {
-  const box = $('vps-unlock-result');
+function renderVpsUnlock(result, target) {
+  const box = target || $('vps-unlock-result');
   if (!box) return;
   box.replaceChildren();
   if (!result) {
@@ -2004,9 +2035,17 @@ function renderVpsUnlock(result) {
       vpsBadge(service.label || '未识别', vpsUnlockTone(service.status)));
     card.append(top);
     const meta = [];
+    if (service.native_label) meta.push(service.native_label);
     if (service.region) meta.push('地区 ' + service.region);
     if (service.note) meta.push(service.note);
-    if (meta.length) card.append(element('span', meta.join(' · '), 'vps-unlock-meta'));
+    if (meta.length) {
+      const metaEl = element('span', meta.join(' · '), 'vps-unlock-meta');
+      if (service.native === true) metaEl.classList.add('native');
+      else if (service.native_label && service.native_label.includes('中国')) {
+        metaEl.classList.add('china');
+      }
+      card.append(metaEl);
+    }
     grid.append(card);
   }
   box.append(grid);
@@ -2020,21 +2059,18 @@ function renderVpsUnlockHistory(rows) {
     return;
   }
   for (const row of rows) {
-    const item = element('div', undefined, 'vps-history-item');
-    item.append(element('span', vpsTime(row.at), 'vps-history-time'));
-    const body = element('div', undefined, 'vps-history-body');
-    const services = row.services || [];
-    const yes = services.filter(s => s.status === 'yes').length;
-    const no = services.filter(s => s.status === 'no').length;
-    body.append(element('b', 'IPv' + row.family));
-    body.append(element('span', `解锁 ${yes} · 屏蔽 ${no} · 其他 ${Math.max(0, services.length - yes - no)}`));
-    if (row.ip && row.ip.verdict) {
-      body.append(vpsBadge(row.ip.verdict.label || 'IP 未识别',
-        vpsIpTone(row.ip.verdict.code)));
-      if (row.ip.address) body.append(element('span', row.ip.address, 'vps-history-ip'));
-    }
-    item.append(body);
-    box.append(item);
+    box.append(vpsHistoryItem(row, body => {
+      const services = row.services || [];
+      const yes = services.filter(s => s.status === 'yes').length;
+      const no = services.filter(s => s.status === 'no').length;
+      body.append(element('b', 'IPv' + row.family));
+      body.append(element('span', `解锁 ${yes} · 屏蔽 ${no} · 其他 ${Math.max(0, services.length - yes - no)}`));
+      if (row.ip && row.ip.verdict) {
+        body.append(vpsBadge(row.ip.verdict.label || 'IP 未识别',
+          vpsIpTone(row.ip.verdict.code)));
+        if (row.ip.address) body.append(element('span', row.ip.address, 'vps-history-ip'));
+      }
+    }, detail => renderVpsUnlock(row, detail)));
   }
 }
 async function loadVpsTests() {
@@ -2133,9 +2169,34 @@ async function runVpsUnlock() {
     if (button) button.disabled = false;
   }
 }
+async function clearVpsHistory(kind) {
+  const labels = {line: '线路测试', speed: '测速', unlock: 'IP 解锁检测'};
+  if (!labels[kind]) return;
+  if (!confirm(`清空${labels[kind]}历史记录？此操作不可恢复。`)) return;
+  try {
+    const data = await adminRequest('vps/clear', {kind});
+    for (const name of ['line', 'speed', 'unlock']) {
+      if (Array.isArray(data[name])) vpsState.history[name] = data[name];
+      vpsState.latest[name] = vpsState.history[name][0] || null;
+    }
+    renderVpsLine(vpsState.latest.line);
+    renderVpsSpeed(vpsState.latest.speed);
+    renderVpsUnlock(vpsState.latest.unlock);
+    renderVpsLineHistory(vpsState.history.line);
+    renderVpsSpeedHistory(vpsState.history.speed);
+    renderVpsUnlockHistory(vpsState.history.unlock);
+    vpsSetStatus(kind, '历史记录已清空');
+    showToast('历史记录已清空');
+  } catch (error) {
+    vpsSetStatus(kind, '清空失败：' + error.message, true);
+    showToastErr(error.message);
+  }
+}
 document.addEventListener('click', event => {
   const tab = event.target.closest('#vps-tabs [data-vps-tab]');
   if (tab) return vpsShowTab(tab.dataset.vpsTab);
+  const clear = event.target.closest('[data-vps-clear]');
+  if (clear) return clearVpsHistory(clear.dataset.vpsClear);
   if (event.target.closest('#vps-line-run')) return runVpsLine();
   if (event.target.closest('#vps-speed-run')) return runVpsSpeed();
   if (event.target.closest('#vps-unlock-run')) return runVpsUnlock();

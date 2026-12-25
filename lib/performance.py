@@ -15,6 +15,7 @@ from pathlib import Path
 
 CONFIG = Path("/opt/huilang/performance.json")
 RESTORE_STATE = Path("/opt/huilang/performance-restore.json")
+IPV6_STATE = Path("/opt/huilang/ipv6-state.json")
 SYSCTL_FILE = Path("/etc/sysctl.d/99-huilang-performance.conf")
 SYSTEMD_DIR = Path("/etc/systemd/system")
 
@@ -143,6 +144,131 @@ def _ipv6_system():
 
 def ipv6_status():
     return _ipv6_system()
+
+
+def _ipv6_hex(value):
+    try:
+        return str(ipaddress.IPv6Address(int(str(value), 16)))
+    except (TypeError, ValueError):
+        return ""
+
+
+def _ipv6_snapshot():
+    addresses = []
+    try:
+        lines = PROC_IPV6_ADDRS.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        lines = []
+    seen = set()
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 6:
+            continue
+        try:
+            prefix = int(parts[2], 16)
+            scope = int(parts[3], 16)
+        except ValueError:
+            continue
+        address = _ipv6_hex(parts[0])
+        dev = parts[5]
+        if not address or dev == "lo" or scope != 0 or not 1 <= prefix <= 128:
+            continue
+        key = (address, prefix, dev)
+        if key in seen:
+            continue
+        seen.add(key)
+        addresses.append({"address": address, "prefix": prefix, "dev": dev})
+
+    routes = []
+    try:
+        lines = PROC_IPV6_ROUTE.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        lines = []
+    seen = set()
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 10:
+            continue
+        try:
+            destination = int(parts[0], 16)
+            prefix = int(parts[1], 16)
+        except ValueError:
+            continue
+        if destination != 0 or prefix != 0:
+            continue
+        dev = parts[9]
+        if not dev or dev == "lo":
+            continue
+        gateway = _ipv6_hex(parts[4])
+        try:
+            metric = int(parts[5], 16)
+        except ValueError:
+            metric = 0
+        key = (gateway, dev, metric)
+        if key in seen:
+            continue
+        seen.add(key)
+        route = {"dev": dev, "metric": metric}
+        if gateway and gateway != "::":
+            route["gateway"] = gateway
+        routes.append(route)
+    return {"addresses": addresses, "default_routes": routes}
+
+
+def _restore_ipv6():
+    try:
+        data = json.loads(IPV6_STATE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(data, dict):
+        return
+    current = _ipv6_snapshot()
+    have_addresses = {
+        (item.get("address"), item.get("prefix"), item.get("dev"))
+        for item in current.get("addresses") or [] if isinstance(item, dict)
+    }
+    errors = False
+    for item in data.get("addresses") or []:
+        if not isinstance(item, dict):
+            continue
+        address, prefix, dev = item.get("address"), item.get("prefix"), item.get("dev")
+        if (not isinstance(address, str) or not isinstance(dev, str) or not dev
+                or not isinstance(prefix, int) or not 1 <= prefix <= 128):
+            continue
+        if (address, prefix, dev) in have_addresses:
+            continue
+        try:
+            _run(
+                ["ip", "-6", "addr", "replace", "%s/%s" % (address, prefix),
+                 "dev", dev],
+                timeout=10,
+            )
+        except RuntimeError:
+            errors = True
+    if not current.get("default_routes"):
+        for item in data.get("default_routes") or []:
+            if not isinstance(item, dict):
+                continue
+            dev = item.get("dev")
+            if not isinstance(dev, str) or not dev:
+                continue
+            args = ["ip", "-6", "route", "replace", "default"]
+            gateway = item.get("gateway")
+            if isinstance(gateway, str) and gateway and gateway != "::":
+                args += ["via", gateway]
+            args += ["dev", dev]
+            metric = item.get("metric")
+            if isinstance(metric, int) and metric > 0:
+                args += ["metric", str(metric)]
+            try:
+                _run(args, timeout=10)
+            except RuntimeError:
+                errors = True
+    if not errors:
+        try:
+            IPV6_STATE.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def detect(include_units=True):
@@ -506,6 +632,16 @@ def apply_ipv6(enabled):
     enabled = enabled is True
     if not PROC_IPV6_DISABLE.exists():
         raise RuntimeError("当前内核未启用 IPv6，无法切换整机 IPv6 开关")
+    had_snapshot = IPV6_STATE.exists()
+    snapshot_written = False
+    if not enabled:
+        snapshot = _ipv6_snapshot()
+        if snapshot["addresses"] or snapshot["default_routes"] or not had_snapshot:
+            try:
+                _write_json(IPV6_STATE, snapshot, 0o600)
+            except OSError as exc:
+                raise RuntimeError("保存 IPv6 地址快照失败：%s" % exc) from exc
+            snapshot_written = True
     target = "0" if enabled else "1"
     try:
         previous = SYSCTL_IPV6_FILE.read_text(encoding="utf-8")
@@ -532,6 +668,11 @@ def apply_ipv6(enabled):
                     "IPv6 设置未生效（%s=%s，目标 %s）" % (key, actual, target)
                 )
     except Exception:
+        if snapshot_written and not had_snapshot:
+            try:
+                IPV6_STATE.unlink(missing_ok=True)
+            except OSError:
+                pass
         try:
             if previous is None:
                 SYSCTL_IPV6_FILE.unlink(missing_ok=True)
@@ -551,3 +692,5 @@ def apply_ipv6(enabled):
             except Exception:
                 pass
         raise
+    if enabled:
+        _restore_ipv6()

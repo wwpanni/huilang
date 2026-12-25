@@ -292,7 +292,7 @@ class AdminAPITests(unittest.TestCase):
                  'admin/billing','admin/usage','admin/setquota/demo','admin/reset/demo','admin/delete/demo','user/reset_traffic/demo',
                   'fail2ban/config','fail2ban/config/save','user/subscription','disk/scan','disk/policy','disk/clean',
                  'firewall/listeners','firewall/block','firewall/allow','firewall/comment','firewall/delete',
-                 'admin/performance','vps/history','vps/line','vps/speed','vps/unlock']
+                 'admin/performance','vps/history','vps/clear','vps/line','vps/speed','vps/unlock']
         for path in paths:
             self.assertEqual(self.post(path).status_code, 302)
         self.login()
@@ -485,7 +485,8 @@ class AdminAPITests(unittest.TestCase):
                 patch.object(vps, 'history', side_effect=lookup), \
                 patch.object(vps, 'run_line', return_value={'kind': 'line', 'at': 2}) as line, \
                 patch.object(vps, 'run_speed', return_value={'kind': 'speed', 'at': 3}) as speed, \
-                patch.object(vps, 'run_unlock', return_value={'kind': 'unlock', 'at': 4}) as unlock:
+                patch.object(vps, 'run_unlock', return_value={'kind': 'unlock', 'at': 4}) as unlock, \
+                patch.object(vps, 'clear_history') as clear:
             response = self.post('vps/history', data='{}', content_type='application/json')
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json['ipv6'], True)
@@ -503,6 +504,10 @@ class AdminAPITests(unittest.TestCase):
                                  content_type='application/json')
             self.assertEqual(response.status_code, 200)
             unlock.assert_called_once_with('4', True)
+            response = self.post('vps/clear', data=json.dumps({'kind': 'line'}),
+                                 content_type='application/json')
+            self.assertEqual(response.status_code, 200)
+            clear.assert_called_once_with('line')
 
     def test_home_ip_info_uses_configured_v4_and_hides_disabled_v6(self):
         perf = self.main['performance']

@@ -3463,7 +3463,8 @@ def _vps_ipv6_allowed():
     try:
         if performance.settings().get("ipv6", True) is False:
             return False
-        return bool(performance.ipv6_status().get("kernel_enabled"))
+        status = performance.ipv6_status()
+        return bool(status.get("kernel_enabled") and status.get("available"))
     except Exception:
         return False
 
@@ -5306,6 +5307,17 @@ def admin_performance():
 @admin_api
 def vps_history():
     _admin_data()
+    return jsonify(ok=True, ipv6=_vps_ipv6_allowed(), **vps_test.history())
+
+
+@panel.route('/vps/clear', methods=['POST'])
+@admin_api
+def vps_clear():
+    data = _admin_data()
+    kind = data.get('kind')
+    if kind not in ('line', 'speed', 'unlock'):
+        raise ValueError('无效的历史记录类型')
+    vps_test.clear_history(kind)
     return jsonify(ok=True, ipv6=_vps_ipv6_allowed(), **vps_test.history())
 
 

@@ -35,6 +35,7 @@ class PerformanceModuleTests(unittest.TestCase):
         self.ipv6_addrs = self.root / 'if_inet6'
         self.ipv6_route = self.root / 'ipv6_route'
         self.sysctl_ipv6 = self.root / 'sysctl.d' / '99-huilang-ipv6.conf'
+        self.ipv6_state = self.root / 'ipv6-state.json'
         self.qdisc.write_text('fq_codel\n')
         self.cc.write_text('cubic\n')
         self.cc_list.write_text('cubic reno bbr\n')
@@ -62,6 +63,7 @@ class PerformanceModuleTests(unittest.TestCase):
             'PROC_IPV6_ADDRS': self.ipv6_addrs,
             'PROC_IPV6_ROUTE': self.ipv6_route,
             'SYSCTL_IPV6_FILE': self.sysctl_ipv6,
+            'IPV6_STATE': self.ipv6_state,
         }.items():
             guard = patch.object(performance, name, value)
             guard.start()
@@ -273,6 +275,30 @@ class PerformanceModuleTests(unittest.TestCase):
             self.assertEqual(self.ipv6_disable.read_text().strip(), '0')
             self.assertIn('net.ipv6.conf.all.disable_ipv6 = 0', self.sysctl_ipv6.read_text())
         self.assertIn(['systemctl', 'restart', 'systemd-sysctl.service'], calls)
+
+    def test_ipv6_reenable_restores_addresses_and_default_route(self):
+        calls = []
+        with patch.object(performance, '_run', self.run_mock(calls)):
+            performance.apply_ipv6(False)
+        self.assertTrue(self.ipv6_state.exists())
+        snapshot = json.loads(self.ipv6_state.read_text())
+        self.assertEqual(snapshot['addresses'], [
+            {'address': '240e:d20:1234:5678::1', 'prefix': 64, 'dev': 'eth0'}])
+        self.assertEqual(snapshot['default_routes'], [{'dev': 'eth0', 'metric': 1024}])
+        self.ipv6_addrs.write_text('')
+        self.ipv6_route.write_text('')
+        calls.clear()
+        with patch.object(performance, '_run', self.run_mock(calls)):
+            performance.apply_ipv6(True)
+        self.assertIn(
+            ['ip', '-6', 'addr', 'replace', '240e:d20:1234:5678::1/64', 'dev', 'eth0'],
+            calls,
+        )
+        self.assertIn(
+            ['ip', '-6', 'route', 'replace', 'default', 'dev', 'eth0', 'metric', '1024'],
+            calls,
+        )
+        self.assertFalse(self.ipv6_state.exists())
 
     def test_ipv6_switch_rolls_back_and_requires_kernel_support(self):
         calls = []

@@ -143,14 +143,33 @@ traceroute to 240e:96c:6000:2100::cf, 18 hops max
 
         with patch.object(vps_test, 'UNLOCK_SERVICES', (('demo', 'Demo', fake_service),)), \
              patch.object(vps_test, '_unlock_ip_identity', return_value={
-                 'address': '203.0.113.10', 'verdict': {'code': 'native', 'label': '原生'},
+                 'address': '203.0.113.10', 'country': 'US', 'countries': ['US'],
+                 'verdict': {'code': 'native', 'label': '原生'},
                  'sources': [],
              }):
             unlock = vps_test.run_unlock('4')
         self.assertEqual(unlock['services'][0]['label'], '解锁')
         self.assertEqual(unlock['ip']['address'], '203.0.113.10')
+        self.assertEqual(unlock['services'][0]['native_label'], '原生')
         self.assertEqual(vps_test.history('unlock')[0]['services'][0]['region'], 'US')
         self.assertEqual(vps_test.history('unlock')[0]['ip']['address'], '203.0.113.10')
+
+    def test_unlock_native_labels_and_clear_history(self):
+        self.assertEqual(vps_test._unlock_native_label('US', 'US'), (True, '原生'))
+        self.assertEqual(vps_test._unlock_native_label('US', 'JP'), (False, '地区不一致'))
+        self.assertEqual(vps_test._unlock_native_label('CN', 'US'), (False, '被识别为中国'))
+        self.assertEqual(vps_test._unlock_native_label('US', 'CN'), (False, '本机被识别为中国'))
+        self.assertEqual(vps_test._unlock_native_label('', 'US'), (None, ''))
+        for kind in ('line', 'speed', 'unlock'):
+            vps_test._append_history(kind, {'kind': kind, 'at': 100, 'family': '4'})
+        vps_test.clear_history('line')
+        self.assertEqual(vps_test.history('line'), [])
+        self.assertEqual(len(vps_test.history('speed')), 1)
+        vps_test.clear_history()
+        self.assertEqual(vps_test.history('speed'), [])
+        self.assertEqual(vps_test.history('unlock'), [])
+        with self.assertRaises(ValueError):
+            vps_test.clear_history('bad')
 
     def test_ip_identity_classifies_native_china_and_broadcast(self):
         def source(key, country, ip='203.0.113.10'):

@@ -1,4 +1,5 @@
 """Route/speed/unlock diagnostics with mocked network calls."""
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -105,10 +106,79 @@ traceroute to 240e:96c:6000:2100::cf, 18 hops max
         def fake_service(_family):
             return vps_test._service('demo', 'Demo', 'yes', 'US')
 
-        with patch.object(vps_test, 'UNLOCK_SERVICES', (('demo', 'Demo', fake_service),)):
+        with patch.object(vps_test, 'UNLOCK_SERVICES', (('demo', 'Demo', fake_service),)), \
+             patch.object(vps_test, '_unlock_ip_identity', return_value={
+                 'address': '203.0.113.10', 'verdict': {'code': 'native', 'label': '原生'},
+                 'sources': [],
+             }):
             unlock = vps_test.run_unlock('4')
         self.assertEqual(unlock['services'][0]['label'], '解锁')
+        self.assertEqual(unlock['ip']['address'], '203.0.113.10')
         self.assertEqual(vps_test.history('unlock')[0]['services'][0]['region'], 'US')
+        self.assertEqual(vps_test.history('unlock')[0]['ip']['address'], '203.0.113.10')
+
+    def test_ip_identity_classifies_native_china_and_broadcast(self):
+        def source(key, country, ip='203.0.113.10'):
+            return {'key': key, 'name': key, 'ip': ip, 'country': country,
+                    'region': '', 'org': '', 'error': ''}
+
+        native = vps_test._ip_identity_result([
+            source('cloudflare', 'US'), source('ipinfo', 'US'), source('ip.sb', 'US'),
+        ])
+        self.assertEqual(native['verdict']['code'], 'native')
+        self.assertTrue(native['native'])
+        self.assertFalse(native['china'])
+        china = vps_test._ip_identity_result([
+            source('cloudflare', 'CN'), source('ipinfo', 'CN'), source('ip.sb', 'CN'),
+        ])
+        self.assertEqual(china['verdict']['code'], 'china')
+        self.assertTrue(china['china'])
+        self.assertFalse(china['native'])
+        partial = vps_test._ip_identity_result([
+            source('cloudflare', 'CN'), source('ipinfo', 'US'), source('ip.sb', 'US'),
+        ])
+        self.assertEqual(partial['verdict']['code'], 'partial-china')
+        self.assertTrue(partial['china'])
+        broadcast = vps_test._ip_identity_result([
+            source('cloudflare', 'US'), source('ipinfo', 'JP'),
+        ])
+        self.assertEqual(broadcast['verdict']['code'], 'mixed')
+        self.assertIn('归属不一致', broadcast['verdict']['label'])
+        mismatch = vps_test._ip_identity_result([
+            source('cloudflare', 'US', '203.0.113.10'),
+            source('ipinfo', 'US', '203.0.113.11'),
+        ])
+        self.assertEqual(mismatch['verdict']['code'], 'mixed')
+        self.assertIn('地址不一致', mismatch['verdict']['label'])
+        single = vps_test._ip_identity_result([source('cloudflare', 'US')])
+        self.assertEqual(single['verdict']['code'], 'single')
+        self.assertIsNone(single['native'])
+        failed = vps_test._ip_identity_result([
+            {'key': 'cloudflare', 'error': 'boom'}, {'key': 'ipinfo', 'error': 'boom'},
+        ])
+        self.assertEqual(failed['verdict']['code'], 'error')
+
+    def test_unlock_ip_identity_parses_sources(self):
+        def fake_http(family, url, **kwargs):
+            if 'cloudflare' in url:
+                body = 'ip=203.0.113.10\nloc=CN\n'
+            elif 'ipinfo' in url:
+                body = json.dumps({'ip': '203.0.113.10', 'country': 'US',
+                                   'city': 'Los Angeles', 'region': 'California',
+                                   'org': 'AS64500 Example'})
+            else:
+                body = json.dumps({'ip': '203.0.113.10', 'country_code': 'US',
+                                   'isp': 'Example ISP'})
+            return {'code': 200, 'url': url, 'body': body, 'error': ''}
+
+        with patch.object(vps_test, '_http', side_effect=fake_http):
+            identity = vps_test._unlock_ip_identity('4')
+        self.assertEqual(identity['address'], '203.0.113.10')
+        self.assertEqual(identity['countries'], ['CN', 'US'])
+        self.assertEqual(identity['verdict']['code'], 'partial-china')
+        self.assertTrue(identity['china'])
+        self.assertEqual({source['key'] for source in identity['sources']},
+                         {'cloudflare', 'ipinfo', 'ip.sb'})
 
     def test_ipv6_requests_are_rejected_when_switch_is_off(self):
         with self.assertRaises(ValueError):

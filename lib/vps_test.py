@@ -520,6 +520,177 @@ def _http(family, url, headers=(), timeout=6, data=None):
     }
 
 
+def _ip_country(value):
+    value = str(value or '').strip().upper()
+    return value if re.fullmatch(r'[A-Z]{2}', value) else ''
+
+
+def _ip_address(value, family):
+    try:
+        address = ipaddress.ip_address(str(value or '').strip())
+    except ValueError:
+        return ''
+    if address.version != (6 if family == '6' else 4):
+        return ''
+    if address.is_loopback or address.is_unspecified or address.is_link_local:
+        return ''
+    return str(address)
+
+
+def _ip_json(response):
+    try:
+        data = json.loads(response.get('body') or '')
+    except (TypeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _ip_source_cloudflare(family):
+    response = _http(family, 'https://www.cloudflare.com/cdn-cgi/trace', timeout=5)
+    item = {'key': 'cloudflare', 'name': 'Cloudflare', 'ip': '', 'country': '',
+            'region': '', 'org': 'Cloudflare', 'error': ''}
+    body = response.get('body') or ''
+    if not body:
+        item['error'] = response.get('error') or 'Cloudflare 无法访问'
+        return item
+    fields = {}
+    for line in body.splitlines():
+        key, sep, value = line.partition('=')
+        if sep:
+            fields[key.strip()] = value.strip()
+    item['ip'] = _ip_address(fields.get('ip'), family)
+    item['country'] = _ip_country(fields.get('loc'))
+    if not item['ip'] and not item['country']:
+        item['error'] = 'Cloudflare 未返回地址或归属'
+    return item
+
+
+def _ip_source_ipinfo(family):
+    response = _http(family, 'https://ipinfo.io/json', timeout=5)
+    data = _ip_json(response)
+    item = {'key': 'ipinfo', 'name': 'ipinfo.io', 'ip': '', 'country': '',
+            'region': '', 'org': '', 'error': ''}
+    if not data:
+        item['error'] = response.get('error') or 'ipinfo.io 返回异常'
+        return item
+    item['ip'] = _ip_address(data.get('ip'), family)
+    item['country'] = _ip_country(data.get('country'))
+    item['region'] = ' · '.join(filter(None, (str(data.get('city') or '').strip(),
+                                              str(data.get('region') or '').strip())))
+    item['org'] = str(data.get('org') or '').strip()
+    if not item['ip'] and not item['country']:
+        item['error'] = 'ipinfo.io 未返回地址或归属'
+    return item
+
+
+def _ip_source_ipsb(family):
+    response = _http(family, 'https://api.ip.sb/geoip', timeout=5)
+    data = _ip_json(response)
+    item = {'key': 'ip.sb', 'name': 'ip.sb', 'ip': '', 'country': '',
+            'region': '', 'org': '', 'error': ''}
+    if not data:
+        item['error'] = response.get('error') or 'ip.sb 返回异常'
+        return item
+    item['ip'] = _ip_address(data.get('ip'), family)
+    item['country'] = _ip_country(data.get('country_code'))
+    item['region'] = ' · '.join(filter(None, (str(data.get('city') or '').strip(),
+                                              str(data.get('region') or '').strip())))
+    item['org'] = str(data.get('isp') or data.get('asn_organization') or '').strip()
+    if not item['ip'] and not item['country']:
+        item['error'] = 'ip.sb 未返回地址或归属'
+    return item
+
+
+def _ip_identity_result(sources):
+    """Cross-check the egress IP and country reported by independent sources."""
+    rows = [dict(source) for source in sources if isinstance(source, dict)]
+    addresses = []
+    countries = []
+    for source in rows:
+        if source.get('ip') and source['ip'] not in addresses:
+            addresses.append(source['ip'])
+        if source.get('country') and source['country'] not in countries:
+            countries.append(source['country'])
+    cloudflare = next((source for source in rows
+                       if source.get('key') == 'cloudflare' and source.get('ip')), None)
+    primary = cloudflare or next((source for source in rows if source.get('ip')), {})
+    counts = {}
+    for source in rows:
+        if source.get('country'):
+            counts[source['country']] = counts.get(source['country'], 0) + 1
+    country = (cloudflare or {}).get('country') or (
+        max(counts, key=counts.get) if counts else '')
+    available = sum(1 for source in rows if source.get('country'))
+    address_mismatch = len(addresses) > 1
+    code = 'unknown'
+    label = '无法识别归属'
+    if not available:
+        if any(source.get('error') for source in rows):
+            code, label = 'error', 'IP 识别失败'
+    elif countries == ['CN']:
+        code, label = 'china', '被识别为中国（CN）'
+    elif 'CN' in countries:
+        code, label = 'partial-china', '部分来源识别为中国（CN）'
+    elif len(countries) > 1:
+        code, label = 'mixed', '疑似广播（归属不一致：%s）' % ' / '.join(countries)
+    elif address_mismatch:
+        code, label = 'mixed', '多来源出口地址不一致（%s）' % countries[0]
+    elif available < 2:
+        code, label = 'single', '已识别为 %s（来源不足）' % countries[0]
+    else:
+        code, label = 'native', '原生（多源归属一致：%s）' % countries[0]
+    notes = []
+    if address_mismatch:
+        notes.append('各来源看到的出口地址不一致：' + '、'.join(addresses))
+    if available == 1:
+        notes.append('仅 1 个来源返回归属，无法确认原生或广播')
+    if code == 'china':
+        notes.append('可用地理来源均将出口识别为中国')
+    elif code == 'partial-china':
+        notes.append('至少一个来源将出口识别为中国，其他来源归属不同')
+    elif code == 'mixed' and len(countries) > 1:
+        notes.append('多个来源的归属国家不一致，可能为广播 IP 或数据库偏差')
+    elif code == 'native':
+        notes.append('多个来源的出口地址和归属国家一致；原生判定不代表住宅 IP')
+    elif code == 'error':
+        notes.append('所有地理来源均不可用，请检查服务器网络或稍后重试')
+    return {
+        'address': primary.get('ip', ''),
+        'addresses': addresses,
+        'country': country,
+        'countries': countries,
+        'native': True if code == 'native' else (
+            None if code in ('single', 'unknown', 'error') else False),
+        'china': 'CN' in countries,
+        'verdict': {'code': code, 'label': label},
+        'note': '；'.join(notes),
+        'sources': rows,
+    }
+
+
+def _unlock_ip_identity(family):
+    family = _family(family)
+    probes = (
+        ('cloudflare', 'Cloudflare', _ip_source_cloudflare),
+        ('ipinfo', 'ipinfo.io', _ip_source_ipinfo),
+        ('ip.sb', 'ip.sb', _ip_source_ipsb),
+    )
+    results = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        pending = {}
+        for key, name, probe in probes:
+            future = pool.submit(probe, family)
+            pending[future] = (key, name)
+        for future in concurrent.futures.as_completed(pending):
+            key, name = pending[future]
+            try:
+                results[key] = future.result()
+            except Exception:
+                results[key] = {'key': key, 'name': name, 'ip': '', 'country': '',
+                                'region': '', 'org': '', 'error': '检测任务失败'}
+    return _ip_identity_result([results[key] for key, _name, _probe in probes])
+
+
 def _service(key, name, status, region='', note='', label=None):
     return {
         'key': key, 'name': name, 'status': status,
@@ -713,7 +884,8 @@ def run_unlock(family='4', ipv6_allowed=True):
         raise ValueError('IPv6 开关未开启，无法进行 IPv6 IP 解锁检测')
     with _test_lock():
         results = {}
-        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=7) as pool:
+            identity = pool.submit(_unlock_ip_identity, family)
             pending = {}
             for key, name, check in UNLOCK_SERVICES:
                 future = pool.submit(check, family)
@@ -724,12 +896,16 @@ def run_unlock(family='4', ipv6_allowed=True):
                     results[key] = future.result()
                 except Exception:
                     results[key] = _service(key, name, 'error', note='检测任务失败')
+            try:
+                ip_identity = identity.result()
+            except Exception:
+                ip_identity = _ip_identity_result([])
         services = []
         for key, name, _check in UNLOCK_SERVICES:
             services.append(results.get(key) or _service(key, name, 'error', note='检测任务失败'))
         result = {
             'kind': 'unlock', 'at': int(time.time()), 'family': family,
-            'services': services,
+            'ip': ip_identity, 'services': services,
         }
         _append_history('unlock', result)
         return result

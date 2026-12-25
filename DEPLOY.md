@@ -266,7 +266,7 @@ huilang v2.0.10
 
 **验证指定每月重置日和时间**：仅用测试租户操作。给有少量用量的租户提前续费，选择「续期 3 个月 → 流量在指定每月重置日和时间重置」，选择每月日期和时间。保存后核对到期时间已延长、首次重置前原月配额和重置时间不变；到首次重置时间后核对已用流量清零、配额切换，后续每月按该日期和时间重置；短月应取月底。选择指定到期时间时也应显示续期流量处理选项。
 
-**验证 VPS 性能测试**：进入「运维 → VPS 性能测试」。线路测试在 IPv6 开启时分别显示 IPv4 / IPv6 三网结果并保存历史；关闭 IPv6 后应只检测 IPv4 或跳过 IPv6。测速页分别执行下载、上传；IP 解锁页显示各服务状态。若服务器缺少 `traceroute`、`ping` 或 `curl`，先确认安装依赖；测试互斥，运行期间重复点击应提示稍后再试。首页应显示 IPv4，IPv6 开启时显示全局 IPv6 地址，关闭后隐藏 IPv6。
+**验证 VPS 性能测试**：进入「运维 → VPS 性能测试」。线路测试在 IPv6 开启时分别显示 IPv4 / IPv6 三网结果并保存历史；关闭 IPv6 后应只检测 IPv4 或跳过 IPv6。测速页分别执行下载、上传；IP 解锁页应显示各服务状态，并在顶部显示「IP 识别地址」及 Cloudflare、ipinfo.io、ip.sb 三个来源的出口地址与归属；多来源归属一致时显示「原生」，任一来源识别为中国时显示「被识别为中国」或「部分来源识别为中国」，归属或出口地址不一致时显示疑似广播/多出口提示。若服务器缺少 `traceroute`、`ping` 或 `curl`，先确认安装依赖；测试互斥，运行期间重复点击应提示稍后再试。首页应显示 IPv4，IPv6 开启时显示全局 IPv6 地址，关闭后隐藏 IPv6。
 
 主面板累计数据升级为分用户和节点的账本。更新程序在首次迁移前保留一份 `/opt/huilang/main/traffic_totals.pre-billing.json`，不代替整机备份。回退旧版需停止写入并配套还原升级前的主面板账本、租户数据和服务配置，不能让旧版直接写新账本。还原快照会丢失快照之后的用量。
 
@@ -335,7 +335,7 @@ huilang uninstall
   - `panel_auth.json` 缺失时不再回退到 `admin/admin`，而是拒绝登录；更新时如果该文件缺失，安装器会生成并打印新的随机凭据。
   - Limit 面板运行时不再调用 `api.ipify.org`；公网 IP 由安装器写入 `/opt/huilang/limit/server_ip`。
 - 申请证书会优先复用已有且支持证书配置档的 acme.sh；否则从官方仓库下载 3.1.8 并核对 SHA-256。使用独立的 `/opt/huilang/main/.acme-ip` 目录，不会批量续签其他域名。请妥善保护其中的账号数据和私钥。
-- 安装脚本仍会访问 `api.ipify.org`、`ipv4.icanhazip.com`、`ifconfig.me` 来探测公网 IP，并从 GitHub/PyPI/系统软件源下载依赖；这些服务会看到 VPS 的公网 IP，但脚本不会上传面板密码、节点配置或流量数据。
+- 安装脚本仍会访问 `api.ipify.org`、`ipv4.icanhazip.com`、`ifconfig.me` 来探测公网 IP，并从 GitHub/PyPI/系统软件源下载依赖；IP 解锁页的 IP 识别会访问 Cloudflare trace、`ipinfo.io/json` 和 `api.ip.sb/geoip`；这些服务会看到 VPS 的公网 IP，但不会上传面板密码、节点配置或流量数据。
 - 主面板以 root 运行，并可以管理系统服务和防火墙，请务必使用强密码、限制面板端口的来源 IP，并保护好 `/opt/huilang/main/panel_auth.json`。
 - 建议定期备份：`/opt/huilang`、`/usr/local/etc/xray`、`/etc/hysteria`、`/etc/systemd/system/huilang-*`。
 - Xray 通过官方 `XTLS/Xray-install` 脚本安装（脚本本身未固定版本哈希）；Python 依赖 `flask`/`gunicorn` 也未固定版本。Hysteria2 v2.13.0 的二进制在脚本内固定了 SHA256，并已与官方 release 资产摘要核对一致。追求最高可复现性时，建议自行固定这些上游版本。

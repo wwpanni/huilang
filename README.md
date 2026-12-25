@@ -209,9 +209,9 @@ huilang uninstall
 
 - **线路测试**：检测 VPS 回程到上海方向电信、联通、移动的线路类型，支持 IPv4 / IPv6；根据路由追踪中的常见骨干 ASN 和 IP 段识别 CN2、CTG、9929、CUG、CMIN2、CMI、163、4837、CMNET 等，并给出三网优化、部分优化或普通线路的参考结论，保留最近 20 次历史记录。IPv6 开关关闭时跳过 IPv6 检测。
 - **测速**：使用 Cloudflare Speed 节点进行下载、上传测速，可选择 IPv4 / IPv6，保留最近 20 次记录。
-- **IP 解锁**：检测 Netflix、YouTube Premium、Prime Video、Disney+、ChatGPT、Claude、Grok、Gemini、Reddit 的可用性，可选择 IPv4 / IPv6，保留最近 20 次记录。
+- **IP 解锁**：检测 Netflix、YouTube Premium、Prime Video、Disney+、ChatGPT、Claude、Grok、Gemini、Reddit 的可用性，并可选择 IPv4 / IPv6，保留最近 20 次记录。页面顶部同时显示 IP 识别结果：出口地址、Cloudflare / ipinfo.io / ip.sb 各自看到的归属，以及「原生（多源归属一致）」「被识别为中国」「部分来源识别为中国」「疑似广播（归属不一致）」或「多来源出口地址不一致」结论。原生判定仅表示多个来源的地址和归属一致，不等同于住宅 IP；少数来源可能因线路或数据库差异看到不同出口。
 
-线路和解锁检测依赖服务器可用的 `traceroute`、`ping` 和 `curl`，安装脚本会一并安装；测试结果仅作线路和 IP 质量参考，实际体验会随时段和目标站点变化。测试任务互斥执行，同一时间只运行一项。
+线路和解锁检测依赖服务器可用的 `traceroute`、`ping` 和 `curl`，安装脚本会一并安装；IP 识别会向 Cloudflare、ipinfo.io、ip.sb 发送服务器出口 IP 查询，不携带面板账号、节点配置或流量数据。测试结果仅作线路和 IP 质量参考，实际体验会随时段和目标站点变化。测试任务互斥执行，同一时间只运行一项。
 
 ### 系统管理 → 磁盘清理、日志设置
 

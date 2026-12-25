@@ -1769,6 +1769,46 @@ function vpsVerdictTone(code) {
 function vpsUnlockTone(status) {
   return {yes: 'ok', no: 'bad', partial: 'warn', error: 'bad'}[status] || 'muted';
 }
+function vpsIpTone(code) {
+  return {native: 'ok', china: 'bad', 'partial-china': 'warn',
+          mixed: 'warn', error: 'bad'}[code] || 'muted';
+}
+function vpsIpIdentityCard(identity) {
+  const card = element('section', undefined, 'vps-ipcheck');
+  const head = element('div', undefined, 'vps-ipcheck-head');
+  head.append(element('strong', 'IP 识别地址'));
+  const verdict = identity.verdict || {};
+  head.append(vpsBadge(verdict.label || '未识别', vpsIpTone(verdict.code)));
+  card.append(head);
+  const line = element('div', undefined, 'vps-ipcheck-address');
+  line.append(element('span', '识别地址'));
+  line.append(element('code', identity.address || '—'));
+  if (Array.isArray(identity.countries) && identity.countries.length) {
+    line.append(element('span', '归属 ' + identity.countries.join(' / '),
+      'vps-ipcheck-country'));
+  }
+  card.append(line);
+  if (identity.note) card.append(element('p', identity.note, 'vps-ipcheck-note'));
+  const sources = Array.isArray(identity.sources) ? identity.sources : [];
+  if (sources.length) {
+    const grid = element('div', undefined, 'vps-ipcheck-sources');
+    for (const source of sources) {
+      const row = element('div', undefined, 'vps-ipcheck-source');
+      row.append(element('b', source.name || source.key || '来源'));
+      const detail = [];
+      if (source.country) detail.push('归属 ' + source.country);
+      if (source.region) detail.push(source.region);
+      if (source.org) detail.push(source.org);
+      if (source.error) detail.push(source.error);
+      row.append(element('code', source.ip || '—'));
+      row.append(element('span', detail.join(' · ') || '无数据'));
+      if (source.error) row.classList.add('vps-ipcheck-error');
+      grid.append(row);
+    }
+    card.append(grid);
+  }
+  return card;
+}
 function vpsSetStatus(kind, text, error = false) {
   const node = $('vps-' + kind + '-status');
   if (!node) return;
@@ -1955,6 +1995,7 @@ function renderVpsUnlock(result) {
     return;
   }
   box.append(element('div', `IPv${result.family} · ${vpsTime(result.at)}`, 'vps-family-meta'));
+  if (result.ip) box.append(vpsIpIdentityCard(result.ip));
   const grid = element('div', undefined, 'vps-unlock-grid');
   for (const service of result.services || []) {
     const card = element('div', undefined, 'vps-unlock-item');
@@ -1987,6 +2028,11 @@ function renderVpsUnlockHistory(rows) {
     const no = services.filter(s => s.status === 'no').length;
     body.append(element('b', 'IPv' + row.family));
     body.append(element('span', `解锁 ${yes} · 屏蔽 ${no} · 其他 ${Math.max(0, services.length - yes - no)}`));
+    if (row.ip && row.ip.verdict) {
+      body.append(vpsBadge(row.ip.verdict.label || 'IP 未识别',
+        vpsIpTone(row.ip.verdict.code)));
+      if (row.ip.address) body.append(element('span', row.ip.address, 'vps-history-ip'));
+    }
     item.append(body);
     box.append(item);
   }

@@ -1,9 +1,11 @@
 """Optional performance switches controlled from the main panel.
 
-All switches are off by default so an untouched installation keeps the
-previous GOGC=50, kernel-default BBR state and Xray sniffing behaviour.
+BBR, GOGC and sniffing default to the previous GOGC=50, kernel-default BBR
+state and Xray sniffing behaviour. IPv6 defaults to enabled like a stock
+Linux installation; the form auto-detects its current state.
 """
 
+import ipaddress
 import json
 import os
 import subprocess
@@ -19,6 +21,12 @@ SYSTEMD_DIR = Path("/etc/systemd/system")
 PROC_QDISC = Path("/proc/sys/net/core/default_qdisc")
 PROC_CC = Path("/proc/sys/net/ipv4/tcp_congestion_control")
 PROC_CC_LIST = Path("/proc/sys/net/ipv4/tcp_available_congestion_control")
+PROC_IPV6_DISABLE = Path("/proc/sys/net/ipv6/conf/all/disable_ipv6")
+PROC_IPV6_DEFAULT = Path("/proc/sys/net/ipv6/conf/default/disable_ipv6")
+PROC_IPV6_LO = Path("/proc/sys/net/ipv6/conf/lo/disable_ipv6")
+PROC_IPV6_ADDRS = Path("/proc/net/if_inet6")
+PROC_IPV6_ROUTE = Path("/proc/net/ipv6_route")
+SYSCTL_IPV6_FILE = Path("/etc/sysctl.d/99-huilang-ipv6.conf")
 
 GOGC_UNITS = (
     "xray.service",
@@ -28,11 +36,11 @@ GOGC_UNITS = (
 )
 GOGC_DEFAULT = 50
 GOGC_VALUES = (50, 100, 150, 200)
-KEYS = ("bbr", "gogc", "sniffing_off")
+KEYS = ("bbr", "gogc", "sniffing_off", "ipv6")
 
 
 def _defaults():
-    return {"bbr": False, "gogc": GOGC_DEFAULT, "sniffing_off": False}
+    return {"bbr": False, "gogc": GOGC_DEFAULT, "sniffing_off": False, "ipv6": True}
 
 
 def _gogc_value(value):
@@ -54,6 +62,7 @@ def _settings(value):
         "bbr": value.get("bbr") is True,
         "gogc": _gogc_value(value.get("gogc")),
         "sniffing_off": value.get("sniffing_off") is True,
+        "ipv6": value.get("ipv6", True) is not False,
     }
 
 
@@ -67,6 +76,73 @@ def settings():
 
 def sniffing_enabled():
     return not settings()["sniffing_off"]
+
+
+def _ipv6_proc_keys():
+    return (
+        ("net.ipv6.conf.all.disable_ipv6", PROC_IPV6_DISABLE),
+        ("net.ipv6.conf.default.disable_ipv6", PROC_IPV6_DEFAULT),
+        ("net.ipv6.conf.lo.disable_ipv6", PROC_IPV6_LO),
+    )
+
+
+def _ipv6_system():
+    """Read the current host IPv6 state without changing anything."""
+    errors = []
+    try:
+        disabled = PROC_IPV6_DISABLE.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        disabled = ""
+    except OSError as exc:
+        disabled = ""
+        errors.append("无法读取系统 IPv6 状态：%s" % exc)
+    if disabled == "0":
+        kernel_enabled = True
+    elif disabled == "1":
+        kernel_enabled = False
+    else:
+        kernel_enabled = None
+
+    addresses = []
+    try:
+        lines = PROC_IPV6_ADDRS.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        lines = []
+    except OSError as exc:
+        lines = []
+        errors.append("无法读取 IPv6 地址：%s" % exc)
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 6 or parts[3] != "00" or parts[5] == "lo":
+            continue
+        try:
+            addresses.append(str(ipaddress.IPv6Address(int(parts[0], 16))))
+        except ValueError:
+            continue
+
+    default_route = False
+    try:
+        for line in PROC_IPV6_ROUTE.read_text(encoding="utf-8").splitlines():
+            parts = line.split()
+            if len(parts) >= 10 and parts[0] == "0" * 32 and parts[1] == "00":
+                default_route = True
+                break
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        errors.append("无法读取 IPv6 路由：%s" % exc)
+
+    return {
+        "kernel_enabled": kernel_enabled,
+        "addresses": addresses,
+        "default_route": default_route,
+        "available": bool(kernel_enabled and addresses and default_route),
+        "errors": errors,
+    }
+
+
+def ipv6_status():
+    return _ipv6_system()
 
 
 def detect(include_units=True):
@@ -142,6 +218,7 @@ def detect(include_units=True):
             "active_units": sorted(set(active_units)),
             "error": gogc_error,
         },
+        "ipv6": _ipv6_system(),
     }
 
 
@@ -179,10 +256,15 @@ def form_state(sniffing=None):
     else:
         sniffing_off = saved["sniffing_off"]
 
+    ipv6_state = status.get("ipv6") or {}
+    kernel_enabled = ipv6_state.get("kernel_enabled")
+    ipv6 = saved["ipv6"] if kernel_enabled is None else bool(kernel_enabled)
+
     return {
         "bbr": bbr,
         "gogc": gogc,
         "sniffing_off": sniffing_off,
+        "ipv6": ipv6,
     }
 
 def _atomic_text(path, text, mode=0o644):
@@ -209,11 +291,12 @@ def _write_json(path, data, mode=0o600):
     _atomic_text(path, json.dumps(data, ensure_ascii=False) + "\n", mode)
 
 
-def save(bbr=False, gogc=GOGC_DEFAULT, sniffing_off=False):
+def save(bbr=False, gogc=GOGC_DEFAULT, sniffing_off=False, ipv6=True):
     data = {
         "bbr": bbr is True,
         "gogc": _gogc_value(gogc),
         "sniffing_off": sniffing_off is True,
+        "ipv6": ipv6 is not False,
     }
     _write_json(CONFIG, data, 0o644)
     return data
@@ -409,3 +492,62 @@ def apply_gogc(value):
     if changed:
         _run(["systemctl", "daemon-reload"], timeout=20)
     _restart_gogc_units()
+
+
+def _ipv6_sysctl_text(enabled):
+    value = "0" if enabled else "1"
+    return "".join(
+        "%s = %s\n" % (key, value) for key, _path in _ipv6_proc_keys()
+    )
+
+
+def apply_ipv6(enabled):
+    """Enable or disable IPv6 for the whole host and persist the choice."""
+    enabled = enabled is True
+    if not PROC_IPV6_DISABLE.exists():
+        raise RuntimeError("当前内核未启用 IPv6，无法切换整机 IPv6 开关")
+    target = "0" if enabled else "1"
+    try:
+        previous = SYSCTL_IPV6_FILE.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        previous = None
+    except OSError as exc:
+        raise RuntimeError("读取 IPv6 sysctl 配置失败：%s" % exc) from exc
+    before = {}
+    for key, path in _ipv6_proc_keys():
+        try:
+            before[key] = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            before[key] = ""
+
+    _atomic_text(SYSCTL_IPV6_FILE, _ipv6_sysctl_text(enabled), 0o644)
+    try:
+        _run(["systemctl", "restart", "systemd-sysctl.service"], timeout=20)
+        for key, path in _ipv6_proc_keys():
+            if not path.exists():
+                continue
+            actual = _read_proc(path)
+            if actual != target:
+                raise RuntimeError(
+                    "IPv6 设置未生效（%s=%s，目标 %s）" % (key, actual, target)
+                )
+    except Exception:
+        try:
+            if previous is None:
+                SYSCTL_IPV6_FILE.unlink(missing_ok=True)
+            else:
+                _atomic_text(SYSCTL_IPV6_FILE, previous, 0o644)
+        except OSError:
+            pass
+        try:
+            _run(["systemctl", "restart", "systemd-sysctl.service"], timeout=20)
+        except Exception:
+            pass
+        for key, value in before.items():
+            if value not in ("0", "1"):
+                continue
+            try:
+                _run(["sysctl", "-w", "%s=%s" % (key, value)], timeout=10)
+            except Exception:
+                pass
+        raise

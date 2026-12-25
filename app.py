@@ -3296,6 +3296,19 @@ def _performance_form_state():
         return performance.settings()
 
 
+def _performance_ipv6_status():
+    try:
+        return performance.ipv6_status()
+    except Exception as exc:
+        return {
+            "kernel_enabled": None,
+            "addresses": [],
+            "default_route": False,
+            "available": False,
+            "errors": [str(exc)],
+        }
+
+
 def is_real_node(inbound):
     return inbound.get("protocol", "").lower() not in EXCLUDED_PROTOCOLS
 
@@ -4788,6 +4801,7 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
             hy2_json=json.dumps(hy2_json, ensure_ascii=False),
             clients=clients,
             perf=_performance_form_state(),
+            perf_ipv6=_performance_ipv6_status(),
             tenants=_limit_view(), protocol_labels=TENANT_PROTOCOLS,
             limit_on=_limit_on(),
             allowlist_hint=(not os.path.exists(ALLOWLIST_HINT_FILE)),
@@ -4804,6 +4818,7 @@ def _render_panel(flash_msg, flash_type, patch_name=None):
                                       nodes=[], hy2_nodes=[], protocol_labels=TENANT_PROTOCOLS,
                                       nodes_json="[]", hy2_json="[]", clients=[], tenants=[],
                                       perf=_performance_form_state(),
+                                      perf_ipv6=_performance_ipv6_status(),
                                       panel_username=panel_username, version=panel_update.CURRENT,
                                       reality_sites=node_template.sites(NODE_TEMPLATE_PATH))
         return html, {"nodes": [], "hy2": []}
@@ -4895,6 +4910,8 @@ def admin_billing():
 @panel.route('/admin/performance', methods=['POST'])
 @admin_api
 def admin_performance():
+    old = performance.settings()
+
     def pick(name):
         values = request.form.getlist(name)
         if len(values) > 1:
@@ -4927,8 +4944,17 @@ def admin_performance():
     else:
         raise ValueError('无效的性能优化设置')
 
-    old = performance.settings()
-    new = {'bbr': bbr, 'gogc': gogc, 'sniffing_off': sniffing_off}
+    ipv6_raw = pick('ipv6')
+    if ipv6_raw is None:
+        ipv6 = old['ipv6']
+    elif ipv6_raw == '0':
+        ipv6 = False
+    elif ipv6_raw == '1':
+        ipv6 = True
+    else:
+        raise ValueError('无效的性能优化设置')
+
+    new = {'bbr': bbr, 'gogc': gogc, 'sniffing_off': sniffing_off, 'ipv6': ipv6}
     if new == old:
         return _panel_state('性能优化设置未变化')
 
@@ -4949,6 +4975,9 @@ def admin_performance():
                 _touch_limit_sync_marker()
             except OSError as exc:
                 app.logger.warning('Performance sniffing sync marker failed: %s', exc)
+        if new['ipv6'] != old['ipv6']:
+            attempted.add('ipv6')
+            performance.apply_ipv6(new['ipv6'])
     except Exception as exc:
         rollback_errors = []
         try:
@@ -4974,6 +5003,11 @@ def admin_performance():
                 _touch_limit_sync_marker()
             except OSError as marker_exc:
                 app.logger.warning('Performance rollback sync marker failed: %s', marker_exc)
+        if 'ipv6' in attempted:
+            try:
+                performance.apply_ipv6(old['ipv6'])
+            except Exception as rollback_exc:
+                rollback_errors.append('IPv6：%s' % rollback_exc)
         suffix = ('；恢复时失败：' + '，'.join(rollback_errors)) if rollback_errors else ''
         raise RuntimeError('性能优化设置应用失败：%s%s' % (exc, suffix)) from exc
 
@@ -4986,6 +5020,8 @@ def admin_performance():
         ))
     if new['sniffing_off'] != old['sniffing_off']:
         changed.append('嗅探 ' + ('已关闭' if new['sniffing_off'] else '已开启'))
+    if new['ipv6'] != old['ipv6']:
+        changed.append('IPv6 ' + ('已启用' if new['ipv6'] else '已禁用'))
     message = '性能优化设置已保存'
     if changed:
         message += '：' + '，'.join(changed)

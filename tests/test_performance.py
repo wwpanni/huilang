@@ -29,9 +29,25 @@ class PerformanceModuleTests(unittest.TestCase):
         self.qdisc = self.root / 'default_qdisc'
         self.cc = self.root / 'tcp_congestion_control'
         self.cc_list = self.root / 'tcp_available_congestion_control'
+        self.ipv6_disable = self.root / 'disable_ipv6_all'
+        self.ipv6_default = self.root / 'disable_ipv6_default'
+        self.ipv6_lo = self.root / 'disable_ipv6_lo'
+        self.ipv6_addrs = self.root / 'if_inet6'
+        self.ipv6_route = self.root / 'ipv6_route'
+        self.sysctl_ipv6 = self.root / 'sysctl.d' / '99-huilang-ipv6.conf'
         self.qdisc.write_text('fq_codel\n')
         self.cc.write_text('cubic\n')
         self.cc_list.write_text('cubic reno bbr\n')
+        self.ipv6_disable.write_text('0\n')
+        self.ipv6_default.write_text('0\n')
+        self.ipv6_lo.write_text('0\n')
+        self.ipv6_addrs.write_text(
+            '240e0d20123456780000000000000001 02 40 00 00 eth0\n'
+            'fe800000000000000000000000000001 02 40 20 80 eth0\n'
+            '00000000000000000000000000000001 01 80 10 80 lo\n')
+        self.ipv6_route.write_text(
+            '00000000000000000000000000000000 00 00000000000000000000000000000000 00 '
+            '00000000000000000000000000000000 00000400 00000000 00000000 00000000 eth0\n')
         for name, value in {
             'CONFIG': self.config,
             'RESTORE_STATE': self.state,
@@ -40,15 +56,23 @@ class PerformanceModuleTests(unittest.TestCase):
             'PROC_QDISC': self.qdisc,
             'PROC_CC': self.cc,
             'PROC_CC_LIST': self.cc_list,
+            'PROC_IPV6_DISABLE': self.ipv6_disable,
+            'PROC_IPV6_DEFAULT': self.ipv6_default,
+            'PROC_IPV6_LO': self.ipv6_lo,
+            'PROC_IPV6_ADDRS': self.ipv6_addrs,
+            'PROC_IPV6_ROUTE': self.ipv6_route,
+            'SYSCTL_IPV6_FILE': self.sysctl_ipv6,
         }.items():
             guard = patch.object(performance, name, value)
             guard.start()
             self.addCleanup(guard.stop)
 
-    def run_mock(self, calls, fail_bb=False):
+    def run_mock(self, calls, fail_bb=False, fail_ipv6=False):
         def run(args, timeout=30):
             calls.append(args)
             if args == ['systemctl', 'restart', 'systemd-sysctl.service']:
+                if fail_ipv6 and self.sysctl_ipv6.exists() and 'disable_ipv6' in self.sysctl_ipv6.read_text():
+                    raise RuntimeError('injected ipv6 failure')
                 text = self.sysctl.read_text() if self.sysctl.exists() else ''
                 if fail_bb and 'net.ipv4.tcp_congestion_control = bbr' in text:
                     raise RuntimeError('injected sysctl failure')
@@ -61,6 +85,20 @@ class PerformanceModuleTests(unittest.TestCase):
                     self.qdisc.write_text(values['net.core.default_qdisc'] + '\n')
                 if 'net.ipv4.tcp_congestion_control' in values:
                     self.cc.write_text(values['net.ipv4.tcp_congestion_control'] + '\n')
+                if self.sysctl_ipv6.exists():
+                    values = {}
+                    for line in self.sysctl_ipv6.read_text().splitlines():
+                        if '=' in line:
+                            key, value = line.split('=', 1)
+                            values[key.strip()] = value.strip()
+                    targets = {
+                        'net.ipv6.conf.all.disable_ipv6': self.ipv6_disable,
+                        'net.ipv6.conf.default.disable_ipv6': self.ipv6_default,
+                        'net.ipv6.conf.lo.disable_ipv6': self.ipv6_lo,
+                    }
+                    for key, path in targets.items():
+                        if key in values:
+                            path.write_text(values[key] + '\n')
             if args[:2] == ['systemctl', 'list-units']:
                 stdout = (
                     'xray.service loaded active running Xray\n'
@@ -75,10 +113,11 @@ class PerformanceModuleTests(unittest.TestCase):
         return Mock(side_effect=run)
 
     def test_defaults_roundtrip_and_invalid_file(self):
-        self.assertEqual(performance.settings(), {'bbr': False, 'gogc': 50, 'sniffing_off': False})
+        self.assertEqual(performance.settings(),
+                         {'bbr': False, 'gogc': 50, 'sniffing_off': False, 'ipv6': True})
         self.assertTrue(performance.sniffing_enabled())
         self.assertEqual(performance.save(bbr=True, sniffing_off=True),
-                         {'bbr': True, 'gogc': 50, 'sniffing_off': True})
+                         {'bbr': True, 'gogc': 50, 'sniffing_off': True, 'ipv6': True})
         self.assertEqual(performance.settings()['bbr'], True)
         self.assertFalse(performance.sniffing_enabled())
         self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o644)
@@ -87,7 +126,8 @@ class PerformanceModuleTests(unittest.TestCase):
         self.config.write_text(json.dumps({'gogc': 999}))
         self.assertEqual(performance.settings()['gogc'], 50)
         self.config.write_text('{broken')
-        self.assertEqual(performance.settings(), {'bbr': False, 'gogc': 50, 'sniffing_off': False})
+        self.assertEqual(performance.settings(),
+                         {'bbr': False, 'gogc': 50, 'sniffing_off': False, 'ipv6': True})
 
     def test_bbr_records_baseline_and_restores_it(self):
         calls = []
@@ -154,7 +194,8 @@ class PerformanceModuleTests(unittest.TestCase):
         calls = []
         with patch.object(performance, '_run', self.run_mock(calls)):
             status = performance.detect()
-            self.assertEqual(status['settings'], {'bbr': False, 'gogc': 50, 'sniffing_off': False})
+            self.assertEqual(status['settings'],
+                             {'bbr': False, 'gogc': 50, 'sniffing_off': False, 'ipv6': True})
             self.assertTrue(status['bbr']['supported'])
             self.assertEqual(status['bbr']['available'], ['cubic', 'reno', 'bbr'])
             self.assertEqual(status['bbr']['qdisc'], 'fq_codel')
@@ -175,6 +216,10 @@ class PerformanceModuleTests(unittest.TestCase):
                 'default_qdisc': 'fq_codel', 'tcp_congestion_control': 'cubic'})
             self.assertEqual(set(status['gogc']['dropins']), set(performance.GOGC_UNITS))
             self.assertEqual(set(status['gogc']['dropin_values'].values()), {150})
+            self.assertTrue(status['ipv6']['kernel_enabled'])
+            self.assertEqual(status['ipv6']['addresses'], ['240e:d20:1234:5678::1'])
+            self.assertTrue(status['ipv6']['default_route'])
+            self.assertTrue(status['ipv6']['available'])
 
     def test_form_state_uses_current_system_configuration(self):
         self.qdisc.write_text('fq\n')
@@ -184,7 +229,7 @@ class PerformanceModuleTests(unittest.TestCase):
             'main_total': 1, 'main_enabled': 0,
             'tenant_total': 0, 'tenant_enabled': 0, 'errors': [],
         })
-        self.assertEqual(state, {'bbr': True, 'gogc': 50, 'sniffing_off': True})
+        self.assertEqual(state, {'bbr': True, 'gogc': 50, 'sniffing_off': True, 'ipv6': True})
 
         for index, unit in enumerate(performance.GOGC_UNITS[:2]):
             path = self.systemd / (unit + '.d') / '10-huilang-gogc.conf'
@@ -194,14 +239,16 @@ class PerformanceModuleTests(unittest.TestCase):
             'main_total': 1, 'main_enabled': 1,
             'tenant_total': 0, 'tenant_enabled': 0, 'errors': [],
         })
-        self.assertEqual(state, {'bbr': True, 'gogc': 100, 'sniffing_off': False})
+        self.assertEqual(state, {'bbr': True, 'gogc': 100, 'sniffing_off': False, 'ipv6': True})
 
         for unit in performance.GOGC_UNITS:
             path = self.systemd / (unit + '.d') / '10-huilang-gogc.conf'
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('[Service]\nEnvironment=GOGC=150\n')
         state = performance.form_state()
-        self.assertEqual(state, {'bbr': True, 'gogc': 150, 'sniffing_off': False})
+        self.assertEqual(state, {'bbr': True, 'gogc': 150, 'sniffing_off': False, 'ipv6': True})
+        self.ipv6_disable.write_text('1\n')
+        self.assertFalse(performance.form_state()['ipv6'])
 
     def test_detect_handles_missing_proc_and_service_errors(self):
         self.cc_list.unlink()
@@ -212,6 +259,32 @@ class PerformanceModuleTests(unittest.TestCase):
         self.assertTrue(status['bbr']['errors'])
         self.assertEqual(status['gogc']['active_units'], [])
         self.assertIn('systemd unavailable', status['gogc']['error'])
+
+    def test_ipv6_switch_writes_sysctl_and_verifies(self):
+        calls = []
+        with patch.object(performance, '_run', self.run_mock(calls)):
+            performance.apply_ipv6(False)
+            self.assertEqual(self.ipv6_disable.read_text().strip(), '1')
+            self.assertEqual(self.ipv6_default.read_text().strip(), '1')
+            self.assertEqual(self.ipv6_lo.read_text().strip(), '1')
+            text = self.sysctl_ipv6.read_text()
+            self.assertIn('net.ipv6.conf.all.disable_ipv6 = 1', text)
+            performance.apply_ipv6(True)
+            self.assertEqual(self.ipv6_disable.read_text().strip(), '0')
+            self.assertIn('net.ipv6.conf.all.disable_ipv6 = 0', self.sysctl_ipv6.read_text())
+        self.assertIn(['systemctl', 'restart', 'systemd-sysctl.service'], calls)
+
+    def test_ipv6_switch_rolls_back_and_requires_kernel_support(self):
+        calls = []
+        with patch.object(performance, '_run', self.run_mock(calls, fail_ipv6=True)):
+            with self.assertRaises(RuntimeError):
+                performance.apply_ipv6(False)
+        self.assertEqual(self.ipv6_disable.read_text().strip(), '0')
+        self.assertFalse(self.sysctl_ipv6.exists())
+        self.ipv6_disable.unlink()
+        with self.assertRaises(RuntimeError) as err:
+            performance.apply_ipv6(True)
+        self.assertIn('IPv6', str(err.exception))
 
 
 class LimitPerformanceConfigTests(unittest.TestCase):

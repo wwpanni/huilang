@@ -370,6 +370,61 @@ class AdminAPITests(unittest.TestCase):
                 self.assertFalse(perf.settings()['bbr'])
                 self.assertIn('boom', response.json['msg'])
 
+    def test_performance_ipv6_switch_validates_and_rolls_back(self):
+        self.login()
+        with tempfile.TemporaryDirectory() as td:
+            cfg = Path(td) / 'performance.json'
+            perf = self.main['performance']
+            render = lambda flash_msg, flash_type, patch_name=None: (
+                '<div class="wrap"></div>', {'nodes': [], 'hy2': []})
+            payload = {'bbr': '0', 'gogc': '50', 'sniffing_off': '0', 'ipv6': '1'}
+            with patch.dict(self.main, _render_panel=render,
+                            _main_config_set_sniffing=Mock(return_value=True),
+                            _touch_limit_sync_marker=Mock()), \
+                    patch.object(perf, 'CONFIG', cfg), \
+                    patch.object(perf, 'apply_bbr') as bbr, \
+                    patch.object(perf, 'apply_gogc') as gogc, \
+                    patch.object(perf, 'apply_ipv6') as ipv6:
+                response = self.post('admin/performance', data={**payload, 'ipv6': '0'})
+                self.assertEqual(response.status_code, 200)
+                ipv6.assert_called_once_with(False)
+                self.assertFalse(perf.settings()['ipv6'])
+                self.assertIn('IPv6 已禁用', response.json['msg'])
+                bbr.assert_not_called()
+                gogc.assert_not_called()
+
+                ipv6.reset_mock()
+                response = self.post('admin/performance', data=payload)
+                ipv6.assert_called_once_with(True)
+                self.assertTrue(perf.settings()['ipv6'])
+                self.assertIn('IPv6 已启用', response.json['msg'])
+
+                self.assertEqual(
+                    self.post('admin/performance', data={**payload, 'ipv6': 'maybe'}).status_code, 400)
+
+                response = self.post('admin/performance', data={**payload, 'ipv6': '0'})
+                self.assertTrue(response.json['ok'])
+                ipv6.reset_mock()
+                response = self.post('admin/performance',
+                                     data={k: v for k, v in payload.items() if k != 'ipv6'})
+                self.assertEqual(response.status_code, 200)
+                self.assertIn('未变化', response.json['msg'])
+                ipv6.assert_not_called()
+                self.assertFalse(perf.settings()['ipv6'])
+
+                calls = []
+                def flaky(enabled):
+                    calls.append(enabled)
+                    if enabled:
+                        raise RuntimeError('boom')
+                ipv6.reset_mock()
+                ipv6.side_effect = flaky
+                response = self.post('admin/performance', data=payload)
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(calls, [True, False])
+                self.assertFalse(perf.settings()['ipv6'])
+                self.assertIn('boom', response.json['msg'])
+
     def test_main_config_sniffing_updates_only_vless_inbounds(self):
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / 'config.json'
@@ -413,7 +468,7 @@ class AdminAPITests(unittest.TestCase):
             sniffing = {
                 'main_total': 2, 'main_enabled': 1,
                 'tenant_total': 2, 'tenant_enabled': 1, 'errors': []}
-            expected = {'bbr': True, 'gogc': 100, 'sniffing_off': False}
+            expected = {'bbr': True, 'gogc': 100, 'sniffing_off': False, 'ipv6': True}
             with patch.dict(self.main, CONFIG_PATH=str(main_config), LIMIT_DATA_DIR=str(limit / 'data')), \
                     patch.object(self.main['performance'], 'form_state', return_value=expected) as form_state:
                 data = self.main['_performance_form_state']()

@@ -334,6 +334,25 @@
           <p class="perf-detail"><b>弊端：</b>可能增加 CPU/内存开销；少数链路或共享网络环境可能不如默认 cubic；应用时会重载内核参数。</p>
         </div>
         <div class="perf-field">
+          <label for="perf-ipv6">IPv6（整机开关）</label>
+          <select id="perf-ipv6" name="ipv6">
+            <option value="0"{% if not perf.ipv6 %} selected{% endif %}>关闭（禁用整机 IPv6{% if perf_ipv6.kernel_enabled is not none and not perf_ipv6.available %}，推荐{% endif %}）</option>
+            <option value="1"{% if perf.ipv6 %} selected{% endif %}>开启（启用整机 IPv6{% if perf_ipv6.available %}，推荐{% endif %}）</option>
+          </select>
+          <p class="perf-detail"><b>有什么用：</b>通过系统 sysctl 在整机层面启用或禁用 IPv6。</p>
+          <p class="perf-detail"><b>好处：</b>不需要 IPv6 时，可避免域名解析或连接优先走不通的 IPv6 导致超时、变慢；需要时可一键恢复。</p>
+          <p class="perf-detail"><b>弊端：</b>关闭会中断本机全部 IPv6 连接（包括通过 IPv6 访问面板或 SSH）；开启后若线路 IPv6 不通，访问部分站点可能变慢。</p>
+          <p class="perf-detail"><b>当前检测：</b>
+            {% if perf_ipv6.kernel_enabled is none %}无法读取整机 IPv6 状态
+            {% elif perf_ipv6.kernel_enabled %}整机 IPv6 已启用
+            {% else %}整机 IPv6 已禁用{% endif %}
+            {% if perf_ipv6.addresses %} · 全局地址：{{ perf_ipv6.addresses[0] }}{% if perf_ipv6.addresses|length > 1 %}（共 {{ perf_ipv6.addresses|length }} 个）{% endif %}{% else %} · 未检测到全局 IPv6 地址{% endif %}
+            · 默认路由：{{ '有' if perf_ipv6.default_route else '无' }}
+            {% if perf_ipv6.errors %} · {{ perf_ipv6.errors|join('；') }}{% endif %}
+          </p>
+          <p class="perf-detail">保存后会写入 /etc/sysctl.d/99-huilang-ipv6.conf 并立即生效；不改变 Xray 监听地址。</p>
+        </div>
+        <div class="perf-field">
           <label for="perf-gogc">GOGC（Go 垃圾回收触发阈值）</label>
           <select id="perf-gogc" name="gogc">
             <option value="50"{% if perf.gogc == 50 %} selected{% endif %}>50（默认，优先省内存）</option>

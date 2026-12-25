@@ -371,10 +371,38 @@ def _set_next_quota(t, quota):
         t['quota_resets'] = [change, *queue]
 
 
+def _set_monthly_schedule(t, day, time_text, now):
+    """Reschedule recurring refills without touching quota, expiry or usage."""
+    if _deadline(t) <= now:
+        raise ValueError('已到期的租户请先续期，再调整每月重置日和时间')
+    first, schedule = _next_monthly_reset(day, time_text, now)
+    queue = _resets(t)
+    for item in queue:
+        item.update({key: schedule[key] for key in ('zone', 'day', 'time')})
+        item['reanchor'] = True
+    t.update(quota_zone=schedule['zone'], quota_day=schedule['day'],
+             quota_time=schedule['time'], quota_next=first)
+    t.pop('quota_bridge', None)
+    return first
+
+
 def _advance(t, stamp, schedule, now):
     """Switch calendars at a real reset, without creating a second last month."""
     zone = clock.zone()
-    base, day = _anchor(stamp, schedule, zone)
+    if schedule.get('reanchor'):
+        # An explicitly chosen monthly rule survives a paid switch even when
+        # its day does not match the switch instant itself.
+        try:
+            day = schedule.get('day')
+            if type(day) is not int or not 1 <= day <= 31:
+                raise ValueError
+            hour, minute, second = map(int, str(schedule.get('time', '')).split(':'))
+            base = datetime.fromtimestamp(stamp, zone).replace(
+                hour=hour, minute=minute, second=second, microsecond=0)
+        except (TypeError, ValueError, OverflowError, OSError):
+            base, day = _anchor(stamp, schedule, zone)
+    else:
+        base, day = _anchor(stamp, schedule, zone)
     at = _after(base, day, now)
     queue = _resets(t)
     stop = queue[0]['at'] if queue else _deadline(t)
@@ -461,9 +489,11 @@ def adjust_quota(t, quota, term, renewal, expected=None, *, next_quota=None, ren
         raise ValueError('请在续期时选择有效的流量处理方式')
     if renewal == 'immediate' and not expected:
         raise ValueError('请刷新后核对当前套餐，再选择流量立刻重置')
-    monthly = renewal == 'date' and (monthly_day is not None or monthly_time is not None)
+    monthly = monthly_day is not None or monthly_time is not None
     if monthly:
         day, hhmm = monthly_reset_rule(monthly_day, monthly_time)
+    if monthly and term == 0:
+        raise ValueError('改为不限时后不再按月重置，不能设置每月重置日和时间')
     if renewal == 'date' and not expected:
         raise ValueError('请刷新后核对当前套餐，再选择指定日期重置')
     if renewal == 'date' and not monthly and (renewal_at is None or type(renewal_at) is not int):
@@ -479,6 +509,8 @@ def adjust_quota(t, quota, term, renewal, expected=None, *, next_quota=None, ren
         t.pop('quota_resets', None)
         t.pop('quota_bridge', None)
         t.update(plan, quota_bytes=quota)
+        if monthly:
+            _set_monthly_schedule(t, day, hhmm, now)
         reset_usage(t)
         reconcile(t, renew=True)
         return '已清零用量，每月 %s GB。有效期：%s 至 %s（%s）。' % (
@@ -523,10 +555,14 @@ def adjust_quota(t, quota, term, renewal, expected=None, *, next_quota=None, ren
         return '已续期至 %s，%s 起清零并每月 %s GB（%s）。' % (
             _stamp(_deadline(t)), _stamp(first), _gb(quota), clock.zone_name())
     if renewal == 'reset':
-        try:
-            schedule = _calendar(*_renewal_anchor(t, end, clock.zone()))
-        except OverflowError:
-            raise ValueError('到期时间超出范围，请指定日期') from None
+        if monthly:
+            _first, schedule = _next_monthly_reset(day, hhmm, now)
+            schedule = {**schedule, 'reanchor': True}
+        else:
+            try:
+                schedule = _calendar(*_renewal_anchor(t, end, clock.zone()))
+            except OverflowError:
+                raise ValueError('到期时间超出范围，请指定日期') from None
     if term is not None:
         set_validity(t, term, now=now)
     if renewal == 'reset':
@@ -547,6 +583,10 @@ def adjust_quota(t, quota, term, renewal, expected=None, *, next_quota=None, ren
             t['quota_resets'] = remaining
         else:
             t.pop('quota_resets', None)
+    schedule_changed = False
+    if monthly and (t.get('quota_day') != day or t.get('quota_time') != hhmm):
+        _set_monthly_schedule(t, day, hhmm, now)
+        schedule_changed = True
     if abs(quota - old) > 1:  # Ignore one-byte rounding from displaying GB.
         t['quota_bytes'] = quota
     if next_quota is not None:
@@ -556,9 +596,11 @@ def adjust_quota(t, quota, term, renewal, expected=None, *, next_quota=None, ren
     reconcile(t, allow_restore=quota > old, renew=term is not None)
     if next_quota is not None:
         item = next_reset(t)
-        return '已保存，本期已用流量不变。%s（%s）重置后流量：%s GB。' % (
-            _stamp(item['at']), clock.zone_name(), _gb(item['quota_bytes']))
-    return '已保存配额和有效期，保留已用流量。'
+        note = ('；每月重置日和时间已设为每月 %d 日 %s' % (day, hhmm[:5])) if schedule_changed else ''
+        return '已保存，本期已用流量不变。%s（%s）重置后流量：%s GB%s。' % (
+            _stamp(item['at']), clock.zone_name(), _gb(item['quota_bytes']), note)
+    note = ('；每月重置日和时间已设为每月 %d 日 %s' % (day, hhmm[:5])) if schedule_changed else ''
+    return '已保存配额和有效期，保留已用流量' + note + '。'
 
 
 def admin_usage(t, human):
@@ -574,9 +616,31 @@ def admin_usage(t, human):
                 dates[term] = _stamp(at) if at <= MAX_TIME else ''
         except OverflowError:
             dates = dict.fromkeys(TERMS, '')
+    calendar = _current_calendar(t)
+    reset_day = calendar.get('day')
+    reset_time = calendar.get('time')
+    if not (type(reset_day) is int and 1 <= reset_day <= 31):
+        item = next_reset(t)
+        reset_day = item.get('day') if item else None
+        reset_time = item.get('time') if item else None
+    if type(reset_day) is not int or not 1 <= reset_day <= 31:
+        reset_day = reset_time = None
+    elif not isinstance(reset_time, str) or len(reset_time) < 5:
+        reset_time = None
+    else:
+        reset_time = reset_time[:5]
+    if reset_day is None or reset_time is None:
+        try:
+            local = datetime.fromtimestamp(int(time.time()), clock.zone())
+        except (OverflowError, OSError, TypeError, ValueError):
+            pass
+        else:
+            reset_day = reset_day or local.day
+            reset_time = reset_time or local.strftime('%H:%M')
     return dict(view, revision=_revision(t), renewal_day=day, renewal_dates=dates,
                 reset_count=len(queue), last_reset=_stamp(queue[-1]['at']) if queue else '',
-                renewal_gb=_gb(queue[-1]['quota_bytes']) if queue else None)
+                renewal_gb=_gb(queue[-1]['quota_bytes']) if queue else None,
+                reset_day=reset_day, reset_time=reset_time)
 
 
 def usage(t, human):

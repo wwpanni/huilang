@@ -486,6 +486,27 @@ class TenantAccessTests(unittest.TestCase):
         self.assertEqual(new['quota_resets'][0]['day'], 15)
         self.assertEqual(new['quota_resets'][0]['time'], '12:00:00')
 
+    def test_keep_route_adjusts_monthly_reset_day_and_time(self):
+        policy, clock = self.limit['billing'], Mock()
+        policy.time = self.main['billing'].time = clock
+        clock.time.return_value = server_time.wall(datetime(2028, 1, 7, 12, 30))
+        created = self.post('add', quota_gb=100, validity='3m')
+        self.assertIn('data-reset-day="7"', created['html'])
+        self.assertIn('data-reset-time="12:30"', created['html'])
+        t, = self.limit['load_tenants']()
+        key = 'setquota/' + t['id']
+        clock.time.return_value = server_time.wall(datetime(2028, 1, 10, 12))
+        before = policy.usage(t, str)
+        revision = policy.admin_usage(t, str)['revision']
+        result = self.admin(key, data=dict(quota_gb=100, validity='keep', renewal='keep',
+                                           renewal_day='15', renewal_time='12:00',
+                                           revision=revision)).json
+        self.assertTrue(result['ok'], result)
+        new, = self.limit['load_tenants']()
+        self.assertEqual(policy.usage(new, str)['expiry'], before['expiry'])
+        self.assertEqual(policy.usage(new, str)['next_reset'], '2028-01-15 12:00:00')
+        self.assertEqual(policy.usage(new, str)['used_gb'], before['used_gb'])
+
     def test_edit_next_quota_after_renewal_updates_both_panels_without_buying_another_term(self):
         policy, clock = self.limit['billing'], Mock()
         self.limit['_priv_reply'] = Mock(return_value={'ok': True})

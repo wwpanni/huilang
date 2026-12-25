@@ -68,7 +68,7 @@ class MenuTests(unittest.TestCase):
 
     def test_menu_address_and_no_automatic_update(self):
         out = self.menu('?', '1', '0')
-        for number in range(6):
+        for number in range(7):
             self.assertIn(f'{number}. ', out)
         self.assertIn('https://203.0.113.17:15432/original/login', out)
         self.assertFalse((self.main / 'update.lock').exists())
@@ -183,8 +183,56 @@ class MenuTests(unittest.TestCase):
             self.assertIn('后台更新已提交', self.menu('y', args=['update']))
             self.assertIn('已有更新任务', self.menu('4', '0'))
             self.assertEqual(update.status()['job']['target'], 'v1.1.18')
-            self.command.assert_called_once_with(['systemctl', 'start', '--no-block', 'huilang-update.service'],
-                                                 check=True, capture_output=True, timeout=5)
+        self.command.assert_called_once_with(['systemctl', 'start', '--no-block', 'huilang-update.service'],
+                                             check=True, capture_output=True, timeout=5)
+
+    def test_clear_firewall_blacklist_confirms_and_removes_deny_rules(self):
+        rules = [
+            {'num': 1, 'action': 'ALLOW', 'direction': 'IN',
+             'from': 'Anywhere', 'to': '443/tcp'},
+            {'num': 2, 'action': 'DENY', 'direction': 'IN',
+             'from': '198.51.100.7', 'to': 'Anywhere'},
+            {'num': 3, 'action': 'REJECT', 'direction': 'IN',
+             'from': '203.0.113.9', 'to': 'Anywhere'},
+            {'num': 4, 'action': 'DENY', 'direction': 'OUT',
+             'from': 'Anywhere', 'to': '198.51.100.8'},
+        ]
+        state = [('active', rules)]
+        calls = []
+
+        def run(args, **kwargs):
+            calls.append(list(args))
+            if args[:2] == ['ufw', '--force']:
+                state[0] = ('active', [
+                    rule for rule in state[0][1] if rule['num'] != int(args[-1])
+                ])
+            return subprocess.CompletedProcess(args, 0, '', '')
+
+        with patch.object(cli.node_firewall, 'lock') as lock, \
+                patch.object(cli.node_firewall, 'state', side_effect=lambda: state[0]), \
+                patch.object(cli.subprocess, 'run', side_effect=run):
+            out = self.menu('6', 'n', '6', 'y', '0')
+        self.assertIn('发现 2 条防火墙黑名单规则', out)
+        self.assertIn('#2 DENY 198.51.100.7 → Anywhere', out)
+        self.assertIn('已取消', out)
+        self.assertIn('已清空 2 条防火墙黑名单规则', out)
+        self.assertEqual(calls, [
+            ['ufw', '--force', 'delete', '2'],
+            ['ufw', '--force', 'delete', '3'],
+            ['systemctl', 'start', '--no-block', 'huilang-firewall-save.service'],
+        ])
+        self.assertGreaterEqual(lock.call_count, 2)
+
+    def test_clear_firewall_blacklist_handles_empty_and_inactive(self):
+        with patch.object(cli.node_firewall, 'lock'), \
+                patch.object(cli.node_firewall, 'state', return_value=('inactive', [])):
+            self.assertIn('UFW 未启用', self.menu('6', '0'))
+        with patch.object(cli.node_firewall, 'lock'), \
+                patch.object(cli.node_firewall, 'state', return_value=('active', [
+                    {'num': 1, 'action': 'ALLOW', 'direction': 'IN',
+                     'from': 'Anywhere', 'to': '443/tcp'},
+                ])):
+            self.assertIn('当前没有防火墙黑名单规则', self.menu('6', '0'))
 
     def test_no_release_or_missing_package_does_not_install(self):
         release = dict(latest='v1.1.17', notes='', revision='', digest='')

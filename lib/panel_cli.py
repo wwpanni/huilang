@@ -25,6 +25,7 @@ if __name__ == '__main__':
 import panel_auth
 import panel_update
 import subscriptions
+import node_firewall
 
 
 MENU = '''
@@ -35,6 +36,7 @@ MENU = '''
   3. 修改面板访问路径
   4. 更新到最新正式版
   5. 卸载 HuiLang
+  6. 清空防火墙黑名单
   0. 退出
 '''
 
@@ -79,6 +81,66 @@ def show_address():
     port = panel_update.panel_port('huilang-main')
     path = prefix((MAIN / 'url_prefix').read_text().strip())
     print('主面板登录地址：' + address(port, path))
+
+
+def _run_ufw(*args):
+    result = subprocess.run(
+        ['ufw', *args], capture_output=True, text=True, timeout=20,
+        env=dict(os.environ, LC_ALL='C.UTF-8'),
+    )
+    if result.returncode:
+        raise RuntimeError((result.stderr or result.stdout or 'ufw 命令失败').strip()[:200])
+    return result.stdout or ''
+
+
+def clear_firewall_blacklist():
+    with node_firewall.lock():
+        state, rules = node_firewall.state()
+        if state == 'missing':
+            raise RuntimeError('未安装 ufw，无法清空防火墙黑名单')
+        if state != 'active':
+            print('UFW 未启用，当前没有防火墙黑名单。')
+            return
+        blocked = [
+            rule for rule in rules
+            if rule.get('direction') == 'IN'
+            and rule.get('action') in ('DENY', 'REJECT')
+        ]
+        if not blocked:
+            print('当前没有防火墙黑名单规则。')
+            return
+        print('发现 %d 条防火墙黑名单规则：' % len(blocked))
+        for rule in blocked:
+            print('  #%s %s %s → %s' % (
+                rule.get('num'), rule.get('action'),
+                rule.get('from') or 'Anywhere', rule.get('to') or 'Anywhere'))
+        if not confirm('确认清空以上防火墙黑名单规则？'):
+            print('已取消。')
+            return
+        removed = 0
+        while True:
+            state, current = node_firewall.state()
+            if state != 'active':
+                break
+            target = next((
+                rule for rule in current
+                if rule.get('direction') == 'IN'
+                and rule.get('action') in ('DENY', 'REJECT')
+            ), None)
+            if not target:
+                break
+            _run_ufw('--force', 'delete', str(target['num']))
+            removed += 1
+            if removed > len(blocked) + 20:
+                raise RuntimeError('黑名单规则数量异常，已停止，请检查 ufw status numbered')
+        try:
+            subprocess.run(
+                ['systemctl', 'start', '--no-block', 'huilang-firewall-save.service'],
+                capture_output=True, text=True, timeout=5, check=True,
+            )
+        except (OSError, subprocess.SubprocessError):
+            print('警告：黑名单已清空，但防火墙即时快照未能启动，请稍后检查 huilang-firewall-save.service。')
+    print('已清空 %d 条防火墙黑名单规则。' % removed)
 
 
 def revoke_views():
@@ -225,15 +287,15 @@ def main(args):
         print('请使用交互式 SSH 终端运行（远程命令可用 ssh -t）。')
         return 1
     operations = {'1': show_address, '2': change_account, '3': change_path, '4': update_latest,
-                  '5': lambda: installer('uninstall')}
+                  '5': lambda: installer('uninstall'), '6': clear_firewall_blacklist}
     while True:
         if not args:
             print(MENU.format(version=panel_update.CURRENT))
-        choice = ('4' if args == ['update'] else '5') if args else input('请选择 [0–5]：').strip()
+        choice = ('4' if args == ['update'] else '5') if args else input('请选择 [0–6]：').strip()
         if choice == '0':
             return 0
         if choice not in operations:
-            print('请输入 0 到 5 之间的数字。')
+            print('请输入 0 到 6 之间的数字。')
             continue
         try:
             operations[choice]()

@@ -163,6 +163,28 @@ traceroute to 240e:96c:6000:2100::cf, 18 hops max
         self.assertEqual(single['line'], '电信 163')
         self.assertEqual(single['level'], 'ordinary')
 
+    def test_cug_to_9929_transition_matches_tcpquality(self):
+        hops = [
+            {'ip': '203.0.113.1', 'asns': [10099]},
+            {'ip': '218.105.1.1', 'asns': [9929]},
+            {'ip': '2408:8000::1', 'asns': [9929]},
+        ]
+        self.assertEqual(
+            vps_test._classify('unicom', {'CUG', '9929'}, hops=hops, family='6'),
+            ('联通 10099→9929', 'top'))
+        self.assertEqual(
+            vps_test._classify('mobile', {'CUG', '9929'}, hops=hops, family='6'),
+            ('移动 10099→9929', 'top'))
+        self.assertEqual(
+            vps_test._classify('unicom', {'CUG', '9929'}, hops=hops, family='4'),
+            ('联通 10099→9929', 'top'))
+        self.assertEqual(
+            vps_test._classify('telecom', {'163'}, hops=[
+                {'ip': '202.97.1.1', 'asns': [4134]},
+                {'ip': '240e:96c::1', 'asns': [4812]},
+            ], family='6'),
+            ('电信 163', 'ordinary'))
+
     def test_run_line_reports_v6_disabled_and_keeps_compact_history(self):
         seen = []
 

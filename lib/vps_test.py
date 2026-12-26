@@ -199,6 +199,15 @@ def _cn2_transfer(hops, local_tag):
     return not local or any(index < follow for index in cn2 for follow in local)
 
 
+def _ordered_before(hops, first_tag, second_tag):
+    """Require the first tag to appear before the second in the hop sequence."""
+    if hops is None:
+        return True
+    first = [index for index, hop in enumerate(hops) if first_tag in _hop_tags(hop)]
+    second = [index for index, hop in enumerate(hops) if second_tag in _hop_tags(hop)]
+    return any(index < follow for index in first for follow in second)
+
+
 def _classify(isp, tags, *, backbone_163=None, hops=None, family=None):
     counts = {}
     if family == '6' and hops is not None:
@@ -209,14 +218,27 @@ def _classify(isp, tags, *, backbone_163=None, hops=None, family=None):
     def enough(tag):
         return family != '6' or hops is None or counts.get(tag, 0) >= 2
 
+    def enough_any(*names):
+        return (family != '6' or hops is None
+                or sum(counts.get(name, 0) for name in names) >= 2)
+
+    carrier = {'telecom': '电信', 'unicom': '联通', 'mobile': '移动'}.get(isp, '')
+
+    # TcpQuality / NetQuality both show 10099→9929 as a distinct optimized
+    # path. Keep the transition visible instead of flattening it to "9929".
+    if ('CUG' in tags and '9929' in tags and enough_any('CUG', '9929')
+            and _ordered_before(hops, 'CUG', '9929')):
+        return carrier + ' 10099→9929', 'top'
+    if 'CUG' in tags and '4837' in tags and enough_any('CUG', '4837'):
+        return carrier + ' CUG+4837', 'good'
     if '9929' in tags and enough('9929'):
-        return '联通 9929', 'top'
+        return carrier + ' 9929', 'top'
     if 'CUG' in tags and enough('CUG'):
-        return ('联通 CUG+4837' if '4837' in tags else '联通 CUG'), 'good'
+        return carrier + ' CUG', 'good'
     if 'CMIN2' in tags and enough('CMIN2'):
-        return '移动 CMIN2', 'top'
+        return carrier + ' CMIN2', 'top'
     if 'CMI' in tags and enough('CMI'):
-        return '移动 CMI', 'good'
+        return carrier + ' CMI', 'good'
     if isp == 'telecom':
         if 'CN2' in tags and enough('CN2'):
             # Final local China Telecom ASNs also carry tag 163, so production
@@ -278,7 +300,7 @@ def _probe_target(family, target):
     last = None
     for ip in _candidate_ips(host, fallback, family):
         code, out, _err = _run(
-            ['traceroute', '-%s' % family, '-A', '-n', '-q', '1', '-m', '18', '-w', '1', ip], 14
+            ['traceroute', '-%s' % family, '-A', '-n', '-q', '2', '-m', '18', '-w', '1', ip], 14
         )
         hops = parse_trace(out, family)
         latency, loss = _ping(family, ip)

@@ -130,6 +130,34 @@ def _ipv6_enabled():
     return socket.has_ipv6
 
 
+def _server_ip():
+    try:
+        value = (BASE / 'server_ip').read_text(encoding='utf-8').strip()
+        address = ipaddress.ip_address(value)
+        if address.version == 4:
+            return str(address)
+    except (OSError, ValueError):
+        pass
+    return ''
+
+
+def render_acme_ip(ip):
+    listen6 = '\n    listen [::]:80;' if _ipv6_enabled() else ''
+    return ('# Managed by HuiLang: HTTP-01 validation for the panel IP certificate.\n'
+            'server {\n'
+            '    listen 80;' + listen6 + '\n'
+            '    server_name ' + ip + ';\n\n'
+            '    location ^~ /.well-known/acme-challenge/ {\n'
+            '        root ' + str(WEBROOT) + ';\n'
+            '        default_type text/plain;\n'
+            '        try_files $uri =404;\n'
+            '    }\n\n'
+            '    location / {\n'
+            '        return 404;\n'
+            '    }\n'
+            '}\n')
+
+
 def component():
     """Cheap read-only Nginx detection used by the status endpoint."""
     result = dict(installed=False, version='', active=False, enabled=False, managed=False)
@@ -419,6 +447,9 @@ def _write_configs(sites):
             elif cert_paths is None:
                 raise RuntimeError('站点「%s」绑定的域名证书文件不存在' % site.get('name'))
         wanted[site['id'] + '.conf'] = render_site(site, cert_paths)
+    ip = _server_ip()
+    if ip:
+        wanted['_acme-ip.conf'] = render_acme_ip(ip)
     CONF_DIR.mkdir(parents=True, mode=0o755, exist_ok=True)
     INCLUDE_FILE.parent.mkdir(parents=True, mode=0o755, exist_ok=True)
     _atomic_text(INCLUDE_FILE, INCLUDE_TEXT, 0o644)
@@ -427,6 +458,23 @@ def _write_configs(sites):
             path.unlink()
     for name, text in wanted.items():
         _atomic_text(CONF_DIR / name, text, 0o644)
+
+
+def ensure_acme_ip_config(ip):
+    """Make sure Nginx serves /.well-known/acme-challenge/ for the panel IP."""
+    try:
+        wanted = render_acme_ip(ip)
+    except (TypeError, ValueError):
+        raise RuntimeError('服务器 IPv4 地址无效') from None
+    path = CONF_DIR / '_acme-ip.conf'
+    try:
+        if path.is_file() and path.read_text(encoding='utf-8') == wanted:
+            return
+    except OSError:
+        pass
+    ok, message = _apply_configs(load_sites())
+    if not ok:
+        raise RuntimeError(message or 'Nginx 配置检查失败')
 
 
 def _nginx_test():

@@ -168,6 +168,26 @@ class CertificateTests(unittest.TestCase):
         self.assertGreater(saved['last_success'], 0)
         self.timer.assert_called_once_with()
 
+    def test_standalone_order_takes_shared_http01_lock(self):
+        record = sc.request_cert('example.com')
+        with patch.object(sc, '_choose_mode', return_value='standalone'), \
+                patch.object(sc.cert_admin, 'http01_lock',
+                             side_effect=sc.cert_admin.CertError('另一个 ACME HTTP-01 验证正在进行，请稍后重试')):
+            with self.assertRaisesRegex(sc.cert_admin.CertError, '另一个 ACME HTTP-01'):
+                sc.issue(record['id'])
+        saved = json.loads(sc.CERTS_FILE.read_text())[0]
+        self.assertIn('申请失败', saved['last_result'])
+
+    def test_webroot_order_does_not_take_standalone_lock(self):
+        record = sc.request_cert('example.com')
+        with patch.object(sc, '_choose_mode', return_value='webroot'), \
+                patch.object(sc.cert_admin, 'http01_lock', side_effect=AssertionError('lock should not be used')), \
+                patch.object(sc, '_acme', side_effect=self.fake_issue()), \
+                patch.object(sc, '_validate_issued', return_value=self.fake_info()):
+            message = sc.issue(record['id'])
+        self.assertIn('域名证书已签发并部署', message)
+        self.assertIn('--webroot', self.last_args)
+
     def test_issue_webroot_and_reports_reload_and_timer_warnings(self):
         record = sc.request_cert('example.com')
         self.nginx_component.return_value = {'installed': True, 'active': True, 'managed': True}

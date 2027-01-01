@@ -4,6 +4,7 @@ The installer, task queue and systemd timer share one certificate lock. Never ru
 acme.sh --cron on a host that may also have unrelated certificates. A separate
 IP certificate directory keeps old install/reload hooks out of this workflow.
 """
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import http.client
@@ -194,8 +195,46 @@ def _enable():
         raise CertError('自动续期状态异常，请检查定时器和最近续期结果')
 
 
-def _allow_validation(open_port):
-    if _port80() != 'free':
+@contextmanager
+def http01_lock():
+    """Serialize standalone HTTP-01 orders with domain certificates (same port 80)."""
+    try:
+        MAIN.mkdir(parents=True, mode=0o700, exist_ok=True)
+        lock = (MAIN / '.acme-http01.lock').open('a')
+    except OSError:
+        raise CertError('无法创建证书验证锁文件，请检查面板目录权限') from None
+    with lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise CertError('另一个 ACME HTTP-01 验证正在进行，请稍后重试') from None
+        try:
+            yield
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def _validation_mode(ip):
+    """Nginx 运行时通过共享 webroot 验证，未运行时仍使用 standalone。"""
+    try:
+        import nginx_sites
+        component = nginx_sites.component()
+    except (ImportError, OSError, RuntimeError, subprocess.SubprocessError):
+        component = {}
+    if not component.get('active'):
+        return 'standalone'
+    if not component.get('managed'):
+        raise CertError('Nginx 正在运行但尚未接入 HuiLang 托管配置，'
+                        '请先到「网站服务 → 反向代理」接入托管配置，再申请或续期 IP 证书')
+    try:
+        nginx_sites.ensure_acme_ip_config(ip)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        raise CertError('无法准备 Nginx 的 HTTP-01 验证配置：%s' % exc) from None
+    return 'webroot'
+
+
+def _allow_validation(open_port, mode='standalone'):
+    if mode != 'webroot' and _port80() != 'free':
         raise CertError('TCP 80 已被占用或无法检查，请确认本机端口空闲后再申请')
     # Keep the original standalone HTTP-01 behavior, without widening an
     # existing restricted ACL or altering a manual firewall rule.
@@ -248,19 +287,34 @@ def _email():
 
 
 def _issue(ip, home, *, open_port):
+    mode = _validation_mode(ip)
     client = _client()
-    _allow_validation(open_port)
     profile = '--certificate-profile' if b'--certificate-profile' in client.read_bytes() else '--cert-profile'
     LOG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with LOG.open('ab') as log:
-        os.fchmod(log.fileno(), 0o600)
+
+    def order():
+        _allow_validation(open_port, mode)
+        command = ['/bin/sh', str(client), '--home', str(home), '--config-home', str(home),
+                   '--cert-home', str(home), '--issue', '-d', ip, '--listen-v4']
+        if mode == 'webroot':
+            import nginx_sites
+            command.extend(['--webroot', str(nginx_sites.WEBROOT)])
+        else:
+            command.append('--standalone')
+        command.extend(['--server', 'letsencrypt', '--accountemail', _email(), '--keylength', '2048',
+                        profile, 'shortlived', '--days', '3', '--force'])
         # Only this dedicated home, not the root account's domains or old hooks.
         # We check renewal time under lock ourselves before forcing an order.
-        _call(['/bin/sh', str(client), '--home', str(home), '--config-home', str(home),
-               '--cert-home', str(home), '--issue', '-d', ip, '--listen-v4', '--standalone',
-               '--server', 'letsencrypt', '--accountemail', _email(), '--keylength', '2048',
-               profile, 'shortlived', '--days', '3', '--force'],
-              '签发失败，请检查公网 TCP 80、云安全组、ACME 客户端及签发次数限制', timeout=450, log=log)
+        _call(command, '签发失败，请检查公网 TCP 80、云安全组、ACME 客户端及签发次数限制',
+              timeout=450, log=log)
+
+    with LOG.open('ab') as log:
+        os.fchmod(log.fileno(), 0o600)
+        if mode == 'standalone':
+            with http01_lock():
+                order()
+        else:
+            order()
 
 
 def _publish(ip, chain, key):

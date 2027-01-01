@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 import cert_admin as cert
+import nginx_sites
 import panel_tasks as tasks
 
 
@@ -189,6 +190,44 @@ class Certificates(unittest.TestCase):
                 cert.run('cert_issue')
         self.assertFalse(cert.status()['busy'])
         self.call.assert_not_called()
+
+    def test_validation_mode_uses_webroot_only_with_managed_running_nginx(self):
+        with patch.object(nginx_sites, 'component', return_value={'active': False, 'managed': False}):
+            self.assertEqual(cert._validation_mode(IP), 'standalone')
+        with patch.object(nginx_sites, 'component', return_value={'active': True, 'managed': False}):
+            with self.assertRaisesRegex(cert.CertError, '尚未接入'):
+                cert._validation_mode(IP)
+        with patch.object(nginx_sites, 'component', return_value={'active': True, 'managed': True}), \
+                patch.object(nginx_sites, 'ensure_acme_ip_config') as ensure:
+            self.assertEqual(cert._validation_mode(IP), 'webroot')
+            ensure.assert_called_once_with(IP)
+
+    def test_issue_webroot_skips_port80_free_check_and_uses_webroot(self):
+        client = self.main / 'acme-test.sh'
+        client.write_bytes(b'--certificate-profile')
+        with patch.object(cert, '_validation_mode', return_value='webroot'), \
+                patch.object(cert, '_allow_validation') as allow, \
+                patch.object(cert, '_client', return_value=client), \
+                patch.object(cert, '_email', return_value='admin@example.com'), \
+                patch.object(nginx_sites, 'WEBROOT', Path('/var/www/huilang-acme')):
+            cert._issue(IP, self.home, open_port=True)
+        allow.assert_called_once_with(True, 'webroot')
+        args = self.call.call_args.args[0]
+        self.assertIn('--webroot', args)
+        self.assertEqual(args[args.index('--webroot') + 1], '/var/www/huilang-acme')
+        self.assertNotIn('--standalone', args)
+        self.assertEqual(args[args.index('--listen-v4') + 1], '--webroot')
+
+    def test_webroot_validation_ignores_busy_port80_for_nginx(self):
+        self.probe.return_value = 'LISTEN ...'
+        cert._allow_validation(True, 'webroot')
+        self.call.assert_not_called()
+
+    def test_http01_lock_is_exclusive(self):
+        with cert.http01_lock():
+            with self.assertRaisesRegex(cert.CertError, '另一个 ACME HTTP-01'):
+                with cert.http01_lock():
+                    pass
 
     def test_scoped_or_inactive_firewall_never_enabled_or_rewritten(self):
         cert._allow_validation(True)

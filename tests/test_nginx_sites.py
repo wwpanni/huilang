@@ -334,6 +334,29 @@ class NginxApplyTests(unittest.TestCase):
         ng._save_sites(changed)
         self.assertEqual(ng.apply_auto_certificate(site['id'], CERT_ID), '')
 
+    def test_write_configs_generates_ip_acme_server_and_ensure_updates_it(self):
+        base = self.root / 'base'
+        base.mkdir()
+        (base / 'server_ip').write_text('203.0.113.10')
+        with patch.object(ng, 'BASE', base):
+            ng.save_site(site_payload())
+        path = ng.CONF_DIR / '_acme-ip.conf'
+        self.assertTrue(path.is_file())
+        text = path.read_text()
+        self.assertIn('server_name 203.0.113.10;', text)
+        self.assertIn('location ^~ /.well-known/acme-challenge/', text)
+        self.assertIn('root ' + str(ng.WEBROOT) + ';', text)
+        self.assertIn('return 404;', text)
+        before = self.reload.call_count
+        with patch.object(ng, 'BASE', base):
+            ng.ensure_acme_ip_config('203.0.113.10')
+        self.assertEqual(self.reload.call_count, before)
+        (base / 'server_ip').write_text('203.0.113.20')
+        with patch.object(ng, 'BASE', base):
+            ng.ensure_acme_ip_config('203.0.113.20')
+        self.assertIn('server_name 203.0.113.20;', path.read_text())
+        self.assertGreater(self.reload.call_count, before)
+
     def test_save_requires_installed_and_managed_nginx(self):
         with patch.object(ng.shutil, 'which', return_value=None):
             with self.assertRaisesRegex(ValueError, '请先安装 Nginx'):

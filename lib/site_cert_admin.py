@@ -447,7 +447,6 @@ def _perform_locked(record, renew):
         days = published['remaining'] // 86400
         return '证书剩余 %d 天，尚未到续期时间（剩余不超过 %d 天时续签）' % (days, RENEW_DAYS)
     mode = _choose_mode(domains)
-    _ensure_port80(mode)
     client = _acme_client()
     chain, key = _issued_files(domains)
     run_order = True
@@ -470,7 +469,13 @@ def _perform_locked(record, renew):
             args.append('--standalone')
         if renew:
             args.append('--force')
-        result = _acme(client, args)
+        if mode == 'standalone':
+            with cert_admin.http01_lock():
+                _ensure_port80(mode)
+                result = _acme(client, args)
+        else:
+            _ensure_port80(mode)
+            result = _acme(client, args)
         if result.returncode == 2 and not (chain.is_file() and key.is_file()):
             raise JobError('ACME 未签发证书，请检查域名解析、公网 80 端口与云安全组')
         if result.returncode not in (0, 2):

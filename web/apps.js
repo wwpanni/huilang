@@ -2,9 +2,9 @@
 const APPS_TIMER = {enabled: '已开启', disabled: '未开启', error: '运行异常'};
 const APPS_ZONE = {open: '已放行', closed: '未放行', restricted: '来源受限', unknown: '未知'};
 const appsState = {
-  sites: null, sitesTab: 'sites', sitesNumber: 0, sitesTimer: null,
+  sites: null, certsTab: 'domain', sitesNumber: 0, sitesTimer: null,
   docker: null, dockerTab: 'containers', dockerNumber: 0, dockerTimer: null,
-  jobsSeen: {}, logsContainer: '',
+  jobsSeen: {}, logsContainer: '', logJob: '', logTimer: null,
 };
 
 function appActiveJob(jobs) {
@@ -39,6 +39,68 @@ function appAnnounceJobs(scope, jobs) {
   }
 }
 
+function appsRenderJobProgress(progressId, logBtnId, jobs) {
+  const box = document.getElementById(progressId);
+  const logBtn = document.getElementById(logBtnId);
+  const active = appActiveJob(jobs);
+  const latest = (jobs || [])[0] || null;
+  const job = active || latest;
+  if (!box) return;
+  if (!job) {
+    box.hidden = true;
+    if (logBtn) logBtn.hidden = true;
+    return;
+  }
+  const pct = Math.max(0, Math.min(100, Number(job.progress) ||
+    (job.status === 'success' ? 100 : 0)));
+  box.hidden = false;
+  box.dataset.status = job.status;
+  box.setAttribute('aria-valuenow', String(pct));
+  const bar = box.querySelector('.apps-progress-bar');
+  const text = box.querySelector('.apps-progress-text');
+  if (bar) bar.style.width = pct + '%';
+  const stateLabels = {queued: '排队中', running: '执行中', success: '已完成', failed: '失败'};
+  if (text) text.textContent = `${job.label || '任务'} · ${stateLabels[job.status] || job.status} · ${pct}%` +
+    (job.message ? ' · ' + job.message : '');
+  if (logBtn) {
+    logBtn.hidden = false;
+    logBtn.disabled = false;
+    logBtn.dataset.jobId = job.id;
+    logBtn.onclick = () => openComponentLog(job.id, (job.label || '组件') + ' 终端日志');
+  }
+}
+
+async function refreshComponentLog() {
+  if (!appsState.logJob) return;
+  const modal = $('component-log-modal');
+  if (!modal || !modal.classList.contains('open')) return;
+  clearTimeout(appsState.logTimer);
+  try {
+    const data = await adminRequest('components/job/log', {id: appsState.logJob});
+    const job = data.job || {};
+    const states = {queued: '排队中', running: '执行中', success: '已完成', failed: '失败'};
+    setT('component-log-meta', `${job.label || '任务'} · ${states[job.status] || job.status || ''} · ${Number(job.progress) || 0}%` +
+      (job.message ? ' · ' + job.message : ''));
+    const box = $('component-log-text');
+    box.textContent = data.log || (job.message || '暂无日志');
+    box.scrollTop = box.scrollHeight;
+    if (job.status === 'queued' || job.status === 'running') {
+      appsState.logTimer = setTimeout(refreshComponentLog, 1500);
+    }
+  } catch (e) {
+    setT('component-log-meta', '读取失败：' + e.message);
+  }
+}
+
+function openComponentLog(jobId, title) {
+  appsState.logJob = jobId;
+  setT('component-log-title', title || '终端日志');
+  setT('component-log-meta', '正在读取日志…');
+  setT('component-log-text', '');
+  $('component-log-modal').classList.add('open');
+  refreshComponentLog();
+}
+
 // ---------- Reverse proxy and domain certificates ----------
 
 async function loadSites() {
@@ -50,6 +112,7 @@ async function loadSites() {
     appsState.sites = data;
     appAnnounceJobs('sites', data.jobs);
     renderSitesPage();
+    renderCertsPage();
   } catch (e) {
     if (number !== appsState.sitesNumber) return;
     appsState.sites = null;
@@ -57,17 +120,24 @@ async function loadSites() {
     $('nginx-state').className = 'tag status-pause';
     setT('nginx-info', e.message);
     setT('nginx-job', '');
+    $('nginx-job').classList.add('apps-bad');
     setT('sites-note', e.message);
     $('sites-note').classList.add('ops-warning');
     $('sites-metrics').hidden = true;
     $('sites-list').replaceChildren(element('div', '读取失败：' + e.message, 'empty-state'));
-    $('certs-list').replaceChildren();
+    $('certs-list').replaceChildren(element('div', '读取失败：' + e.message, 'empty-state'));
+    setT('cert-note', e.message);
+    $('cert-note').classList.add('ops-warning');
     $('nginx-install').hidden = true;
+    $('nginx-uninstall').hidden = true;
     $('sites-add').hidden = true;
+    appsRenderJobProgress('nginx-progress', 'nginx-log-btn', []);
   }
-  const active = appActiveJob(appsState.sites && appsState.sites.jobs);
+  const jobs = (appsState.sites && appsState.sites.jobs) || [];
+  const active = appActiveJob(jobs.filter(job => ['install_nginx', 'uninstall_nginx',
+    'domain_cert_issue', 'domain_cert_renew'].includes(job.kind)));
   appsState.sitesTimer = setTimeout(() => {
-    if (!$('sites-panel').hidden && !document.hidden) loadSites();
+    if ((!$('sites-panel').hidden || !$('certs-panel').hidden) && !document.hidden) loadSites();
   }, active ? 2500 : 30000);
 }
 
@@ -90,8 +160,9 @@ function renderSitesPage() {
   if (!data) return;
   const ng = data.nginx || {};
   const jobs = data.jobs || [];
-  const active = appActiveJob(jobs);
-  const latest = jobs[0] || null;
+  const nginxJobs = jobs.filter(job => job.kind === 'install_nginx' || job.kind === 'uninstall_nginx');
+  const active = appActiveJob(nginxJobs);
+  const latest = nginxJobs[0] || null;
   const running = ng.installed && ng.managed && ng.active;
   setT('nginx-state', !ng.installed ? '未安装' : !ng.active ? '已安装 · 未运行'
     : !ng.managed ? '已安装 · 未接入托管' : '运行中');
@@ -103,8 +174,12 @@ function renderSitesPage() {
   install.hidden = running;
   install.textContent = !ng.installed ? '安装 Nginx' : '接入并启动 Nginx';
   install.disabled = !!active;
+  const uninstall = $('nginx-uninstall');
+  uninstall.hidden = !ng.installed;
+  uninstall.disabled = !!active;
   setT('nginx-job', active ? appJobText(active) : (latest ? appJobText(latest) : ''));
   $('nginx-job').classList.toggle('apps-bad', !active && latest && latest.status === 'failed');
+  appsRenderJobProgress('nginx-progress', 'nginx-log-btn', nginxJobs);
 
   const fw = data.firewall || {};
   const ports = fw.ports || {};
@@ -123,10 +198,6 @@ function renderSitesPage() {
     ['站点', sites.length], ['已启用', sites.filter(site => site.enabled).length],
     ['证书', certs.length], ['有效证书', certs.filter(record => record.valid).length],
   ]);
-
-  selectTab('sites-tabs', appsState.sitesTab);
-  $('sites-view').hidden = appsState.sitesTab !== 'sites';
-  $('certs-view').hidden = appsState.sitesTab !== 'certs';
   $('sites-add').hidden = !(ng.installed && ng.managed);
 
   const notes = [];
@@ -141,10 +212,20 @@ function renderSitesPage() {
     let https;
     if (site.ssl) {
       const record = certById.get(site.cert_id);
+      const ready = !!record && record.files_ready && record.valid;
+      const certJob = jobs.find(job => (job.kind === 'domain_cert_issue' || job.kind === 'domain_cert_renew')
+        && job.target === site.cert_id && (job.status === 'queued' || job.status === 'running'));
       https = element('div');
-      https.append(opsBadge('HTTPS', 'ok'));
-      https.append(element('small', record ? '证书到期 ' + (record.expires || '未知') : '证书记录不存在',
-        'apps-sub' + (record ? '' : ' apps-bad')));
+      if (site.auto_cert && !ready) {
+        https.append(opsBadge(certJob ? '自动申请中' : 'HTTPS 待签发', certJob ? 'active' : 'warn'));
+        https.append(element('small', certJob ? '签发成功后自动启用 HTTPS'
+          : (record ? (record.last_result || '等待证书就绪') : '证书记录不存在'),
+          'apps-sub' + (record ? '' : ' apps-bad')));
+      } else {
+        https.append(opsBadge('HTTPS', 'ok'));
+        https.append(element('small', record ? '证书到期 ' + (record.expires || '未知') : '证书记录不存在',
+          'apps-sub' + (record ? '' : ' apps-bad')));
+      }
     } else {
       https = element('span', '仅 HTTP', 'apps-sub');
     }
@@ -160,11 +241,22 @@ function renderSitesPage() {
   });
   opsTable('sites-list', ['站点', '域名', '上游', 'HTTPS', '状态', '操作'], siteRows,
     ng.installed && ng.managed ? '暂无站点，点击右上角「添加站点」创建反向代理。' : 'Nginx 安装并接入托管配置后可添加站点。');
+}
 
+function renderCertsPage() {
+  const data = appsState.sites;
+  if (!data) return;
+  const jobs = data.jobs || [];
+  const certJobs = jobs.filter(job => job.kind === 'domain_cert_issue' || job.kind === 'domain_cert_renew');
+  const active = appActiveJob(certJobs);
+  const certs = data.certs || [];
+  const notes = [];
+  if (data.certs_error) notes.push(data.certs_error);
   setT('cert-note', `自动续期定时器：${APPS_TIMER[data.timer] || '未知'} · ACME 客户端：${data.acme ? '已在服务器上' : '首次申请时自动获取'}` +
-    (active ? ' · ' + appJobText(active) : ''));
+    (active ? ' · ' + appJobText(active) : '') + (notes.length ? ' · ' + notes.join(' ') : ''));
+  $('cert-note').classList.toggle('ops-warning', notes.length > 0);
   const certRows = certs.map(record => {
-    const status = appCertStatus(record, jobs);
+    const status = appCertStatus(record, certJobs);
     const statusCell = element('div');
     statusCell.append(opsBadge(status.text, status.tone));
     const expiry = element('div');
@@ -180,15 +272,33 @@ function renderSitesPage() {
   });
   opsTable('certs-list', ['域名', '状态', '到期时间', '最近结果', '操作'], certRows,
     '暂无域名证书，点击「申请域名证书」创建。');
+  syncCertsTab(!$('certs-panel').hidden);
+}
+
+function syncCertsTab(loadIp = true) {
+  if (!['domain', 'ip'].includes(appsState.certsTab)) appsState.certsTab = 'domain';
+  selectTab('certs-tabs', appsState.certsTab);
+  $('certs-domain-view').hidden = appsState.certsTab !== 'domain';
+  $('certs-ip-view').hidden = appsState.certsTab !== 'ip';
+  if (appsState.certsTab === 'ip' && loadIp && typeof loadCertificate === 'function') loadCertificate();
 }
 
 function syncSiteCertField() {
   const on = $('site-ssl').checked;
-  $('site-cert-row').hidden = !on;
-  $('site-cert').disabled = !on;
-  $('site-cert').required = on;
+  const auto = on && $('site-auto-cert').checked;
+  $('site-auto-row').hidden = !on;
+  $('site-auto-cert').disabled = !on;
+  $('site-cert-row').hidden = !on || auto;
+  $('site-cert').disabled = !on || auto;
+  $('site-cert').required = on && !auto;
   const certs = (appsState.sites && appsState.sites.certs) || [];
-  setT('site-hint', on && !certs.length ? '尚无域名证书，请先到「域名证书」标签页申请。' : '');
+  let hint = '';
+  if (on && auto) {
+    hint = '保存后按站点域名自动申请证书：已有可用证书会直接复用，签发成功后自动启用 HTTPS。也可以关闭此选项手动选择已有证书。';
+  } else if (on && !certs.length) {
+    hint = '尚无域名证书，请先到「域名证书」标签页申请，或勾选「自动申请证书」。';
+  }
+  setT('site-hint', hint);
 }
 function fillSiteCertSelect(selectedId) {
   const select = $('site-cert');
@@ -211,6 +321,7 @@ function openSiteModal(site) {
   $('site-websocket').checked = editing ? site.websocket : true;
   $('site-enabled').checked = editing ? site.enabled : true;
   $('site-ssl').checked = editing ? site.ssl : false;
+  $('site-auto-cert').checked = editing ? !!site.auto_cert : true;
   fillSiteCertSelect(editing ? site.cert_id : '');
   syncSiteCertField();
   $('site-modal').classList.add('open');
@@ -282,11 +393,12 @@ async function appCertDelete(btn, record) {
 }
 
 $('sites-refresh').onclick = () => loadSites();
-$('sites-tabs').onclick = event => {
+$('certs-refresh').onclick = () => { loadSites(); };
+$('certs-tabs').onclick = event => {
   const button = event.target.closest('[data-tab]');
   if (!button) return;
-  appsState.sitesTab = button.dataset.tab;
-  renderSitesPage();
+  appsState.certsTab = button.dataset.tab;
+  syncCertsTab(true);
 };
 $('nginx-install').onclick = async event => {
   const btn = event.currentTarget;
@@ -296,6 +408,19 @@ $('nginx-install').onclick = async event => {
   try {
     const data = await adminRequest('components/install', {component: 'nginx'});
     showToast(data.msg || '安装任务已开始，请稍候…', false);
+  } catch (e) {
+    showToastErr(e.message);
+  }
+  await loadSites();
+};
+$('nginx-uninstall').onclick = async event => {
+  const btn = event.currentTarget;
+  if (btn.disabled) return;
+  if (!confirm('卸载 Nginx 将停止并卸载 Nginx 软件包，移除 HuiLang 托管配置；站点与证书记录会保留，重新安装后继续使用。确认卸载？')) return;
+  btn.disabled = true;
+  try {
+    const data = await adminRequest('components/uninstall', {component: 'nginx'});
+    showToast(data.msg || '卸载任务已开始，请稍候…', false);
   } catch (e) {
     showToastErr(e.message);
   }
@@ -318,18 +443,22 @@ $('sites-open-ports').onclick = async event => {
 $('sites-add').onclick = () => openSiteModal(null);
 $('cert-add').onclick = () => openCertModal();
 $('site-ssl').onchange = syncSiteCertField;
+$('site-auto-cert').onchange = syncSiteCertField;
 $('site-form').onsubmit = async event => {
   event.preventDefault();
   const btn = $('site-save');
   if (btn.disabled) return;
+  const sslOn = $('site-ssl').checked;
+  const autoCert = sslOn && $('site-auto-cert').checked;
   const payload = {
     name: $('site-name').value,
     domains: $('site-domains').value,
     upstream: $('site-upstream').value,
     websocket: $('site-websocket').checked,
     enabled: $('site-enabled').checked,
-    ssl: $('site-ssl').checked,
-    cert_id: $('site-ssl').checked ? $('site-cert').value : '',
+    ssl: sslOn,
+    auto_cert: autoCert,
+    cert_id: sslOn && !autoCert ? $('site-cert').value : '',
   };
   const id = $('site-id').value;
   if (id) payload.id = id;
@@ -353,7 +482,7 @@ $('cert-form').onsubmit = async event => {
     const data = await adminRequest('certs/request', {domains: $('cert-domains').value});
     closeOpenModal();
     showToast(data.msg || '证书申请任务已开始', false);
-    appsState.sitesTab = 'certs';
+    appsState.certsTab = 'domain';
   } catch (e) {
     showToastErr(e.message);
   }
@@ -385,8 +514,10 @@ async function loadDocker() {
     $('docker-image-list').replaceChildren();
     $('compose-projects').replaceChildren();
     $('docker-install').hidden = true;
+    $('docker-uninstall').hidden = true;
     $('docker-service-start').hidden = $('docker-service-restart').hidden = true;
     $('docker-run-open').hidden = true;
+    appsRenderJobProgress('docker-progress', 'docker-log-btn', []);
   }
   const active = appActiveJob(appsState.docker && appsState.docker.jobs);
   appsState.dockerTimer = setTimeout(() => {
@@ -399,6 +530,7 @@ function renderDockerPage() {
   if (!data) return;
   const dk = data.docker || {};
   const jobs = data.jobs || [];
+  const cardJobs = jobs.filter(job => job.kind === 'install_docker' || job.kind === 'uninstall_docker');
   const active = appActiveJob(jobs);
   const latest = jobs[0] || null;
   const running = dk.installed && dk.active;
@@ -411,11 +543,15 @@ function renderDockerPage() {
   install.hidden = dk.installed && dk.active && dk.compose;
   install.textContent = !dk.installed ? '安装 Docker' : (!dk.compose ? '安装 Compose 组件' : '启动并修复 Docker');
   install.disabled = !!active;
+  const uninstall = $('docker-uninstall');
+  uninstall.hidden = !dk.installed;
+  uninstall.disabled = !!active;
   $('docker-service-start').hidden = !(dk.installed && !dk.active);
   $('docker-service-restart').hidden = !(dk.installed && dk.active);
   $('docker-service-start').disabled = $('docker-service-restart').disabled = !!active;
   setT('docker-job', active ? appJobText(active) : (latest ? appJobText(latest) : ''));
   $('docker-job').classList.toggle('apps-bad', !active && latest && latest.status === 'failed');
+  appsRenderJobProgress('docker-progress', 'docker-log-btn', cardJobs);
   const errors = data.errors || [];
   setT('docker-note', errors.join('；'));
   $('docker-note').classList.toggle('ops-warning', errors.length > 0);
@@ -550,6 +686,19 @@ async function appComposeAction(btn, action, name) {
 }
 
 $('docker-refresh').onclick = () => loadDocker();
+$('docker-uninstall').onclick = async event => {
+  const btn = event.currentTarget;
+  if (btn.disabled) return;
+  if (!confirm('卸载 Docker 将停止并卸载 Docker 软件包；容器、镜像与数据卷文件会保留在磁盘上，但不再运行。确认卸载？')) return;
+  btn.disabled = true;
+  try {
+    const data = await adminRequest('components/uninstall', {component: 'docker'});
+    showToast(data.msg || '卸载任务已开始，请稍候…', false);
+  } catch (e) {
+    showToastErr(e.message);
+  }
+  await loadDocker();
+};
 $('docker-tabs').onclick = event => {
   const button = event.target.closest('[data-tab]');
   if (!button) return;
@@ -650,8 +799,10 @@ $('compose-clear').onclick = () => {
 };
 $('docker-logs-refresh').onclick = appRefreshLogs;
 
+$('component-log-refresh').onclick = () => refreshComponentLog();
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
-  if (!$('sites-panel').hidden) loadSites();
+  if (!$('sites-panel').hidden || !$('certs-panel').hidden) loadSites();
   if (!$('docker-panel').hidden) loadDocker();
+  if (!$('certs-panel').hidden && appsState.certsTab === 'ip' && typeof loadCertificate === 'function') loadCertificate();
 });

@@ -53,6 +53,56 @@ class AppsAPITests(unittest.TestCase):
                                                         'Sec-Fetch-Site': 'same-origin'})
         self.assertEqual(response.status_code, 403)
 
+    def test_components_install_and_uninstall_map_all_components(self):
+        m = self.main
+        mapping = [('nginx', 'install_nginx', 'uninstall_nginx'),
+                   ('docker', 'install_docker', 'uninstall_docker'),
+                   ('fail2ban', 'install_fail2ban', 'uninstall_fail2ban')]
+        for component, install_kind, uninstall_kind in mapping:
+            with patch.object(m['component_jobs'], 'submit', return_value=job_record(install_kind)) as submit, \
+                    patch.object(m['component_jobs'], 'public_job', return_value={}):
+                response = self.post('components/install', {'component': component})
+            self.assertEqual(response.status_code, 200, component)
+            submit.assert_called_once_with(install_kind, {})
+            with patch.object(m['component_jobs'], 'submit', return_value=job_record(uninstall_kind)) as submit, \
+                    patch.object(m['component_jobs'], 'public_job', return_value={}):
+                response = self.post('components/uninstall', {'component': component})
+            self.assertEqual(response.status_code, 200, component)
+            submit.assert_called_once_with(uninstall_kind, {})
+        response = self.post('components/uninstall', {'component': 'redis'})
+        self.assertEqual(response.status_code, 400)
+        response = self.post('components/uninstall', {})
+        self.assertEqual(response.status_code, 400)
+
+    def test_component_job_log_returns_terminal_log(self):
+        m = self.main
+        public = {'id': 'f' * 32, 'kind': 'install_nginx', 'status': 'success', 'progress': 100}
+        with patch.object(m['component_jobs'], 'job_log', return_value=(public, 'line 1\nline 2')) as job_log:
+            response = self.post('components/job/log', {'id': 'f' * 32})
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertEqual(data['log'], 'line 1\nline 2')
+        self.assertEqual(data['job']['status'], 'success')
+        job_log.assert_called_once_with('f' * 32)
+        response = self.post('components/job/log', {})
+        self.assertEqual(response.status_code, 400)
+
+    def test_fail2ban_status_includes_component_jobs(self):
+        m = self.main
+        status = {'installed': True, 'running': True, 'enabled': True, 'version': '0.11',
+                  'jails': [], 'warning': ''}
+        with patch.object(m['fail2ban_admin'], 'status', return_value=status), \
+                patch.object(m['access_log'], 'locations', return_value={}), \
+                patch.object(m['fail2ban_admin'], 'ban_times', return_value={}), \
+                patch.object(m['component_jobs'], 'list_jobs',
+                             return_value=[{'id': 'a' * 32, 'kind': 'install_fail2ban',
+                                            'status': 'running', 'progress': 40}]) as list_jobs:
+            response = self.post('fail2ban/status', {})
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertEqual(data['jobs'][0]['progress'], 40)
+        list_jobs.assert_called_once_with(kinds=('install_fail2ban', 'uninstall_fail2ban'), limit=12)
+
     def test_sites_status_returns_all_sections(self):
         m = self.main
         site = dict(id='0123456789ab', name='博客', domains=['example.com'], upstream='http://127.0.0.1:3000',

@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import component_jobs
 import nginx_sites as ng
 import site_cert_admin as certs
 
@@ -90,6 +91,21 @@ class NginxValidationTests(unittest.TestCase):
             with patch.object(certs, 'list_certs', return_value=[narrow]):
                 with self.assertRaisesRegex(ValueError, '证书不包含域名'):
                     ng.validate_site(site_payload(ssl=True, cert_id=CERT_ID), sites=[])
+
+    def test_validate_site_auto_cert_accepts_pending_certificate(self):
+        site = ng.validate_site(site_payload(ssl=True, auto_cert=True, cert_id=''), sites=[], certs=[])
+        self.assertTrue(site['ssl'])
+        self.assertTrue(site['auto_cert'])
+        self.assertEqual(site['cert_id'], '')
+        site = ng.validate_site(site_payload(ssl=True, auto_cert=True, cert_id='abcdef123456'),
+                                sites=[], certs=[])
+        self.assertEqual(site['cert_id'], '')
+        with self.assertRaisesRegex(ValueError, '自动申请证书需要先启用 HTTPS'):
+            ng.validate_site(site_payload(ssl=False, auto_cert=True), sites=[], certs=[])
+        with self.assertRaises(ValueError):
+            ng.validate_site(site_payload(ssl=True, auto_cert='yes'), sites=[], certs=[])
+        site = ng.validate_site(site_payload(ssl=False, auto_cert=False), sites=[], certs=[])
+        self.assertFalse(site['auto_cert'])
 
     def test_validate_site_edit_requires_existing_id(self):
         with patch.object(certs, 'list_certs', return_value=[CERT]):
@@ -243,6 +259,81 @@ class NginxApplyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ng.toggle_site('not-a-site', True)
 
+    def test_save_auto_cert_creates_record_and_queues_job(self):
+        record = dict(id='abcdef123456', domains=['example.com', 'www.example.com'])
+        conf_dir = ng.CONF_DIR
+        self.certs.return_value = []
+        with patch.object(certs, 'request_cert', return_value=record) as request, \
+                patch.object(component_jobs, 'submit', return_value={'id': 'f' * 32}) as submit:
+            message = ng.save_site(site_payload(ssl=True, auto_cert=True))
+        self.assertIn('自动申请任务', message)
+        request.assert_called_once_with(['example.com', 'www.example.com'], allow_overlap=True)
+        submit.assert_called_once_with('domain_cert_issue', {'id': 'abcdef123456',
+                                                             'site_id': json.loads(ng.SITES_FILE.read_text())[0]['id']})
+        saved = json.loads(ng.SITES_FILE.read_text())[0]
+        self.assertTrue(saved['ssl'])
+        self.assertTrue(saved['auto_cert'])
+        self.assertEqual(saved['cert_id'], 'abcdef123456')
+        text = (conf_dir / (saved['id'] + '.conf')).read_text()
+        self.assertNotIn('listen 443', text)
+        self.assertNotIn('ssl_certificate', text)
+        self.assertIn('proxy_pass http://127.0.0.1:3000;', text)
+
+    def test_save_auto_cert_reuses_valid_certificate_without_job(self):
+        info = dict(installed=True, valid=True, domains=['example.com', 'www.example.com'])
+        with patch.object(certs, '_cert_info', return_value=info), \
+                patch.object(component_jobs, 'submit') as submit:
+            message = ng.save_site(site_payload(ssl=True, auto_cert=True))
+        self.assertIn('已启用 HTTPS', message)
+        submit.assert_not_called()
+        saved = json.loads(ng.SITES_FILE.read_text())[0]
+        self.assertEqual(saved['cert_id'], CERT_ID)
+        text = (ng.CONF_DIR / (saved['id'] + '.conf')).read_text()
+        self.assertIn('listen 443 ssl;', text)
+
+    def test_save_auto_cert_pending_when_certificate_expired(self):
+        expired = dict(CERT, valid=False, remaining=0, files_ready=True)
+        self.certs.return_value = [expired]
+        info = dict(installed=True, valid=False, domains=['example.com', 'www.example.com'])
+        with patch.object(certs, '_cert_info', return_value=info), \
+                patch.object(component_jobs, 'submit', return_value={}) as submit:
+            message = ng.save_site(site_payload(ssl=True, auto_cert=True, cert_id=CERT_ID))
+        self.assertIn('续期任务', message)
+        submit.assert_called_once()
+        self.assertEqual(submit.call_args.args[0], 'domain_cert_renew')
+
+    def test_save_auto_cert_reports_job_start_failure(self):
+        record = dict(id='abcdef123456', domains=['example.com', 'www.example.com'])
+        self.certs.return_value = []
+        with patch.object(certs, 'request_cert', return_value=record), \
+                patch.object(component_jobs, 'submit', side_effect=RuntimeError('systemctl failed')):
+            message = ng.save_site(site_payload(ssl=True, auto_cert=True))
+        self.assertIn('证书自动申请任务启动失败', message)
+        self.assertEqual(len(json.loads(ng.SITES_FILE.read_text())), 1)
+
+    def test_apply_auto_certificate_switches_site_to_https(self):
+        site = dict(id='0123456789ab', name='博客', domains=['example.com', 'www.example.com'],
+                    upstream='http://127.0.0.1:3000', websocket=True, ssl=True,
+                    auto_cert=True, cert_id=CERT_ID, enabled=True)
+        ng._save_sites([site])
+        info = dict(installed=True, valid=True, domains=['example.com', 'www.example.com'])
+        with patch.object(certs, '_cert_info', return_value=info):
+            message = ng.apply_auto_certificate(site['id'], CERT_ID)
+        self.assertIn('已自动启用 HTTPS', message)
+        text = (ng.CONF_DIR / '0123456789ab.conf').read_text()
+        self.assertIn('listen 443 ssl;', text)
+        self.assertIn('ssl_certificate "/cert/fullchain.pem";', text)
+
+    def test_apply_auto_certificate_skips_changed_or_missing_site(self):
+        site = dict(id='0123456789ab', name='博客', domains=['example.com'],
+                    upstream='http://127.0.0.1:3000', websocket=False, ssl=True,
+                    auto_cert=True, cert_id=CERT_ID, enabled=True)
+        ng._save_sites([site])
+        self.assertIn('站点已不存在', ng.apply_auto_certificate('ffffffffffff', CERT_ID))
+        changed = [dict(site, auto_cert=False, cert_id='')]
+        ng._save_sites(changed)
+        self.assertEqual(ng.apply_auto_certificate(site['id'], CERT_ID), '')
+
     def test_save_requires_installed_and_managed_nginx(self):
         with patch.object(ng.shutil, 'which', return_value=None):
             with self.assertRaisesRegex(ValueError, '请先安装 Nginx'):
@@ -258,6 +349,61 @@ class NginxApplyTests(unittest.TestCase):
             ng.load_sites()
         ng.SITES_FILE.write_text('[]')
         self.assertEqual(ng.load_sites(), [])
+
+
+class NginxUninstallTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for name, value in (('CONF_DIR', self.root / 'huilang.d'),
+                            ('INCLUDE_FILE', self.root / 'conf.d' / '00-huilang-managed.conf'),
+                            ('WEBROOT', self.root / 'www')):
+            patcher = patch.object(ng, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        ng.CONF_DIR.mkdir(parents=True)
+        ng.INCLUDE_FILE.parent.mkdir(parents=True)
+        ng.INCLUDE_FILE.write_text(ng.INCLUDE_TEXT)
+        (ng.CONF_DIR / 'site.conf').write_text('server {}')
+        ng.WEBROOT.mkdir(parents=True)
+        patcher = patch.object(ng, '_systemctl',
+                               return_value=subprocess.CompletedProcess([], 0, '', ''))
+        self.systemctl = patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = patch.object(ng, '_installed_packages', return_value=['nginx', 'nginx-common'])
+        self.packages = patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = patch.object(ng, '_run',
+                               return_value=subprocess.CompletedProcess([], 0, '', ''))
+        self.run = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_uninstall_stops_nginx_removes_configs_and_packages(self):
+        with patch.object(ng.shutil, 'which', side_effect=['/usr/sbin/nginx', None, None]):
+            message = ng.uninstall_nginx()
+        self.assertIn('已卸载 Nginx', message)
+        self.assertFalse(ng.INCLUDE_FILE.exists())
+        self.assertFalse(ng.CONF_DIR.exists())
+        self.assertFalse(ng.WEBROOT.exists())
+        self.systemctl.assert_called_once_with(['disable', '--now', 'nginx'], timeout=40)
+        args = self.run.call_args.args[0]
+        self.assertEqual(args[:6], ['apt-get', '-y', '-qq', '--no-remove',
+                                    '-o', 'Dpkg::Options::=--force-confold'])
+        self.assertEqual(args[6:9], ['remove', 'nginx', 'nginx-common'])
+
+    def test_uninstall_raises_when_binary_remains(self):
+        self.packages.return_value = []
+        with patch.object(ng.shutil, 'which', return_value='/usr/sbin/nginx'), \
+                patch.object(ng, '_package_owner', return_value=''):
+            with self.assertRaisesRegex(ng.JobError, 'Nginx 仍未移除'):
+                ng.uninstall_nginx()
+
+    def test_uninstall_requires_installed_nginx(self):
+        with patch.object(ng.shutil, 'which', return_value=None):
+            with self.assertRaisesRegex(ng.JobError, '未检测到 Nginx'):
+                ng.uninstall_nginx()
+        self.systemctl.assert_not_called()
 
 
 class NginxDetectionTests(unittest.TestCase):
@@ -308,7 +454,7 @@ class NginxFirewallTests(unittest.TestCase):
         self.assertEqual(ng.ensure_web_ports(), 'UFW 已启用；443/tcp 已有来源限制，未自动改写。')
         self.run.assert_not_called()
 
-    def test_open_ports_adds_missing_rules(self):
+    def test_open_ports_adds_missing_rules_with_comments(self):
         self.state.return_value = ('active', [])
         message = ng.ensure_web_ports()
         self.assertIn('已放行 UFW 端口', message)
@@ -318,6 +464,10 @@ class NginxFirewallTests(unittest.TestCase):
         args = self.run.call_args_list[0].args[0]
         self.assertEqual(args[:3], ['ufw', 'allow', 'proto'])
         self.assertIn('80', args)
+        self.assertEqual(args[-2:], ['comment', 'HuiLang Nginx 80/tcp'])
+        args = self.run.call_args_list[1].args[0]
+        self.assertIn('443', args)
+        self.assertEqual(args[-2:], ['comment', 'HuiLang Nginx 443/tcp'])
 
     def test_open_ports_skips_inactive_or_missing_firewall(self):
         self.state.return_value = ('inactive', [])

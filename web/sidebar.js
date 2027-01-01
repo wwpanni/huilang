@@ -15,7 +15,7 @@ const renderSection = (() => {
   };
   const menu = [
     ['home', '运行概览', 'sys-status'],
-    ['apps','网站服务', [['sites','反向代理','sites-panel'], ['docker','Docker 服务','docker-panel']]],
+    ['apps','网站服务', [['sites','反向代理','sites-panel'], ['certs','证书','certs-panel'], ['docker','Docker 服务','docker-panel']]],
     ['nodes', '节点管理', [['vless','VLESS-REALITY','vless-panel'], ['hy2','Hysteria2','hy2-panel']]],
     ['users','用户管理','clients-panel'], ['tenants','租户管理','admin-panel'],
     ['billing','流量统计','billing-panel'],
@@ -138,7 +138,7 @@ const renderSection = (() => {
     if (key === 'subscription') loadSubscriptionTemplate();
     if (key === 'nodepool') loadNodePool();
     if (key === 'vps-test') loadVpsTests();
-    if (key === 'sites') loadSites();
+    if (key === 'sites' || key === 'certs') loadSites();
     if (key === 'docker') loadDocker();
   }
   window.addEventListener('hashchange', () => {

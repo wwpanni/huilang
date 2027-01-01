@@ -2259,6 +2259,8 @@ def fail2ban_status():
     result['ban_times'] = fail2ban_admin.ban_times(
         jail.get('name') for jail in result.get('jails', []) if jail.get('banned')
     )
+    result['jobs'] = component_jobs.list_jobs(
+        kinds=('install_fail2ban', 'uninstall_fail2ban'), limit=12)
     return jsonify(ok=True, **result)
 
 
@@ -5569,17 +5571,45 @@ def _apps_body():
     return data
 
 
+_COMPONENT_JOBS = {
+    'nginx': ('install_nginx', 'uninstall_nginx', '安装 Nginx', '卸载 Nginx'),
+    'docker': ('install_docker', 'uninstall_docker', '安装 Docker', '卸载 Docker'),
+    'fail2ban': ('install_fail2ban', 'uninstall_fail2ban', '安装 Fail2ban', '卸载 Fail2ban'),
+}
+
+
+def _component_action(endpoint, installing):
+    data = _apps_body()
+    if set(data) != {'component'} or data.get('component') not in _COMPONENT_JOBS:
+        raise ValueError('不支持的组件')
+    install_kind, uninstall_kind, install_label, uninstall_label = _COMPONENT_JOBS[data['component']]
+    label = install_label if installing else uninstall_label
+    job = component_jobs.submit(install_kind if installing else uninstall_kind, {})
+    active = job['status'] in ('queued', 'running')
+    return jsonify(ok=True, job=component_jobs.public_job(job),
+                   msg=(label + '任务已开始，请稍候…') if active else '组件任务已结束，请刷新状态')
+
+
 @panel.route('/components/install', methods=['POST'])
 @admin_api
 def components_install():
+    return _component_action('install', True)
+
+
+@panel.route('/components/uninstall', methods=['POST'])
+@admin_api
+def components_uninstall():
+    return _component_action('uninstall', False)
+
+
+@panel.route('/components/job/log', methods=['POST'])
+@admin_api
+def components_job_log():
     data = _apps_body()
-    if set(data) != {'component'} or data.get('component') not in ('nginx', 'docker'):
-        raise ValueError('不支持的组件')
-    kind = 'install_nginx' if data['component'] == 'nginx' else 'install_docker'
-    job = component_jobs.submit(kind, {})
-    active = job['status'] in ('queued', 'running')
-    return jsonify(ok=True, job=component_jobs.public_job(job),
-                   msg='安装任务已开始，请稍候…' if active else '组件任务已结束，请刷新状态')
+    if set(data) != {'id'}:
+        raise ValueError('无效的任务 ID')
+    job, log = component_jobs.job_log(data['id'])
+    return jsonify(ok=True, job=job, log=log)
 
 
 @panel.route('/sites/status', methods=['POST'])
@@ -5598,8 +5628,8 @@ def sites_status():
     except (RuntimeError, ValueError) as exc:
         certs_error = str(exc)
         domains = []
-    jobs = component_jobs.list_jobs(kinds=('install_nginx', 'domain_cert_issue', 'domain_cert_renew'),
-                                    limit=12)
+    jobs = component_jobs.list_jobs(kinds=('install_nginx', 'uninstall_nginx', 'domain_cert_issue',
+                                           'domain_cert_renew'), limit=12)
     return jsonify(ok=True, nginx=nginx, sites=sites, sites_error=sites_error,
                    certs=certs, certs_error=certs_error, domains=domains,
                    firewall=nginx_sites.firewall_summary(),
@@ -5684,7 +5714,8 @@ def docker_status():
         except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
             errors.append(str(exc))
     jobs = component_jobs.list_jobs(
-        kinds=('install_docker', 'docker_pull', 'docker_run', 'docker_compose_up', 'docker_compose_down'),
+        kinds=('install_docker', 'uninstall_docker', 'docker_pull', 'docker_run',
+               'docker_compose_up', 'docker_compose_down'),
         limit=12)
     projects = docker_admin.compose_projects()
     for project in projects:

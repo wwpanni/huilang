@@ -151,34 +151,6 @@
   </div>
   <div class="ops-metrics" id="task-metrics" hidden></div>
   <div class="ops-note" id="task-clock" role="status">正在读取调度器状态…</div>
-  <div class="ops-quick">
-  <div class="ops-bar install-card" id="cert-card">
-    <div class="ops-copy">
-      <div class="ops-service"><strong>面板 IP 证书</strong><span class="tag" id="cert-state">正在检查…</span></div>
-      <p id="cert-expiry"></p><p id="cert-auto"></p><p id="cert-message" role="status"></p>
-      <details><summary>签发机构及绑定 IP</summary><p id="cert-details"></p></details>
-    </div>
-    <div class="ops-actions" id="cert-actions">
-      <button type="button" class="btn-sm" id="cert-issue" hidden>一键申请 IP 证书</button>
-      <button type="button" class="btn-sm" id="cert-renew" hidden>立即检查续期</button>
-      <button type="button" class="btn-sm-reset" id="cert-enable" hidden>开启自动续期</button>
-      <button type="button" class="btn-sm-reset" id="cert-more" aria-expanded="false" aria-controls="cert-log">查看日志</button>
-      <button type="button" class="btn-sm-reset" id="cert-refresh">刷新状态</button>
-    </div>
-    <div id="cert-log" hidden tabindex="0"></div>
-  </div>
-  <div class="ops-bar install-card" id="install-card">
-    <div class="ops-copy">
-      <div class="ops-service"><strong>Fail2ban</strong><span class="tag" id="install-state">正在检查…</span></div>
-      <p id="install-info">安装后可在安全中心管理登录防护与封禁。</p>
-    </div>
-    <div class="ops-actions">
-      <button id="install-btn" class="btn-sm" type="button" disabled>一键安装 Fail2ban</button>
-      <button id="uninstall-btn" class="btn-sm-danger" type="button" hidden>卸载 Fail2ban</button>
-      <a id="guard-link" href="#fail2ban" hidden>管理 Fail2ban →</a>
-    </div>
-  </div>
-  </div>
   <div class="tab-strip" id="task-tabs" role="group" aria-label="任务视图">
     <button type="button" data-tab="list" aria-pressed="true">任务列表</button>
     <button type="button" data-tab="logs" aria-pressed="false">执行记录</button>
@@ -195,12 +167,7 @@
         <div class="full"><label for="kind-select">任务类型</label>
           <select name="kind" id="kind-select">
             <option value="firewall_save">保存防火墙快照</option>
-            <option value="cert_renew">检查面板证书续期</option>
-            <option value="cert_issue">申请或重新申请 IP 证书</option>
-            <option value="cert_enable">开启 IP 证书自动续期</option>
             <option value="disk_cleanup">磁盘清理</option>
-            <option value="install_fail2ban">安装 Fail2ban</option>
-            <option value="uninstall_fail2ban">卸载 Fail2ban（保留配置）</option>
           </select>
         </div>
         <div class="full"><label for="task-name">任务名称</label><input type="text" id="task-name" name="name" maxlength="60" placeholder="选填，默认使用任务类型"></div>
@@ -584,6 +551,21 @@
   </div>
   <div class="ops-metrics" id="guard-metrics" hidden></div>
   <div class="ops-note" id="guard-info" role="status"></div>
+  <div class="ops-bar install-card" id="guard-install-card">
+    <div class="ops-copy">
+      <div class="ops-service"><strong>Fail2ban</strong><span class="tag" id="guard-install-state">正在检查…</span></div>
+      <p id="guard-install-info">Fail2ban 默认不安装；需要时点击安装，从系统软件源安装并启动服务。</p>
+      <div class="apps-progress" id="guard-install-progress" hidden role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div class="apps-progress-track"><div class="apps-progress-bar" id="guard-install-progress-bar"></div></div>
+        <span class="apps-progress-text" id="guard-install-progress-text"></span>
+      </div>
+    </div>
+    <div class="ops-actions">
+      <button type="button" class="btn-sm" id="guard-install-btn" hidden>安装 Fail2ban</button>
+      <button type="button" class="btn-sm-danger" id="guard-uninstall-btn" hidden>卸载 Fail2ban</button>
+      <button type="button" class="btn-sm-reset" id="guard-log-btn" hidden>终端日志</button>
+    </div>
+  </div>
   <div class="tab-strip" id="guard-tabs" role="group" aria-label="Fail2ban 管理" hidden>
     <button type="button" data-tab="overview" aria-pressed="true">服务与封禁</button>
     <button type="button" data-tab="config" aria-pressed="false">防护配置</button>

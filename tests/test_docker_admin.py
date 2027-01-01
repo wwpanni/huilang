@@ -320,5 +320,44 @@ class DockerCommandTests(unittest.TestCase):
         systemctl.assert_not_called()
 
 
+class DockerUninstallTests(unittest.TestCase):
+    def setUp(self):
+        patcher = patch.object(dk, '_systemctl',
+                               return_value=subprocess.CompletedProcess([], 0, '', ''))
+        self.systemctl = patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = patch.object(dk, '_installed_packages', return_value=['docker.io'])
+        self.packages = patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = patch.object(dk, '_apt',
+                               return_value=subprocess.CompletedProcess([], 0, '', ''))
+        self.apt = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_uninstall_removes_docker_package_and_keeps_data(self):
+        with patch.object(dk, '_docker_bin', side_effect=['/usr/bin/docker', None, None]):
+            message = dk.uninstall()
+        self.assertIn('已卸载 Docker', message)
+        self.assertIn('/var/lib/docker', message)
+        self.systemctl.assert_called_once_with(['disable', '--now', 'docker'], timeout=60)
+        args = self.apt.call_args.args[0]
+        self.assertEqual(args[:3], ['remove', '-y', '-qq'])
+        self.assertIn('docker.io', args)
+
+    def test_uninstall_raises_when_docker_remains(self):
+        self.packages.return_value = []
+        with patch.object(dk, '_docker_bin', return_value='/usr/bin/docker'), \
+                patch.object(dk, '_run',
+                             return_value=subprocess.CompletedProcess([], 1, '', '')):
+            with self.assertRaisesRegex(dk.JobError, 'Docker 仍未移除'):
+                dk.uninstall()
+
+    def test_uninstall_requires_docker(self):
+        with patch.object(dk, '_docker_bin', return_value=None):
+            with self.assertRaisesRegex(dk.JobError, '未检测到 Docker'):
+                dk.uninstall()
+        self.systemctl.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -566,14 +566,22 @@ async function changeHost(btn, path, payload, refresh, question) {
 let taskTab = 'list', taskData, taskRequest = 0, taskTimer;
 const taskNames = {disk_cleanup:'磁盘清理',firewall_save:'保存防火墙快照', cert_renew:'检查证书续期', cert_issue:'申请 IP 证书', cert_enable:'开启自动续期', install_fail2ban:'安装 Fail2ban',uninstall_fail2ban:'卸载 Fail2ban'};
 const issueNote = '需要公网 IPv4、本机 TCP 80 空闲、云安全组允许公网访问 80/tcp。若 UFW 已启用且没有对应限制，将放行 IPv4 TCP 80。成功后替换面板证书、重启面板并开启自动续期。';
-let certNumber = 0, certBusy = false;
+let certNumber = 0, certBusy = false, certTimer = null;
+function scheduleCertificateRefresh(busy) {
+  clearTimeout(certTimer);
+  certTimer = setTimeout(() => {
+    if (!$('certs-panel').hidden && appsState.certsTab === 'ip' && !document.hidden) loadCertificate();
+  }, busy ? 2500 : 30000);
+}
 async function loadCertificate() {
+  clearTimeout(certTimer);
   const generation = ++certNumber;
   try {
-    const d = await adminRequest('cert/status');
+    const [d, t] = await Promise.all([adminRequest('cert/status'),
+      adminRequest('tasks/list').catch(() => null)]);
     if (generation !== certNumber) return;
-    const pending = taskData?.tasks.some(t => t.kind.startsWith('cert_') &&
-      (t.status === 'running' || (t.enabled && t.schedule === 'now')));
+    const pending = t?.tasks?.some(task => task.kind.startsWith('cert_') &&
+      (task.status === 'running' || (task.enabled && task.schedule === 'now')));
     certBusy = d.busy || !!pending;
     const types = {letsencrypt:"Let's Encrypt IP", self_signed:'自签名证书',other:'其他证书',unknown:'无法识别证书'};
     const auto = {enabled:'已开启',disabled:'未开启',error:'运行异常'};
@@ -598,6 +606,7 @@ async function loadCertificate() {
     $('cert-renew').hidden = !d.installed;
     $('cert-enable').hidden = !d.installed || d.auto_renew === 'enabled';
     $('cert-enable').disabled = $('cert-renew').disabled = certBusy;
+    scheduleCertificateRefresh(certBusy);
   } catch (e) {
     if (generation !== certNumber) return;
     setT('cert-state','读取失败'); setT('cert-message',e.message);
@@ -605,6 +614,7 @@ async function loadCertificate() {
     $('cert-message').classList.add('cert-error');
     for (const id of ['cert-issue','cert-renew','cert-enable']) $(id).disabled = true;
     for (const id of ['cert-auto','cert-expiry','cert-details','cert-log']) setT(id,'');
+    scheduleCertificateRefresh(false);
   }
 }
 $('cert-refresh').onclick = loadCertificate;
@@ -613,16 +623,16 @@ $('cert-more').onclick = () => {
   $('cert-more').setAttribute('aria-expanded',String(!log.hidden));
   setT('cert-more', log.hidden ? '查看日志' : '收起日志');
 };
-for (const [id, question] of [['issue',issueNote + ' 确认申请？'], ['renew','立即检查有效期，剩余不超过 3 天时才实际续签。继续？'], ['enable','开启面板证书自动续期定时器？']]) {
+for (const [id, question] of [['issue',issueNote + ' 申请前确认？'], ['renew','立即检查有效期，剩余不超过 3 天时才实际续签。继续？'], ['enable','开启面板证书自动续期定时器？']]) {
   $('cert-' + id).onclick = async e => {
     if (certBusy || !confirm(question)) return;
     certBusy = true; ++certNumber;
     for (const key of ['issue','renew','enable']) $('cert-' + key).disabled = true;
     try {
       const data = await adminRequest('tasks/change',{action:'add',kind:'cert_' + id,schedule:'now'});
-      showToast(data.msg,false); taskTab = 'list';
+      showToast(data.msg,false);
     } catch (err) { showToastErr(err.message); }
-    finally { certBusy = false; await loadTasks(); }
+    finally { certBusy = false; await loadCertificate(); }
   };
 }
 const cleanupNames = {locks:'过期登录记录',temp:'面板临时文件',cert:'证书申请日志'};
@@ -665,8 +675,7 @@ function taskButtons(t) {
 function renderTasks() {
   selectTab('task-tabs', taskTab);
   if (!taskData) return;
-  const {tasks, logs, installed} = taskData;
-  const pending = tasks.find(t => packageTasks.includes(t.kind) && (t.enabled || t.status === 'running'));
+  const {tasks, logs} = taskData;
   setT('task-count', tasks.length);
   const running = tasks.filter(t => t.status === 'running').length;
   const failed = tasks.filter(t => t.status === 'failed').length;
@@ -679,13 +688,6 @@ function renderTasks() {
   $('task-clock').classList.toggle('ops-warning', !taskData.timer_active);
   setT('task-clock', (taskData.timer_active ? '调度器运行中' : '调度器未运行，请检查 huilang-tasks.timer') +
     ' · 服务器时间 ' + taskData.now + ' ' + taskData.timezone);
-  setT('install-state',pending ? '任务处理中' : installed ? '已安装' : '未安装');
-  $('install-state').className = installed && !pending ? 'tag status-run' : 'tag';
-  setT('install-info', pending ? `「${taskNames[pending.kind]}」任务已创建，进度和结果见下方记录。` : installed ?
-    '已安装，可管理防护配置和封禁。卸载会停止防护并保留配置。' : '通过系统软件源安装并启动服务。保护范围以启用的防护规则组为准。');
-  $('install-btn').hidden = $('install-btn').disabled = installed || !!pending;
-  $('uninstall-btn').hidden = !installed || !!pending;
-  $('guard-link').hidden = !installed || pending?.status === 'running';
   const records = taskTab === 'logs' ? logs : tasks;
   if (taskTab === 'logs') {
     opsTable('task-results', ['任务名称','执行时间','状态','执行结果'],
@@ -718,14 +720,9 @@ async function loadTasks() {
     $('task-clock').classList.add('ops-warning');
     $('task-filter').hidden = $('task-metrics').hidden = true;
     $('task-results').replaceChildren();
-    $('install-btn').disabled = true;
-    $('uninstall-btn').hidden = true;
-    setT('task-count',''); setT('install-state','无法确认');
-    $('install-state').className = 'tag';
-    setT('install-info','请刷新以确认安装与任务状态。');
+    setT('task-count','');
     setT('task-clock', '刷新失败：' + e.message);
   }
-  loadCertificate();
   const busy = taskData?.tasks.some(t => t.status === 'running' || (t.enabled && t.schedule === 'now'));
   taskTimer = setTimeout(() => {
     if (!$('tasks-panel').hidden && !document.hidden) loadTasks();
@@ -737,11 +734,6 @@ document.addEventListener('visibilitychange', () => {
 $('task-tabs').onclick = e => {
   if (e.target.dataset.tab) { taskTab = e.target.dataset.tab; renderTasks(); }
 };
-$('install-btn').onclick = e => changeHost(e.target,'tasks/change',
-  {action:'add',kind:'install_fail2ban',schedule:'now'},loadTasks,
-  '现在使用系统软件源安装 Fail2ban，并启动服务、设置开机自启？');
-$('uninstall-btn').onclick = e => changeHost(e.target,'tasks/change',
-  {action:'add',kind:'uninstall_fail2ban',schedule:'now',confirm_uninstall:true},loadTasks,removalWarning);
 function taskFields() {
   const kind = $('kind-select').value;
   const schedule = $('schedule-select');
@@ -809,8 +801,31 @@ function guardBans(guard, refresh, locations = {}) {
   }
   return newestBansFirst(rows);
 }
-let guardRequest = 0;
+let guardRequest = 0, guardTimer = null;
+function renderGuardInstall(d, jobs) {
+  const active = (jobs || []).find(job => job.status === 'queued' || job.status === 'running');
+  const installed = !!d.installed;
+  setT('guard-install-state', active ? (active.status === 'queued' ? '排队中' : '执行中')
+    : installed ? '已安装' : '未安装');
+  $('guard-install-state').className = 'tag ' + (installed && !active ? 'status-run' : 'status-pause');
+  setT('guard-install-info', active ? (active.message || '后台任务执行中…')
+    : installed ? '已安装，可在下方管理防护规则与封禁。卸载会停止防护并保留配置。'
+    : 'Fail2ban 默认不安装；需要时点击安装，从系统软件源安装并启动服务。');
+  $('guard-install-btn').hidden = installed;
+  $('guard-install-btn').disabled = !!active;
+  $('guard-uninstall-btn').hidden = !installed;
+  $('guard-uninstall-btn').disabled = !!active;
+  if (typeof appsRenderJobProgress === 'function')
+    appsRenderJobProgress('guard-install-progress', 'guard-log-btn', jobs);
+}
+function scheduleGuardRefresh(active) {
+  clearTimeout(guardTimer);
+  guardTimer = setTimeout(() => {
+    if (!$('guard-panel').hidden && !document.hidden) loadGuard();
+  }, active ? 2500 : 30000);
+}
 async function loadGuard() {
+  clearTimeout(guardTimer);
   const number = ++guardRequest;
   setT('guard-info','正在读取服务状态…');
   $('guard-metrics').hidden = $('guard-filter').hidden = true;
@@ -820,16 +835,25 @@ async function loadGuard() {
   try {
     const d = await adminRequest('fail2ban/status');
     if (number !== guardRequest) return;
-    setT('guard-state', d.running ? '运行中' : d.installed ? '已停止' : '未安装');
-    $('guard-state').className = 'tag ' + (d.running ? 'status-run' : 'status-pause');
+    const jobs = d.jobs || [];
+    renderGuardInstall(d, jobs);
+    const active = jobs.some(job => job.status === 'queued' || job.status === 'running');
+    setT('guard-state', active ? '任务处理中' : d.running ? '运行中' : d.installed ? '已停止' : '未安装');
+    $('guard-state').className = 'tag ' + (d.running && !active ? 'status-run' : 'status-pause');
     const controls = $('guard-controls');
     $('guard-info').classList.toggle('ops-warning',!!d.warning);
-    $('guard-tabs').hidden = !d.installed;
+    $('guard-tabs').hidden = !d.installed || !!active;
+    if (active) {
+      ++configRequest; guardConfig = null; guardPage('overview');
+      setT('guard-info', active.message || '后台任务执行中，请稍候…');
+      scheduleGuardRefresh(true);
+      return;
+    }
     if (!d.installed) {
       ++configRequest; guardConfig = null; guardPage('overview');
       setT('guard-info',d.warning || '安装后可按防护规则查看和管理封禁。');
-      const a = element('a','前往计划任务安装 Fail2ban →','ops-install-link'); a.href = '#tasks';
-      controls.append(a); return;
+      scheduleGuardRefresh(false);
+      return;
     }
     const jails = d.running ? d.jails : [];
     const total = key => jails.length ? jails.reduce((n,j) => n + j[key],0) : null;
@@ -847,8 +871,10 @@ async function loadGuard() {
     if (d.running) { control('restart','重启服务'); control('stop','停止服务','danger'); }
     else control('start','启动服务','resume');
     control(d.enabled?'disable':'enable',d.enabled?'关闭开机自启':'开启开机自启');
-    const tasks = element('a','安装 / 卸载 → 计划任务'); tasks.href = '#tasks'; controls.append(tasks);
-    if (!d.running) return;
+    if (!d.running) {
+      scheduleGuardRefresh(false);
+      return;
+    }
     opsTable('guard-jails',['防护规则组','当前失败','当前封禁','累计封禁'],
       d.jails.map(j => [j.name,j.failed,j.banned.length,j.total_banned]),'未检测到活动的防护规则组，请检查 Fail2ban 配置');
     const select = $('guard-jail'), selection = select.value;
@@ -860,14 +886,38 @@ async function loadGuard() {
       opsTable('guard-bans',['封禁 IP','归属地','封禁时间','来源','防护规则组','操作'],rows,'当前没有 Fail2ban 封禁');
       opsPagedFilter('guard-filter','guard-bans','bans','搜索封禁 IP、归属地或规则组',rows.map(row => row[4]));
     }
+    scheduleGuardRefresh(false);
   } catch (e) {
     if (number === guardRequest) {
       $('guard-info').classList.add('ops-warning');
       $('guard-state').className = 'tag';
       setT('guard-state','未知'); setT('guard-info',e.message);
+      scheduleGuardRefresh(false);
     }
   }
 }
+$('guard-install-btn').onclick = async event => {
+  const btn = event.currentTarget;
+  if (btn.disabled) return;
+  if (!confirm('现在使用系统软件源安装 Fail2ban，并启动服务、设置开机自启？')) return;
+  btn.disabled = true;
+  try {
+    const data = await adminRequest('components/install', {component: 'fail2ban'});
+    showToast(data.msg || '安装任务已开始，请稍候…', false);
+  } catch (e) { showToastErr(e.message); }
+  await loadGuard();
+};
+$('guard-uninstall-btn').onclick = async event => {
+  const btn = event.currentTarget;
+  if (btn.disabled) return;
+  if (!confirm(removalWarning)) return;
+  btn.disabled = true;
+  try {
+    const data = await adminRequest('components/uninstall', {component: 'fail2ban'});
+    showToast(data.msg || '卸载任务已开始，请稍候…', false);
+  } catch (e) { showToastErr(e.message); }
+  await loadGuard();
+};
 $('guard-ban').onsubmit = e => {
   e.preventDefault();
   const data = Object.fromEntries(new FormData(e.target));

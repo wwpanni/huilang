@@ -2,6 +2,7 @@
 import fcntl
 import json
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -150,6 +151,115 @@ class ComponentJobsTests(unittest.TestCase):
         docker = jobs.public_job(jobs.enqueue('docker_run', {'env': ['SECRET=x']}))
         self.assertNotIn('target', docker)
         self.assertNotIn('payload', docker)
+
+    def test_dispatch_certificate_job_attaches_auto_site(self):
+        import nginx_sites
+        import site_cert_admin
+        with patch.object(site_cert_admin, 'issue', return_value='域名证书已签发并部署') as issue, \
+                patch.object(nginx_sites, 'apply_auto_certificate',
+                             return_value='站点「博客」已自动启用 HTTPS') as attach:
+            message = jobs._dispatch('domain_cert_issue',
+                                     {'id': 'abcdef123456', 'site_id': '0123456789ab'})
+        self.assertIn('站点「博客」已自动启用 HTTPS', message)
+        issue.assert_called_once_with('abcdef123456')
+        attach.assert_called_once_with('0123456789ab', 'abcdef123456')
+        with patch.object(site_cert_admin, 'renew', return_value='域名证书已续期并部署') as renew, \
+                patch.object(nginx_sites, 'apply_auto_certificate', return_value='') as attach:
+            message = jobs._dispatch('domain_cert_renew', {'id': 'abcdef123456'})
+        self.assertEqual(message, '域名证书已续期并部署')
+        renew.assert_called_once_with('abcdef123456')
+
+    def test_report_and_log_update_running_job(self):
+        job = jobs.enqueue('install_nginx')
+        self.assertEqual(jobs._claim()['status'], 'running')
+        jobs.ACTIVE.id = job['id']
+        try:
+            jobs.report('正在安装 Nginx…', 42)
+            jobs.log('line-1\x1b[31m')
+        finally:
+            jobs.ACTIVE.id = None
+        current = jobs.list_jobs()[0]
+        self.assertEqual(current['message'], '正在安装 Nginx…')
+        self.assertEqual(current['progress'], 42)
+        jobs._finish(job['id'], 'success', '安装完成')
+        done = jobs.list_jobs()[0]
+        self.assertEqual(done['progress'], 100)
+        self.assertEqual(done['status'], 'success')
+        public, text = jobs.job_log(job['id'])
+        self.assertEqual(public['id'], job['id'])
+        self.assertIn('line-1', text)
+        self.assertIn('[完成] 安装完成', text)
+
+    def test_report_outside_job_is_noop_and_progress_is_clamped(self):
+        job = jobs.enqueue('install_nginx')
+        jobs.report('no job', 50)
+        self.assertEqual(jobs.list_jobs()[0]['message'], '安装 Nginx已排队')
+        jobs.ACTIVE.id = job['id']
+        try:
+            jobs.report(progress=999)
+        finally:
+            jobs.ACTIVE.id = None
+        self.assertEqual(jobs.list_jobs()[0]['progress'], 0)  # queued jobs ignore updates
+        jobs._claim()
+        jobs.ACTIVE.id = job['id']
+        try:
+            jobs.report(progress=999)
+        finally:
+            jobs.ACTIVE.id = None
+        self.assertEqual(jobs.list_jobs()[0]['progress'], 99)
+
+    def test_job_log_rejects_unknown_job(self):
+        with self.assertRaisesRegex(ValueError, '任务不存在'):
+            jobs.job_log('0' * 32)
+        with self.assertRaises(ValueError):
+            jobs.job_log('bad')
+
+    def test_run_logged_streams_output_and_records_command(self):
+        job = jobs.enqueue('install_nginx')
+        jobs._claim()
+        jobs.ACTIVE.id = job['id']
+        try:
+            result = jobs.run_logged([sys.executable, '-c',
+                                      'print("hello-out"); import sys; sys.stderr.write("hello-err\\n")'],
+                                     timeout=15)
+        finally:
+            jobs.ACTIVE.id = None
+        self.assertEqual(result.returncode, 0)
+        self.assertIn('hello-out', result.stdout)
+        self.assertIn('hello-err', result.stdout)
+        _public, text = jobs.job_log(job['id'])
+        self.assertIn('$ ', text)
+        self.assertIn('hello-out', text)
+        self.assertIn('hello-err', text)
+
+    def test_run_logged_timeout_terminates_process(self):
+        job = jobs.enqueue('install_nginx')
+        jobs._claim()
+        jobs.ACTIVE.id = job['id']
+        try:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                jobs.run_logged([sys.executable, '-c', 'import time; time.sleep(10)'], timeout=0.4)
+        finally:
+            jobs.ACTIVE.id = None
+        _public, text = jobs.job_log(job['id'])
+        self.assertIn('命令超时', text)
+
+    def test_dispatch_fail2ban_and_uninstall_kinds(self):
+        import docker_admin
+        import fail2ban_admin
+        import nginx_sites
+        with patch.object(nginx_sites, 'uninstall_nginx', return_value='已卸载 Nginx') as uninstall:
+            self.assertEqual(jobs._dispatch('uninstall_nginx', {}), '已卸载 Nginx')
+        uninstall.assert_called_once_with()
+        with patch.object(docker_admin, 'uninstall', return_value='已卸载 Docker') as uninstall:
+            self.assertEqual(jobs._dispatch('uninstall_docker', {}), '已卸载 Docker')
+        uninstall.assert_called_once_with()
+        with patch.object(fail2ban_admin, 'install', return_value='Fail2ban 已安装') as install:
+            self.assertEqual(jobs._dispatch('install_fail2ban', {}), 'Fail2ban 已安装')
+        install.assert_called_once_with()
+        with patch.object(fail2ban_admin, 'uninstall', return_value='Fail2ban 已卸载') as uninstall:
+            self.assertEqual(jobs._dispatch('uninstall_fail2ban', {}), 'Fail2ban 已卸载')
+        uninstall.assert_called_once_with()
 
     def test_clean_output_strips_ansi_and_control_characters(self):
         text = '\x1b[31mred\x1b[0m\x00\nline2\x07'

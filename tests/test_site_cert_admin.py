@@ -14,6 +14,31 @@ DAY = 86400
 ID_PATTERN = r'^[a-f0-9]{12}$'
 
 
+class Port80Tests(unittest.TestCase):
+    def test_ensure_webroot_port80_adds_ufw_comment(self):
+        import contextlib
+        import node_firewall
+        calls = []
+
+        def fake_run(args, **kwargs):
+            calls.append(list(args))
+            return subprocess.CompletedProcess(args, 0, '', '')
+
+        with patch.object(node_firewall, 'lock', new=contextlib.nullcontext), \
+                patch.object(node_firewall, 'state', return_value=('active', [])), \
+                patch.object(sc, '_ipv6_enabled', return_value=False), \
+                patch.object(sc.subprocess, 'run', side_effect=fake_run):
+            sc._ensure_port80('webroot')
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0], ['ufw', 'allow', 'proto', 'tcp', 'from', '0.0.0.0/0',
+                                    'to', 'any', 'port', '80', 'comment', 'HuiLang ACME 80/tcp'])
+
+    def test_standalone_port80_keeps_existing_validation_flow(self):
+        with patch.object(sc.cert_admin, '_allow_validation') as allow:
+            sc._ensure_port80('standalone')
+        allow.assert_called_once_with(True)
+
+
 class DomainValidationTests(unittest.TestCase):
     def test_accepts_normalized_hostnames(self):
         self.assertEqual(sc.validate_domains('Example.COM, www.example.com\nexample.com'),
@@ -104,6 +129,12 @@ class CertificateTests(unittest.TestCase):
             self.assertEqual(sc.delete_cert(record['id']), '域名证书已删除')
         self.assertEqual(json.loads(sc.CERTS_FILE.read_text()), [])
         self.assertFalse((sc.CERT_DIR / record['id']).exists())
+
+    def test_request_cert_allow_overlap_for_auto_sites(self):
+        first = sc.request_cert('example.com')
+        second = sc.request_cert('example.com', allow_overlap=True)
+        self.assertNotEqual(first['id'], second['id'])
+        self.assertEqual(sorted(r['domains'][0] for r in sc.list_certs()), ['example.com', 'example.com'])
 
     def test_delete_refuses_certificate_used_by_site(self):
         record = sc.request_cert('example.com')

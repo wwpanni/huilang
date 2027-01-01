@@ -13,8 +13,10 @@ import json
 import os
 import re
 import secrets
+import shlex
 import subprocess
 import sys
+import threading
 import time
 import traceback
 import uuid
@@ -26,7 +28,11 @@ MAX_JOBS = 40
 
 LABELS = {
     'install_nginx': '安装 Nginx',
+    'uninstall_nginx': '卸载 Nginx',
     'install_docker': '安装 Docker',
+    'uninstall_docker': '卸载 Docker',
+    'install_fail2ban': '安装 Fail2ban',
+    'uninstall_fail2ban': '卸载 Fail2ban',
     'domain_cert_issue': '申请域名证书',
     'domain_cert_renew': '续期域名证书',
     'docker_pull': '拉取镜像',
@@ -35,6 +41,9 @@ LABELS = {
     'docker_compose_down': '停止 Compose',
 }
 KINDS = tuple(LABELS)
+ACTIVE = threading.local()
+MAX_LOG_BYTES = 512 * 1024
+MAX_LOG_RESPONSE = 120000
 
 _ANSI = re.compile(r'\x1b\[[0-9;?]*[A-Za-z]')
 
@@ -55,6 +64,133 @@ def clean_output(text, limit=2000):
     if limit and len(value) > limit:
         value = value[-limit:]
     return value
+
+
+def _clean_log(text):
+    value = _ANSI.sub('', str(text or ''))
+    return ''.join(ch for ch in value if ch in '\n\t' or ord(ch) >= 32)
+
+
+def current_job_id():
+    return getattr(ACTIVE, 'id', None)
+
+
+def _log_path(job_id):
+    return _dirs()[1] / (job_id + '.log')
+
+
+def _append_log(job_id, text):
+    if not job_id:
+        return
+    value = _clean_log(text)
+    if not value:
+        return
+    if not value.endswith('\n'):
+        value += '\n'
+    try:
+        path = _log_path(job_id)
+        with open(path, 'a', encoding='utf-8') as handle:
+            handle.write(value)
+            size = handle.tell()
+        if size > MAX_LOG_BYTES:
+            keep = path.read_text(encoding='utf-8', errors='replace')[-(MAX_LOG_BYTES // 2):]
+            _atomic_write(path, keep, 0o600)
+    except OSError:
+        pass
+
+
+def log(text):
+    """Append terminal output to the active job log (no-op outside a worker)."""
+    _append_log(current_job_id(), text)
+
+
+def report(message=None, progress=None):
+    """Update the active job's message and progress (0-99; 100 is set on success)."""
+    job_id = current_job_id()
+    if not job_id:
+        return
+    with _queue_lock():
+        job = _read_job(_job_path(job_id))
+        if job is None or job['status'] != 'running':
+            return
+        changed = False
+        if message is not None:
+            job['message'] = clean_output(message, 500) or job.get('message', '')
+            changed = True
+        if progress is not None:
+            try:
+                value = max(0, min(99, int(progress)))
+            except (TypeError, ValueError):
+                value = None
+            if value is not None:
+                job['progress'] = value
+                changed = True
+        if changed:
+            _write_job(job)
+
+
+def run_logged(args, timeout=10, env=None, cwd=None):
+    """Run a command while streaming merged stdout/stderr into the active job log."""
+    args = [str(item) for item in args]
+    job_id = current_job_id()
+    _append_log(job_id, '$ ' + ' '.join(shlex.quote(item) for item in args))
+    environment = dict(os.environ, LC_ALL='C')
+    if env:
+        environment.update(env)
+    try:
+        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, errors='replace',
+                                bufsize=1, env=environment, cwd=cwd)
+    except OSError as exc:
+        _append_log(job_id, '无法执行：%s' % exc)
+        raise
+    chunks = []
+
+    def reader():
+        try:
+            for line in proc.stdout:
+                chunks.append(line)
+                _append_log(job_id, line)
+        except (OSError, ValueError):
+            pass
+
+    thread = threading.Thread(target=reader, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            code = proc.wait(timeout=0.2)
+            break
+        except subprocess.TimeoutExpired:
+            if time.monotonic() >= deadline:
+                proc.kill()
+                proc.wait()
+                thread.join(timeout=2)
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
+                _append_log(job_id, '命令超时（%s 秒），已终止' % timeout)
+                raise
+    thread.join(timeout=2)
+    try:
+        proc.stdout.close()
+    except OSError:
+        pass
+    return subprocess.CompletedProcess(args, code, ''.join(chunks), '')
+
+
+def job_log(job_id):
+    """Return (public job, terminal log tail) for the log viewer."""
+    path = _job_path(job_id)
+    job = _read_job(path)
+    if job is None:
+        raise ValueError('任务不存在')
+    try:
+        text = _log_path(job_id).read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        text = ''
+    return public_job(job), text[-MAX_LOG_RESPONSE:]
 
 
 def _atomic_write(path, text, mode=0o600):
@@ -155,6 +291,10 @@ def _prune(jobs):
                 path.unlink()
             except OSError:
                 pass
+            try:
+                (folder / (path.stem + '.log')).unlink()
+            except OSError:
+                pass
 
 
 def enqueue(kind, payload=None):
@@ -179,7 +319,7 @@ def enqueue(kind, payload=None):
                     and _normalized(job.get('payload') or {}) == target):
                 return job
         job = dict(id=uuid.uuid4().hex, kind=kind, payload=json.loads(encoded), status='queued',
-                   message=LABELS[kind] + '已排队', detail='', created_at=time.time(),
+                   message=LABELS[kind] + '已排队', detail='', progress=0, created_at=time.time(),
                    started_at=0, ended_at=0)
         _write_job(job)
         _prune(existing + [job])
@@ -214,7 +354,8 @@ def submit(kind, payload=None):
 
 def public_job(job):
     result = {key: job.get(key) for key in ('id', 'kind', 'status', 'message', 'detail',
-                                            'created_at', 'started_at', 'ended_at')}
+                                            'progress', 'created_at', 'started_at', 'ended_at')}
+    result['progress'] = int(job.get('progress') or 0)
     result['label'] = LABELS.get(job.get('kind'), '后台任务')
     if job.get('kind') in ('domain_cert_issue', 'domain_cert_renew'):
         result['target'] = str((job.get('payload') or {}).get('id') or '')
@@ -246,9 +387,15 @@ def _claim():
             return None
         queued.sort(key=lambda job: (job.get('created_at', 0), job['id']))
         job = queued[0]
-        job.update(status='running', started_at=time.time(),
+        job.update(status='running', started_at=time.time(), progress=1,
                    message=LABELS[job['kind']] + '执行中…', detail='')
         _write_job(job)
+        try:
+            _log_path(job['id']).write_text('', encoding='utf-8')
+            os.chmod(_log_path(job['id']), 0o600)
+        except OSError:
+            pass
+        _append_log(job['id'], '[%s] %s 开始' % (time.strftime('%Y-%m-%d %H:%M:%S'), LABELS[job['kind']]))
         return job
 
 
@@ -259,22 +406,52 @@ def _finish(job_id, status, message, detail=''):
             return
         job.update(status=status, message=clean_output(message, 500) or '任务结束',
                    detail=clean_output(detail, 3000), ended_at=time.time())
+        if status == 'success':
+            job['progress'] = 100
         _write_job(job)
+        if status == 'success':
+            _append_log(job_id, '[完成] ' + str(job['message']))
+        else:
+            _append_log(job_id, '[失败] ' + str(job['message']))
+            if job.get('detail'):
+                _append_log(job_id, job['detail'])
 
 
 def _dispatch(kind, payload):
     if kind == 'install_nginx':
         import nginx_sites
         return nginx_sites.install_nginx()
+    if kind == 'uninstall_nginx':
+        import nginx_sites
+        return nginx_sites.uninstall_nginx()
     if kind == 'install_docker':
         import docker_admin
         return docker_admin.install()
-    if kind == 'domain_cert_issue':
+    if kind == 'uninstall_docker':
+        import docker_admin
+        return docker_admin.uninstall()
+    if kind in ('install_fail2ban', 'uninstall_fail2ban'):
+        import fail2ban_admin
+        report(('准备安装 Fail2ban…' if kind == 'install_fail2ban' else '准备卸载 Fail2ban…'), 5)
+        if kind == 'install_fail2ban':
+            message = fail2ban_admin.install()
+        else:
+            message = fail2ban_admin.uninstall()
+        report('检查结果…', 95)
+        return message
+    if kind in ('domain_cert_issue', 'domain_cert_renew'):
         import site_cert_admin
-        return site_cert_admin.issue(payload.get('id'))
-    if kind == 'domain_cert_renew':
-        import site_cert_admin
-        return site_cert_admin.renew(payload.get('id'))
+        message = (site_cert_admin.issue(payload.get('id')) if kind == 'domain_cert_issue'
+                   else site_cert_admin.renew(payload.get('id')))
+        if payload.get('site_id'):
+            import nginx_sites
+            try:
+                extra = nginx_sites.apply_auto_certificate(payload.get('site_id'), payload.get('id'))
+            except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                extra = '站点自动启用 HTTPS 失败：%s' % exc
+            if extra:
+                message = message + '；' + extra
+        return message
     if kind == 'docker_pull':
         import docker_admin
         return docker_admin.pull_image(payload.get('image'))
@@ -325,7 +502,11 @@ def worker():
                 job = _claim()
                 if job is None:
                     break
-            _execute(job)
+            ACTIVE.id = job['id']
+            try:
+                _execute(job)
+            finally:
+                ACTIVE.id = None
     return True
 
 

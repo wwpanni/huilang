@@ -14,6 +14,7 @@ import subprocess
 import time
 from pathlib import Path
 
+import component_jobs
 from component_jobs import JobError, clean_output
 
 BASE = Path('/opt/huilang/main')
@@ -29,11 +30,25 @@ _RESTART = ('no', 'always', 'unless-stopped', 'on-failure')
 
 
 def _run(args, timeout=10, env=None):
+    if component_jobs.current_job_id():
+        return component_jobs.run_logged(args, timeout=timeout, env=env)
     environment = dict(os.environ, LC_ALL='C')
     if env:
         environment.update(env)
     return subprocess.run(list(args), capture_output=True, text=True, errors='replace',
                           timeout=timeout, env=environment)
+
+
+def _installed_packages(names):
+    found = []
+    for name in names:
+        try:
+            probe = _run(['dpkg-query', '-W', '-f=${db:Status-Status}', name], timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if probe.returncode == 0 and probe.stdout.strip() == 'installed':
+            found.append(name)
+    return found
 
 
 def _apt(args, timeout):
@@ -523,10 +538,12 @@ def install():
     docker = _docker_bin()
     already = bool(docker)
     if not docker:
+        component_jobs.report('正在更新系统软件源…', 10)
         try:
             _apt(['update', '-qq'], timeout=150)
         except (OSError, subprocess.SubprocessError):
             raise JobError('无法执行系统软件包更新，请检查网络与软件源') from None
+        component_jobs.report('正在安装 Docker 软件包…', 25)
         try:
             result = _apt(['install', '-y', '-qq', '--no-remove',
                            '-o', 'Dpkg::Options::=--force-confold', 'docker.io'], timeout=900)
@@ -540,9 +557,13 @@ def install():
         docker = _docker_bin()
         if not docker:
             raise JobError('Docker 安装完成但未找到可执行文件')
+    else:
+        component_jobs.report('检测到已有 Docker，准备启动服务…', 25)
+    component_jobs.report('正在启动 Docker 服务…', 65)
     result = _systemctl(['enable', '--now', 'docker'], timeout=60)
     if result is None or result.returncode:
         raise JobError('Docker 服务启动失败，请检查系统日志', _tail(result, ''))
+    component_jobs.report('正在等待 Docker 服务就绪…', 75)
     last_probe = None
     for _ in range(20):
         try:
@@ -555,6 +576,7 @@ def install():
     else:
         raise JobError('Docker 服务未能就绪，请检查 journalctl -u docker',
                        _tail(last_probe, ''))
+    component_jobs.report('正在检查 Docker Compose 组件…', 85)
     compose = _compose_cmd(docker)
     note = ''
     if not compose:
@@ -571,9 +593,54 @@ def install():
             compose = _compose_cmd(docker)
             if compose:
                 break
+    component_jobs.report('完成检查', 95)
     if compose:
         base = 'Docker 已启动，Compose 已可用' if already else 'Docker 已安装并启动，Compose 已可用'
     else:
         note = '；未检测到 Compose 组件，容器与镜像功能仍可用'
         base = 'Docker 已启动' if already else 'Docker 已安装并启动'
     return base + note
+
+
+def uninstall():
+    """Stop Docker and remove apt-managed Docker packages, keeping /var/lib/docker data."""
+    if not _docker_bin():
+        raise JobError('未检测到 Docker，无需卸载')
+    component_jobs.report('正在停止并禁用 Docker 服务…', 10)
+    _systemctl(['disable', '--now', 'docker'], timeout=60)
+    component_jobs.report('正在卸载 Docker 软件包…', 35)
+    candidates = ['docker.io', 'docker-ce', 'docker-ce-cli', 'docker-ce-rootless-extras',
+                  'docker-compose-plugin', 'docker-compose-v2', 'docker-compose',
+                  'docker-buildx-plugin']
+    packages = _installed_packages(candidates)
+    if packages:
+        try:
+            result = _apt(['remove', '-y', '-qq', '--no-remove',
+                           '-o', 'Dpkg::Options::=--force-confold', *packages], timeout=600)
+        except subprocess.TimeoutExpired:
+            raise JobError('Docker 卸载超时，请稍后重试') from None
+        except (OSError, subprocess.SubprocessError):
+            raise JobError('无法执行系统软件包卸载') from None
+        if result.returncode and _docker_bin():
+            raise JobError('Docker 软件包卸载失败，请检查系统软件源与 dpkg 状态',
+                           clean_output((result.stderr or '') + '\n' + (result.stdout or ''), 2500))
+    if _docker_bin():
+        # 安装来源可能是其他 Docker 包（如 docker-ce-cli），按可执行文件归属再移除一次。
+        binary = _docker_bin()
+        try:
+            probe = _run(['dpkg-query', '-S', binary], timeout=5)
+            owner = probe.stdout.strip().split(':', 1)[0].strip() if probe.returncode == 0 else ''
+        except (OSError, subprocess.SubprocessError):
+            owner = ''
+        if owner and re.fullmatch(r'[a-z0-9][a-z0-9+.-]{0,63}', owner) and owner not in packages:
+            try:
+                result = _apt(['remove', '-y', '-qq', '--no-remove',
+                               '-o', 'Dpkg::Options::=--force-confold', owner], timeout=600)
+            except (OSError, subprocess.SubprocessError):
+                result = None
+            if result is not None and not result.returncode:
+                packages.append(owner)
+    if _docker_bin():
+        raise JobError('Docker 仍未移除，请检查 docker 可执行文件的软件包归属')
+    component_jobs.report('清理完成', 96)
+    return '已卸载 Docker 软件包，容器与镜像数据保留在 /var/lib/docker'

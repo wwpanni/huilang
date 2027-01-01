@@ -229,14 +229,15 @@ def timer_status():
     return cert_admin._timer_state(cert_admin._unit(TIMER), cert_admin._unit(SERVICE))
 
 
-def request_cert(domains):
+def request_cert(domains, *, allow_overlap=False):
     domains = validate_domains(domains)
     with _lock():
         records = _load()
-        for record in records:
-            shared = sorted(set(record['domains']) & set(domains))
-            if shared:
-                raise ValueError('域名 %s 已在证书记录中，请直接续期，或删除原记录后重新申请' % '、'.join(shared))
+        if not allow_overlap:
+            for record in records:
+                shared = sorted(set(record['domains']) & set(domains))
+                if shared:
+                    raise ValueError('域名 %s 已在证书记录中，请直接续期，或删除原记录后重新申请' % '、'.join(shared))
         now = int(time.time())
         cert_id = secrets.token_hex(6)
         while any(item['id'] == cert_id for item in records):
@@ -332,7 +333,8 @@ def _ensure_port80(mode):
                 continue
             try:
                 result = subprocess.run(['ufw', 'allow', 'proto', 'tcp', 'from', source,
-                                         'to', 'any', 'port', '80'],
+                                         'to', 'any', 'port', '80',
+                                         'comment', 'HuiLang ACME 80/tcp'],
                                         capture_output=True, text=True, errors='replace', timeout=12)
             except (OSError, subprocess.SubprocessError):
                 raise JobError('未能放行 TCP 80，请核对 UFW') from None

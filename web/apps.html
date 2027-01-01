@@ -2,7 +2,7 @@
   <div class="panel-head">
     <div class="subscription-title">
       <span>反向代理</span>
-      <small>按需安装 Nginx · 站点反向代理与域名证书</small>
+      <small>按需安装 / 卸载 Nginx · 站点反向代理</small>
     </div>
     <div class="ph-actions">
       <button type="button" class="btn-sm-reset" id="sites-refresh">刷新</button>
@@ -20,19 +20,37 @@
     </div>
     <div class="ops-actions">
       <button type="button" class="btn-sm" id="nginx-install" hidden>安装 Nginx</button>
+      <button type="button" class="btn-sm-danger" id="nginx-uninstall" hidden>卸载 Nginx</button>
+      <button type="button" class="btn-sm-reset" id="nginx-log-btn" hidden>终端日志</button>
       <button type="button" class="btn-sm-reset" id="sites-open-ports" hidden>放行 UFW 80 / 443</button>
     </div>
-  </div>
-  <div class="tab-strip" id="sites-tabs" role="group" aria-label="反向代理视图">
-    <button type="button" data-tab="sites" aria-pressed="true">站点</button>
-    <button type="button" data-tab="certs" aria-pressed="false">域名证书</button>
+    <div class="apps-progress" id="nginx-progress" hidden role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+      <div class="apps-progress-track"><div class="apps-progress-bar" id="nginx-progress-bar"></div></div>
+      <span class="apps-progress-text" id="nginx-progress-text"></span>
+    </div>
   </div>
   <div id="sites-view">
     <div id="sites-list"></div>
     <div class="ops-note">站点使用本机 Nginx 将域名反向代理到上游地址。HTTP 请求会保留 ACME 验证路径；
-      启用 HTTPS 需先申请域名证书并在站点中选择。站点配置由 HuiLang 托管，不会修改系统已有的其他 Nginx 配置。</div>
+      启用 HTTPS 时可自动申请证书或选择已有域名证书。站点配置由 HuiLang 托管，不会修改系统已有的其他 Nginx 配置。</div>
   </div>
-  <div id="certs-view" hidden>
+</section>
+
+<section class="panel ops-panel apps-panel" id="certs-panel" hidden>
+  <div class="panel-head">
+    <div class="subscription-title">
+      <span>证书</span>
+      <small>域名证书与面板 IP 证书</small>
+    </div>
+    <div class="ph-actions">
+      <button type="button" class="btn-sm-reset" id="certs-refresh">刷新</button>
+    </div>
+  </div>
+  <div class="tab-strip" id="certs-tabs" role="group" aria-label="证书类型">
+    <button type="button" data-tab="domain" aria-pressed="true">域名证书</button>
+    <button type="button" data-tab="ip" aria-pressed="false">IP 证书</button>
+  </div>
+  <div id="certs-domain-view">
     <div class="ops-bar">
       <div class="ops-copy">
         <strong>域名证书</strong>
@@ -45,6 +63,25 @@
     <div class="ops-note">申请条件：域名已解析到本机公网 IP，公网可访问 TCP 80，且云安全组已放行。
       已安装并运行 Nginx 时，请先把域名添加到已启用的反向代理站点（使用共享 webroot 验证）；
       未运行 Nginx 时使用 standalone 验证，需要本机 TCP 80 空闲。证书私钥保存在服务器本地，不会在页面显示。</div>
+  </div>
+  <div id="certs-ip-view" hidden>
+    <div class="ops-bar install-card" id="cert-card">
+      <div class="ops-copy">
+        <div class="ops-service"><strong>面板 IP 证书</strong><span class="tag" id="cert-state">正在检查…</span></div>
+        <p id="cert-expiry"></p><p id="cert-auto"></p><p id="cert-message" role="status"></p>
+        <details><summary>签发机构及绑定 IP</summary><p id="cert-details"></p></details>
+      </div>
+      <div class="ops-actions" id="cert-actions">
+        <button type="button" class="btn-sm" id="cert-issue" hidden>一键申请 IP 证书</button>
+        <button type="button" class="btn-sm" id="cert-renew" hidden>立即检查续期</button>
+        <button type="button" class="btn-sm-reset" id="cert-enable" hidden>开启自动续期</button>
+        <button type="button" class="btn-sm-reset" id="cert-more" aria-expanded="false" aria-controls="cert-log">查看日志</button>
+        <button type="button" class="btn-sm-reset" id="cert-refresh">刷新状态</button>
+      </div>
+      <div id="cert-log" hidden tabindex="0"></div>
+    </div>
+    <div class="ops-note">用于主面板和租户面板自身的 HTTPS 登录地址。申请需要公网 IPv4、本机 TCP 80 空闲、云安全组允许访问 80/tcp；
+      申请成功后自动替换面板证书并开启续期。</div>
   </div>
 </section>
 
@@ -69,8 +106,14 @@
       <p class="apps-job">提示：Docker 发布的端口可能绕过 UFW。建议端口只绑定 127.0.0.1，再通过「反向代理」对外服务。</p>
     </div>
     <div class="ops-actions">
+      <button type="button" class="btn-sm-danger" id="docker-uninstall" hidden>卸载 Docker</button>
+      <button type="button" class="btn-sm-reset" id="docker-log-btn" hidden>终端日志</button>
       <button type="button" class="btn-sm-reset" id="docker-service-start" hidden>启动 Docker 服务</button>
       <button type="button" class="btn-sm-reset" id="docker-service-restart" hidden>重启 Docker 服务</button>
+    </div>
+    <div class="apps-progress" id="docker-progress" hidden role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+      <div class="apps-progress-track"><div class="apps-progress-bar" id="docker-progress-bar"></div></div>
+      <span class="apps-progress-text" id="docker-progress-text"></span>
     </div>
   </div>
   <div class="tab-strip" id="docker-tabs" role="group" aria-label="Docker 视图">
@@ -132,6 +175,7 @@
         <div><label><input type="checkbox" id="site-websocket"> WebSocket 支持</label></div>
         <div><label><input type="checkbox" id="site-enabled" checked> 启用站点</label></div>
         <div><label><input type="checkbox" id="site-ssl"> 启用 HTTPS</label></div>
+        <div id="site-auto-row" hidden><label><input type="checkbox" id="site-auto-cert" checked> 自动申请证书（按站点域名）</label></div>
         <div id="site-cert-row" hidden><label for="site-cert">域名证书</label>
           <select id="site-cert"></select>
           <span class="hint">证书需覆盖该站点的全部域名。</span></div>
@@ -204,6 +248,18 @@
     <pre class="apps-log" id="docker-logs-text" tabindex="0">—</pre>
     <div class="modal-actions">
       <button class="btn-sm-reset" type="button" id="docker-logs-refresh">刷新日志</button>
+      <button class="btn-cancel" type="button" onclick="closeOpenModal()">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="component-log-modal" role="dialog" aria-modal="true" aria-labelledby="component-log-title">
+  <div class="modal-box apps-modal apps-modal-wide">
+    <h3 id="component-log-title">终端日志</h3>
+    <p class="apps-job" id="component-log-meta"></p>
+    <pre class="apps-log" id="component-log-text" tabindex="0">—</pre>
+    <div class="modal-actions">
+      <button class="btn-sm-reset" type="button" id="component-log-refresh">刷新日志</button>
       <button class="btn-cancel" type="button" onclick="closeOpenModal()">关闭</button>
     </div>
   </div>

@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import component_jobs
 import node_firewall
 import site_cert_admin
 from component_jobs import JobError, clean_output
@@ -43,11 +44,39 @@ _HOSTNAME = re.compile(r'^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.
 
 
 def _run(args, timeout=10, env=None):
+    if component_jobs.current_job_id():
+        return component_jobs.run_logged(args, timeout=timeout, env=env)
     environment = dict(os.environ, LC_ALL='C')
     if env:
         environment.update(env)
     return subprocess.run(list(args), capture_output=True, text=True, errors='replace',
                           timeout=timeout, env=environment)
+
+
+def _installed_packages(names):
+    found = []
+    for name in names:
+        try:
+            probe = _run(['dpkg-query', '-W', '-f=${db:Status-Status}', name], timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if probe.returncode == 0 and probe.stdout.strip() == 'installed':
+            found.append(name)
+    return found
+
+
+def _package_owner(binary):
+    try:
+        probe = _run(['dpkg-query', '-S', binary], timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return ''
+    if probe.returncode:
+        return ''
+    line = (probe.stdout or '').strip().splitlines()
+    if not line:
+        return ''
+    owner = line[0].split(':', 1)[0].strip()
+    return owner if re.fullmatch(r'[a-z0-9][a-z0-9+.-]{0,63}', owner) else ''
 
 
 def _systemctl(args, timeout=10):
@@ -148,11 +177,13 @@ def load_sites():
                 or type(item.get('websocket', False)) is not bool
                 or type(item.get('ssl', False)) is not bool
                 or type(item.get('enabled', True)) is not bool
+                or type(item.get('auto_cert', False)) is not bool
                 or not isinstance(item.get('cert_id', ''), str)):
             raise RuntimeError('反向代理站点清单格式异常')
         sites.append(dict(id=site_id, name=name, domains=list(domains), upstream=upstream,
                           websocket=bool(item.get('websocket', False)),
                           ssl=bool(item.get('ssl', False)),
+                          auto_cert=bool(item.get('auto_cert', False)),
                           cert_id=str(item.get('cert_id') or ''),
                           enabled=bool(item.get('enabled', True))))
     if len({site['id'] for site in sites}) != len(sites):
@@ -217,7 +248,7 @@ def _certificate_record(cert_id, certs=None):
 def validate_site(data, sites=None, certs=None):
     if not isinstance(data, dict):
         raise ValueError('无效的站点参数')
-    allowed = {'id', 'name', 'domains', 'upstream', 'websocket', 'ssl', 'cert_id', 'enabled'}
+    allowed = {'id', 'name', 'domains', 'upstream', 'websocket', 'ssl', 'cert_id', 'enabled', 'auto_cert'}
     if data.keys() - allowed:
         raise ValueError('无效的站点参数')
     sites = load_sites() if sites is None else sites
@@ -248,26 +279,38 @@ def validate_site(data, sites=None, certs=None):
     websocket = data.get('websocket', False)
     ssl_on = data.get('ssl', False)
     enabled = data.get('enabled', True)
-    if type(websocket) is not bool or type(ssl_on) is not bool or type(enabled) is not bool:
+    auto_cert = data.get('auto_cert', False)
+    if (type(websocket) is not bool or type(ssl_on) is not bool or type(enabled) is not bool
+            or type(auto_cert) is not bool):
         raise ValueError('无效的站点开关参数')
+    if auto_cert and not ssl_on:
+        raise ValueError('自动申请证书需要先启用 HTTPS')
     cert_id = data.get('cert_id') or ''
     if ssl_on:
-        if not isinstance(cert_id, str) or not cert_id:
-            raise ValueError('启用 HTTPS 前请选择域名证书')
-        record = _certificate_record(cert_id, certs)
-        if record is None:
-            raise ValueError('所选域名证书不存在')
-        if not record.get('files_ready'):
-            raise ValueError('所选证书尚未签发，请等待后台任务完成')
-        if not record.get('valid'):
-            raise ValueError('所选证书尚未生效或已过期')
-        missing = [domain for domain in domains if domain not in (record.get('cert_domains') or [])]
-        if missing:
-            raise ValueError('证书不包含域名：%s' % '、'.join(missing))
+        if not isinstance(cert_id, str) or (cert_id and not _SITE_ID.match(cert_id)):
+            raise ValueError('无效的证书 ID')
+        if auto_cert:
+            # 证书由保存流程按域名复用或新建，签发前允许暂时为空。
+            if cert_id and _certificate_record(cert_id, certs) is None:
+                cert_id = ''
+        else:
+            if not cert_id:
+                raise ValueError('启用 HTTPS 前请选择域名证书')
+            record = _certificate_record(cert_id, certs)
+            if record is None:
+                raise ValueError('所选域名证书不存在')
+            if not record.get('files_ready'):
+                raise ValueError('所选证书尚未签发，请等待后台任务完成')
+            if not record.get('valid'):
+                raise ValueError('所选证书尚未生效或已过期')
+            missing = [domain for domain in domains if domain not in (record.get('cert_domains') or [])]
+            if missing:
+                raise ValueError('证书不包含域名：%s' % '、'.join(missing))
     else:
         cert_id = ''
+        auto_cert = False
     return dict(id=site_id, name=name, domains=domains, upstream=upstream, websocket=websocket,
-                ssl=ssl_on, cert_id=cert_id, enabled=enabled)
+                ssl=ssl_on, auto_cert=auto_cert, cert_id=cert_id, enabled=enabled)
 
 
 def render_site(site, cert_paths=None):
@@ -363,7 +406,17 @@ def _write_configs(sites):
         cert_paths = None
         if site.get('ssl'):
             cert_paths = site_cert_admin.certificate_files(site.get('cert_id') or '')
-            if cert_paths is None:
+            if site.get('auto_cert'):
+                ready = False
+                if cert_paths is not None:
+                    info = site_cert_admin._cert_info(cert_paths[0])
+                    ready = (info.get('installed') and info.get('valid')
+                             and all(d in info.get('domains', []) for d in site['domains']))
+                if not ready:
+                    # 自动证书还在申请/续期：先按 HTTP 站点生效，签发后再切到 HTTPS。
+                    site = dict(site, ssl=False)
+                    cert_paths = None
+            elif cert_paths is None:
                 raise RuntimeError('站点「%s」绑定的域名证书文件不存在' % site.get('name'))
         wanted[site['id'] + '.conf'] = render_site(site, cert_paths)
     CONF_DIR.mkdir(parents=True, mode=0o755, exist_ok=True)
@@ -444,10 +497,45 @@ def enabled_domains():
     return {domain for site in load_sites() if site.get('enabled', True) for domain in site['domains']}
 
 
+def _cert_usable(record, domains):
+    return (bool(record.get('files_ready')) and bool(record.get('valid'))
+            and all(d in (record.get('cert_domains') or []) for d in domains))
+
+
+def _resolve_auto_cert(site, certs):
+    """Pick an existing certificate or create a record for automatic issuance.
+
+    Returns (record, needs_issue). Never raises for an existing-contents problem:
+    callers decide whether a new order is needed.
+    """
+    domains = site['domains']
+    domain_set = set(domains)
+    own = next((record for record in certs if record['id'] == site.get('cert_id')), None)
+    if own and all(d in (own.get('cert_domains') or own.get('domains') or []) for d in domains):
+        return own, not _cert_usable(own, domains)
+    exact = next((record for record in certs if set(record.get('domains') or []) == domain_set), None)
+    if exact is not None:
+        return exact, not _cert_usable(exact, domains)
+    covering = next((record for record in certs if _cert_usable(record, domains)), None)
+    if covering is not None:
+        return covering, False
+    return site_cert_admin.request_cert(domains, allow_overlap=True), True
+
+
 def save_site(data):
     _require_managed()
     sites = load_sites()
     site = validate_site(data, sites=sites)
+    auto_issue = None
+    auto_pending = False
+    if site.get('auto_cert'):
+        record, needs_issue = _resolve_auto_cert(site, site_cert_admin.list_certs())
+        site['cert_id'] = record['id']
+        auto_pending = not (record.get('files_ready') and record.get('valid')
+                            and all(d in (record.get('cert_domains') or []) for d in site['domains']))
+        if needs_issue:
+            auto_issue = ('domain_cert_renew' if record.get('files_ready') else 'domain_cert_issue',
+                          record['id'])
     previous = list(sites)
     if any(item['id'] == site['id'] for item in sites):
         sites = [site if item['id'] == site['id'] else item for item in sites]
@@ -464,7 +552,42 @@ def save_site(data):
         except (RuntimeError, OSError, subprocess.SubprocessError):
             pass
         raise RuntimeError('站点配置已应用但保存失败，已恢复原配置') from None
+    if auto_issue is not None:
+        kind, cert_id = auto_issue
+        try:
+            import component_jobs
+            component_jobs.submit(kind, {'id': cert_id, 'site_id': site['id']})
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            return '站点已保存，但证书自动申请任务启动失败：%s；请在域名证书页重试' % exc
+        if kind == 'domain_cert_issue':
+            return '站点已保存，已提交域名证书自动申请任务，签发成功后自动启用 HTTPS'
+        return '站点已保存，已提交域名证书续期任务，续期成功后自动启用 HTTPS'
+    if site.get('auto_cert') and auto_pending:
+        return '站点已保存，等待域名证书签发后自动启用 HTTPS'
+    if site.get('auto_cert'):
+        return '站点已保存并已启用 HTTPS'
     return '站点已保存'
+
+
+def apply_auto_certificate(site_id, cert_id):
+    """After an auto-issued certificate is published, switch the site to HTTPS."""
+    if not isinstance(site_id, str) or not _SITE_ID.match(site_id):
+        return ''
+    if not isinstance(cert_id, str) or not cert_id:
+        return ''
+    sites = load_sites()
+    site = next((item for item in sites if item['id'] == site_id), None)
+    if site is None:
+        return '对应站点已不存在，证书已保存，可在站点中手动绑定'
+    if not site.get('ssl') or not site.get('auto_cert') or site.get('cert_id') != cert_id:
+        return ''
+    record = _certificate_record(cert_id, site_cert_admin.list_certs())
+    if not _cert_usable(record or {}, site['domains']):
+        return '证书尚未可用于站点「%s」，暂未启用 HTTPS' % site['name']
+    ok, message = _apply_configs(sites)
+    if not ok:
+        return '站点「%s」的 HTTPS 自动启用失败：%s' % (site['name'], message)
+    return '站点「%s」已自动启用 HTTPS' % site['name']
 
 
 def delete_site(site_id):
@@ -520,6 +643,9 @@ def toggle_site(site_id, enabled):
     return '站点已启用' if enabled else '站点已停用'
 
 
+WEB_PORT_COMMENTS = {80: 'HuiLang Nginx 80/tcp', 443: 'HuiLang Nginx 443/tcp'}
+
+
 def _port_policy(rules, port, family):
     covered = [rule for rule in rules
                if rule['direction'] == 'IN'
@@ -564,15 +690,17 @@ def ensure_web_ports():
                 if policy == 'restricted':
                     warnings.append('%d/tcp 已有来源限制，未自动改写' % port)
                     continue
+                comment = WEB_PORT_COMMENTS[port]
                 try:
                     result = subprocess.run(['ufw', 'allow', 'proto', 'tcp', 'from', source,
-                                             'to', 'any', 'port', str(port)],
+                                             'to', 'any', 'port', str(port),
+                                             'comment', comment],
                                             capture_output=True, text=True, errors='replace', timeout=12)
                 except (OSError, subprocess.SubprocessError):
                     raise RuntimeError('未能放行 UFW 端口 %d' % port) from None
                 if result.returncode:
                     raise RuntimeError('未能放行 UFW 端口 %d：%s' % (port, _tail(result, 'ufw 命令失败')))
-                opened.append('%d/tcp%s' % (port, ' (IPv6)' if family == 6 else ''))
+                opened.append('%d/tcp%s（备注 %s）' % (port, '，IPv6' if family == 6 else '', comment))
         if opened:
             message = '已放行 UFW 端口：' + '、'.join(opened)
             if warnings:
@@ -588,11 +716,13 @@ def install_nginx():
     binary = shutil.which('nginx')
     already = bool(binary)
     if not binary:
+        component_jobs.report('正在更新系统软件源…', 10)
         try:
             _run(['apt-get', 'update', '-qq'], timeout=150,
                  env={'DEBIAN_FRONTEND': 'noninteractive'})
         except (OSError, subprocess.SubprocessError):
             raise JobError('无法执行系统软件包更新，请检查网络与软件源') from None
+        component_jobs.report('正在安装 Nginx 软件包…', 30)
         try:
             result = _run(['apt-get', 'install', '-y', '-qq', '--no-remove',
                            '-o', 'Dpkg::Options::=--force-confold', 'nginx'], timeout=600,
@@ -607,6 +737,9 @@ def install_nginx():
         binary = shutil.which('nginx')
         if not binary:
             raise JobError('Nginx 安装完成但未找到可执行文件')
+    else:
+        component_jobs.report('检测到已有 Nginx，准备接入托管配置…', 30)
+    component_jobs.report('正在校验 Nginx 主配置…', 65)
     try:
         text = NGINX_CONF.read_text(encoding='utf-8', errors='replace')
     except OSError:
@@ -620,6 +753,7 @@ def install_nginx():
         (WEBROOT / '.well-known' / 'acme-challenge').mkdir(parents=True, mode=0o755, exist_ok=True)
     except OSError:
         raise JobError('无法创建 Nginx 托管目录，请检查权限') from None
+    component_jobs.report('正在启动 Nginx 并加载站点配置…', 82)
     result = _systemctl(['enable', '--now', 'nginx'], timeout=40)
     if result is None or result.returncode:
         raise JobError('Nginx 启动失败，请检查 systemctl status nginx', _tail(result, ''))
@@ -627,9 +761,59 @@ def install_nginx():
     ok, message = _apply_configs(sites)
     if not ok:
         raise JobError('Nginx 配置未通过检查：%s' % message)
+    component_jobs.report('正在检查并放行防火墙端口…', 94)
     try:
         firewall = ensure_web_ports()
     except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
         firewall = '防火墙未自动放行（%s），请在安全中心核对 80/443。' % exc
     base = '已检测到系统 Nginx，已接入 HuiLang 托管配置并启用' if already else 'Nginx 已安装并启动'
     return base + '。' + firewall
+
+
+def uninstall_nginx():
+    """Stop and remove Nginx (apt-managed), keeping HuiLang site and cert records."""
+    if not shutil.which('nginx'):
+        raise JobError('未检测到 Nginx，无需卸载')
+    component_jobs.report('正在停止并禁用 Nginx 服务…', 10)
+    _systemctl(['disable', '--now', 'nginx'], timeout=40)
+    component_jobs.report('正在移除 HuiLang 托管配置…', 30)
+    try:
+        if INCLUDE_FILE.exists():
+            INCLUDE_FILE.unlink()
+        if CONF_DIR.is_dir():
+            shutil.rmtree(CONF_DIR)
+        shutil.rmtree(WEBROOT, ignore_errors=True)
+    except OSError as exc:
+        raise JobError('移除 Nginx 托管配置失败：%s' % exc) from None
+    component_jobs.report('正在卸载 Nginx 软件包…', 50)
+    candidates = ['nginx', 'nginx-common', 'nginx-core', 'nginx-full', 'nginx-light', 'nginx-extras']
+    packages = _installed_packages(candidates)
+    if packages:
+        try:
+            result = _run(['apt-get', '-y', '-qq', '--no-remove',
+                           '-o', 'Dpkg::Options::=--force-confold', 'remove', *packages], timeout=600,
+                          env={'DEBIAN_FRONTEND': 'noninteractive'})
+        except subprocess.TimeoutExpired:
+            raise JobError('Nginx 卸载超时，请稍后重试') from None
+        except OSError:
+            raise JobError('无法执行系统软件包卸载') from None
+        if result.returncode and shutil.which('nginx'):
+            raise JobError('Nginx 软件包卸载失败，请检查系统软件源与 dpkg 状态',
+                           clean_output((result.stderr or '') + '\n' + (result.stdout or ''), 2500))
+    binary = shutil.which('nginx')
+    if binary:
+        owner = _package_owner(binary)
+        extras = [owner] if owner and owner not in packages else []
+        if extras:
+            try:
+                result = _run(['apt-get', '-y', '-qq', '--no-remove',
+                               '-o', 'Dpkg::Options::=--force-confold', 'remove', *extras],
+                              timeout=600, env={'DEBIAN_FRONTEND': 'noninteractive'})
+            except (OSError, subprocess.SubprocessError):
+                result = None
+            if result is not None and not result.returncode:
+                packages = packages + extras
+    if shutil.which('nginx'):
+        raise JobError('Nginx 仍未移除，请检查 /usr/sbin/nginx 的软件包归属')
+    component_jobs.report('清理完成', 96)
+    return '已卸载 Nginx，HuiLang 站点与证书记录已保留'

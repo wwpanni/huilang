@@ -87,3 +87,36 @@
   .apps-modal { padding: 20px 16px; }
   .apps-panel .tab-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+
+/* Progress bar and terminal log modal for component jobs. */
+.apps-progress {
+  flex: 1 0 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.apps-progress[hidden] { display: none; }
+.apps-progress-track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+.apps-progress-bar {
+  height: 100%;
+  width: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width .25s ease;
+}
+.apps-progress[data-status=failed] .apps-progress-bar { background: var(--danger); }
+.apps-progress[data-status=success] .apps-progress-bar { background: var(--accent); }
+.apps-progress-text {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+#component-log-meta { margin: 0 0 10px; }
+#component-log-text { min-height: 180px; max-height: 56vh; }

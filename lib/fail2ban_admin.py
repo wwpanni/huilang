@@ -13,6 +13,7 @@ import shutil
 import socket
 import sqlite3
 import subprocess
+import component_jobs
 import tempfile
 import time
 
@@ -44,10 +45,15 @@ def _exclusive(fn):
 
 
 def _run(*args, timeout=3, ok=(0,)):
+    import component_jobs
+    env = dict(os.environ, PATH=_PATH, LC_ALL='C', DEBIAN_FRONTEND='noninteractive')
     try:
-        p = subprocess.run(list(args), stdin=subprocess.DEVNULL, capture_output=True,
-                           encoding='utf-8', errors='replace', timeout=timeout,
-                           env=dict(os.environ, PATH=_PATH, LC_ALL='C', DEBIAN_FRONTEND='noninteractive'))
+        if component_jobs.current_job_id():
+            p = component_jobs.run_logged(list(args), timeout=timeout,
+                                          env={'PATH': _PATH, 'DEBIAN_FRONTEND': 'noninteractive'})
+        else:
+            p = subprocess.run(list(args), stdin=subprocess.DEVNULL, capture_output=True,
+                               encoding='utf-8', errors='replace', timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
         raise RuntimeError(f'{args[0]} 执行超时，请稍后刷新检查状态') from None
     except OSError as e:
@@ -322,14 +328,17 @@ def install() -> str:
         if state != 'installed':
             packages.append('python3-systemd')
     if packages:
+        component_jobs.report('正在更新软件源并安装 Fail2ban…', 25)
         _run('apt-get', 'update', timeout=120)
         _run('apt-get', '-y', '--no-remove', '-o', 'Dpkg::Options::=--force-confold',
              'install', *packages, timeout=600)
+    component_jobs.report('正在检查配置并启动 Fail2ban…', 75)
     changed = not active and _check_config(journal)
     if not enabled:
         _run('systemctl', 'enable', _UNIT, timeout=20)
     if not active:
         _run('systemctl', 'restart' if changed else 'start', _UNIT, timeout=20)
+    component_jobs.report('正在等待 Fail2ban 服务就绪…', 90)
     names = _wait_ready()
     if not all(_service()):
         raise RuntimeError('Fail2ban 未持续运行或开机自启未生效，请检查 systemd 服务配置')
@@ -348,8 +357,10 @@ def uninstall() -> str:
     if (client != '/usr/bin/fail2ban-client' or _run(*query, ok=(0, 1)) != 'installed'
             or _run('dpkg-query', '-S', client, ok=(0, 1)) != 'fail2ban: ' + client):
         raise RuntimeError('仅支持卸载由 APT/dpkg 管理的 fail2ban 软件包')
+    component_jobs.report('正在卸载 Fail2ban 软件包…', 30)
     _run('dpkg', '--no-act', '--remove', 'fail2ban', timeout=30)
     _run('dpkg', '--remove', 'fail2ban', timeout=600)
+    component_jobs.report('正在检查卸载结果…', 90)
     if (_installed() or _run(*query, ok=(0, 1)) not in ('', 'config-files', 'not-installed')
             or _run('systemctl', 'is-active', _UNIT, ok=(0, 3, 4)) not in ('inactive', 'failed', 'unknown')):
         raise RuntimeError('Fail2ban 卸载状态异常，请检查软件包和服务状态')

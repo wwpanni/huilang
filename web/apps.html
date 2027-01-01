@@ -1,0 +1,210 @@
+<section class="panel ops-panel apps-panel" id="sites-panel" hidden>
+  <div class="panel-head">
+    <div class="subscription-title">
+      <span>反向代理</span>
+      <small>按需安装 Nginx · 站点反向代理与域名证书</small>
+    </div>
+    <div class="ph-actions">
+      <button type="button" class="btn-sm-reset" id="sites-refresh">刷新</button>
+      <button type="button" class="btn-sm" id="sites-add" hidden>+ 添加站点</button>
+    </div>
+  </div>
+  <div class="ops-metrics" id="sites-metrics" hidden></div>
+  <div class="ops-note" id="sites-note" role="status"></div>
+  <div class="ops-bar install-card" id="nginx-card">
+    <div class="ops-copy">
+      <div class="ops-service"><strong>Nginx</strong><span class="tag" id="nginx-state">正在检查…</span></div>
+      <p id="nginx-info">正在检查 Nginx 状态…</p>
+      <p id="nginx-job" class="apps-job" role="status"></p>
+      <p id="sites-firewall" class="apps-job"></p>
+    </div>
+    <div class="ops-actions">
+      <button type="button" class="btn-sm" id="nginx-install" hidden>安装 Nginx</button>
+      <button type="button" class="btn-sm-reset" id="sites-open-ports" hidden>放行 UFW 80 / 443</button>
+    </div>
+  </div>
+  <div class="tab-strip" id="sites-tabs" role="group" aria-label="反向代理视图">
+    <button type="button" data-tab="sites" aria-pressed="true">站点</button>
+    <button type="button" data-tab="certs" aria-pressed="false">域名证书</button>
+  </div>
+  <div id="sites-view">
+    <div id="sites-list"></div>
+    <div class="ops-note">站点使用本机 Nginx 将域名反向代理到上游地址。HTTP 请求会保留 ACME 验证路径；
+      启用 HTTPS 需先申请域名证书并在站点中选择。站点配置由 HuiLang 托管，不会修改系统已有的其他 Nginx 配置。</div>
+  </div>
+  <div id="certs-view" hidden>
+    <div class="ops-bar">
+      <div class="ops-copy">
+        <strong>域名证书</strong>
+        <p>使用 acme.sh 通过 Let's Encrypt 的 HTTP-01 验证签发，多域名共用一张证书。证书到期前 30 天内自动续期。</p>
+      </div>
+      <button type="button" class="btn-sm" id="cert-add">+ 申请域名证书</button>
+    </div>
+    <div class="ops-note" id="cert-note" role="status"></div>
+    <div id="certs-list"></div>
+    <div class="ops-note">申请条件：域名已解析到本机公网 IP，公网可访问 TCP 80，且云安全组已放行。
+      已安装并运行 Nginx 时，请先把域名添加到已启用的反向代理站点（使用共享 webroot 验证）；
+      未运行 Nginx 时使用 standalone 验证，需要本机 TCP 80 空闲。证书私钥保存在服务器本地，不会在页面显示。</div>
+  </div>
+</section>
+
+<section class="panel ops-panel apps-panel" id="docker-panel" hidden>
+  <div class="panel-head">
+    <div class="subscription-title">
+      <span>Docker 服务</span>
+      <small>按需安装 Docker · 容器、镜像与 Compose 编排</small>
+    </div>
+    <div class="ph-actions">
+      <button type="button" class="btn-sm-reset" id="docker-refresh">刷新</button>
+      <button type="button" class="btn-sm" id="docker-install" hidden>安装 Docker</button>
+    </div>
+  </div>
+  <div class="ops-metrics" id="docker-metrics" hidden></div>
+  <div class="ops-note" id="docker-note" role="status"></div>
+  <div class="ops-bar install-card" id="docker-card">
+    <div class="ops-copy">
+      <div class="ops-service"><strong>Docker</strong><span class="tag" id="docker-state">正在检查…</span></div>
+      <p id="docker-info">正在检查 Docker 状态…</p>
+      <p id="docker-job" class="apps-job" role="status"></p>
+      <p class="apps-job">提示：Docker 发布的端口可能绕过 UFW。建议端口只绑定 127.0.0.1，再通过「反向代理」对外服务。</p>
+    </div>
+    <div class="ops-actions">
+      <button type="button" class="btn-sm-reset" id="docker-service-start" hidden>启动 Docker 服务</button>
+      <button type="button" class="btn-sm-reset" id="docker-service-restart" hidden>重启 Docker 服务</button>
+    </div>
+  </div>
+  <div class="tab-strip" id="docker-tabs" role="group" aria-label="Docker 视图">
+    <button type="button" data-tab="containers" aria-pressed="true">容器</button>
+    <button type="button" data-tab="images" aria-pressed="false">镜像</button>
+    <button type="button" data-tab="compose" aria-pressed="false">Compose 编排</button>
+  </div>
+  <div id="docker-containers">
+    <div class="ops-bar">
+      <div class="ops-copy"><strong>容器</strong><p>启动、停止、重启或查看日志；删除前请先停止容器。</p></div>
+      <button type="button" class="btn-sm" id="docker-run-open">+ 创建容器</button>
+    </div>
+    <div id="docker-container-list"></div>
+  </div>
+  <div id="docker-images" hidden>
+    <form class="ops-bar" id="docker-pull-form">
+      <input type="text" id="docker-pull-image" maxlength="200" required autocomplete="off" aria-label="镜像名称"
+        placeholder="镜像，例如 nginx:latest 或 ghcr.io/owner/app:latest">
+      <button type="submit" class="btn-sm">拉取镜像</button>
+    </form>
+    <div id="docker-image-list"></div>
+  </div>
+  <div id="docker-compose" hidden>
+    <form id="compose-form">
+      <div class="form-grid">
+        <div><label for="compose-name">项目名（小写字母、数字、下划线或连字符）</label>
+          <input type="text" id="compose-name" maxlength="32" required autocomplete="off" placeholder="例如：blog"></div>
+        <div class="full"><label for="compose-content">compose.yml 内容</label>
+          <textarea id="compose-content" rows="12" spellcheck="false" autocomplete="off"
+            placeholder="services:&#10;  app:&#10;    image: nginx:latest&#10;    ports:&#10;      - &quot;127.0.0.1:8080:80&quot;&#10;    restart: unless-stopped"></textarea>
+          <span class="hint">保存前会用 Docker Compose 校验文件；部署命令为 <code>docker compose -p 项目名 up -d</code>。相对路径和 .env 文件不会随页面提交。</span>
+        </div>
+      </div>
+      <div class="ops-bar" style="padding-inline:0;">
+        <button type="submit" class="btn-sm" id="compose-save">保存并部署</button>
+        <button type="button" class="btn-sm-reset" id="compose-clear">清空表单</button>
+      </div>
+    </form>
+    <div id="compose-projects"></div>
+  </div>
+</section>
+
+<div class="modal-backdrop" id="site-modal" role="dialog" aria-modal="true" aria-labelledby="site-modal-title">
+  <div class="modal-box apps-modal">
+    <h3 id="site-modal-title">添加站点</h3>
+    <form id="site-form">
+      <input type="hidden" id="site-id" value="">
+      <div class="form-grid">
+        <div class="full"><label for="site-name">站点名称</label>
+          <input type="text" id="site-name" maxlength="60" required autocomplete="off" placeholder="例如：博客"></div>
+        <div class="full"><label for="site-domains">域名（每行一个，可多个）</label>
+          <textarea id="site-domains" rows="3" spellcheck="false" autocomplete="off" required
+            placeholder="example.com&#10;www.example.com"></textarea>
+          <span class="hint">域名需解析到本机公网 IP；例如 www.example.com 需要单独列出。填写域名而不是 IP。</span></div>
+        <div class="full"><label for="site-upstream">上游地址</label>
+          <input type="text" id="site-upstream" maxlength="255" required autocomplete="off"
+            placeholder="http://127.0.0.1:3000">
+          <span class="hint">支持 http:// 或 https://，只能填写协议、主机和端口。本机服务推荐使用 127.0.0.1。</span></div>
+        <div><label><input type="checkbox" id="site-websocket"> WebSocket 支持</label></div>
+        <div><label><input type="checkbox" id="site-enabled" checked> 启用站点</label></div>
+        <div><label><input type="checkbox" id="site-ssl"> 启用 HTTPS</label></div>
+        <div id="site-cert-row" hidden><label for="site-cert">域名证书</label>
+          <select id="site-cert"></select>
+          <span class="hint">证书需覆盖该站点的全部域名。</span></div>
+        <div class="hint full" id="site-hint"></div>
+      </div>
+      <div class="modal-actions" style="margin-top:18px;">
+        <button class="btn-cancel" type="button" onclick="closeOpenModal()">取消</button>
+        <button class="btn-sm" type="submit" id="site-save">保存站点</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="cert-modal" role="dialog" aria-modal="true" aria-labelledby="cert-modal-title">
+  <div class="modal-box apps-modal">
+    <h3 id="cert-modal-title">申请域名证书</h3>
+    <form id="cert-form">
+      <div class="form-grid">
+        <div class="full"><label for="cert-domains">域名（每行一个，可多个）</label>
+          <textarea id="cert-domains" rows="4" spellcheck="false" autocomplete="off" required
+            placeholder="example.com&#10;www.example.com"></textarea>
+          <span class="hint" id="cert-hint">HTTP-01 验证需要域名解析到本机公网 IP，且公网可访问 TCP 80。</span></div>
+      </div>
+      <div class="modal-actions" style="margin-top:18px;">
+        <button class="btn-cancel" type="button" onclick="closeOpenModal()">取消</button>
+        <button class="btn-sm" type="submit" id="cert-save">提交申请</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="docker-run-modal" role="dialog" aria-modal="true" aria-labelledby="docker-run-title">
+  <div class="modal-box apps-modal">
+    <h3 id="docker-run-title">创建容器</h3>
+    <form id="docker-run-form">
+      <div class="form-grid">
+        <div><label for="docker-run-name">容器名称（选填）</label>
+          <input type="text" id="docker-run-name" maxlength="64" autocomplete="off" placeholder="例如：my-app"></div>
+        <div><label for="docker-run-restart">重启策略</label>
+          <select id="docker-run-restart">
+            <option value="unless-stopped">除非手动停止（unless-stopped）</option>
+            <option value="always">总是（always）</option>
+            <option value="on-failure">失败时（on-failure）</option>
+            <option value="no">不自动重启（no）</option>
+          </select></div>
+        <div class="full"><label for="docker-run-image">镜像</label>
+          <input type="text" id="docker-run-image" maxlength="200" required autocomplete="off" placeholder="nginx:latest"></div>
+        <div class="full"><label for="docker-run-ports">端口映射（每行一个，选填）</label>
+          <textarea id="docker-run-ports" rows="2" spellcheck="false" autocomplete="off"
+            placeholder="127.0.0.1:8080:80&#10;5353:53/udp"></textarea>
+          <span class="hint">格式 [主机IP:]主机端口:容器端口[/udp]。只绑定 127.0.0.1 可避免绕过 UFW 直接暴露公网。</span></div>
+        <div class="full"><label for="docker-run-env">环境变量（每行 KEY=VALUE，选填）</label>
+          <textarea id="docker-run-env" rows="2" spellcheck="false" autocomplete="off" placeholder="TZ=Asia/Shanghai"></textarea></div>
+        <div class="full"><label for="docker-run-volumes">目录挂载（每行一个，选填）</label>
+          <textarea id="docker-run-volumes" rows="2" spellcheck="false" autocomplete="off"
+            placeholder="/srv/app/data:/data&#10;/srv/app/conf:/etc/app:ro"></textarea>
+          <span class="hint">格式 主机绝对路径:容器绝对路径[:ro|rw]。</span></div>
+      </div>
+      <div class="modal-actions" style="margin-top:18px;">
+        <button class="btn-cancel" type="button" onclick="closeOpenModal()">取消</button>
+        <button class="btn-sm" type="submit" id="docker-run-save">创建并启动</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="docker-logs-modal" role="dialog" aria-modal="true" aria-labelledby="docker-logs-title">
+  <div class="modal-box apps-modal apps-modal-wide">
+    <h3 id="docker-logs-title">容器日志</h3>
+    <pre class="apps-log" id="docker-logs-text" tabindex="0">—</pre>
+    <div class="modal-actions">
+      <button class="btn-sm-reset" type="button" id="docker-logs-refresh">刷新日志</button>
+      <button class="btn-cancel" type="button" onclick="closeOpenModal()">关闭</button>
+    </div>
+  </div>
+</div>

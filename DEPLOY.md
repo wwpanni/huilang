@@ -302,6 +302,8 @@ journalctl -u huilang-maintenance.service -n 30 --no-pager
 
 **编辑或卸载 Fail2ban**：修改前备份 `/etc/fail2ban`。「防护配置」按磁盘配置读取，变更写入 `/etc/fail2ban/jail.d/zz-huilang.local`，不修改发行版主配置。全局设置会影响所有继承该值的 Jail。白名单支持 IP/CIDR，会显示规范网段；如 `127.0.0.1/8` 显示为 `127.0.0.0/8`。特殊表达式、同名手工文件或并发改动可能需要先人工核对。保存时自动执行配置检查，运行中才重载；若提示回滚未确认，请先核对原配置、`fail2ban-client -t` 和服务状态。卸载要单独在计划任务中确认，仅移除由 dpkg 管理的 `fail2ban` 包，不清理配置或依赖。
 
+**按需使用网站服务（Nginx / Docker / 域名证书）**：安装与升级都不会安装 Nginx 或 Docker，主面板「网站服务」页面先显示未安装状态，点击后再通过系统软件源安装。Nginx 托管配置位于 `/etc/nginx/conf.d/00-huilang-managed.conf` 和 `/etc/nginx/huilang.d/`，不修改其他站点配置；每次保存先执行 `nginx -t`，失败会回滚站点配置与清单。域名证书通过 acme.sh 走 HTTP-01：Nginx 运行时需先把域名加入已启用站点（共享 webroot `/var/www/huilang-acme`），未运行时使用 standalone 且要求本机 TCP 80 空闲。Nginx 安装时会尝试在 UFW 中放行 80/443（不覆盖已有来源限制），云安全组仍需自行放行；安装与续期日志在 `/var/log/huilang/huilang-domain-cert.log`。Docker 使用系统源 `docker.io`，容器发布的端口可能绕过 UFW，建议只绑定 `127.0.0.1` 并通过反向代理对外；Compose 文件保存在 `/opt/huilang/main/apps/docker-projects/`。组件安装、证书申请/续期、镜像拉取、创建容器与 Compose 部署由 `huilang-apps.service` 在后台执行，首次证书成功后启用 `huilang-domain-cert.timer` 自动续期。卸载 HuiLang 会清理 HuiLang 的 Nginx 托管配置、证书与任务数据，但不会卸载 Nginx/Docker 系统软件包，也不会停止或删除 Docker 容器。
+
 **验证访问日志与归属地**：从授权客户端完成一次登录，再到「安全 → 访问日志」按来源查询。可查看 SSH 登录、主面板和租户面板登录及退出。仅打开登录页不会产生记录。面板不再查询 UFW 事件，不清除既有系统日志，也不改变防火墙或 Fail2ban 的防护设置。systemd journal 的保留时间、轮转和限速遵循主机策略。请按当地法规管理 IP 日志并限制管理员访问。
 
 安装器尝试安装 `python3-maxminddb`、`python3-babel`、`iso-codes` 和发行版 GeoIP 国家库。安装及升级时在后台检查离线 IP 库，此后 `huilang-geo.timer` 按服务器时区每月 5 日 04:15 起随机延迟最多 30 分钟检查。只在更新时联网，不上传访客 IP。各库单独校验，在 `/var/lib/huilang-geo/` 原子替换，失败保留对应旧库，不阻断面板安装或日志读取。请为新旧库预留足够磁盘空间。
@@ -328,7 +330,7 @@ journalctl -u huilang-maintenance.service -n 30 --no-pager
 huilang uninstall
 ```
 
-新版也可选择菜单 `5`，或在源码目录执行 `bash install.sh uninstall`。均需在交互终端中输入大写 `UNINSTALL` 确认。旧版命令可能没有确认步骤，请先核实备份。卸载会移除 `/opt/huilang`、Xray/Hysteria 配置与二进制、性能与防火墙配置、防火墙快照、证书日志、运行时文件以及 `/usr/local/bin/huilang` 命令；不会卸载 UFW、Fail2ban 等系统软件包或系统账号。
+新版也可选择菜单 `5`，或在源码目录执行 `bash install.sh uninstall`。均需在交互终端中输入大写 `UNINSTALL` 确认。旧版命令可能没有确认步骤，请先核实备份。卸载会移除 `/opt/huilang`（含网站服务站点、域名证书、Compose 项目文件）、Xray/Hysteria 配置与二进制、性能与防火墙配置、防火墙快照、证书日志、运行时文件以及 `/usr/local/bin/huilang` 命令，并清理 HuiLang 的 Nginx 托管配置；不会卸载 UFW、Fail2ban、Nginx、Docker 等系统软件包或系统账号，也不会停止或删除 Docker 容器。
 
 ## 6. 安全注意事项
 

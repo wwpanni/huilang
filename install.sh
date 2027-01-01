@@ -45,6 +45,11 @@ if [ "$1" = "uninstall" ]; then
         systemctl enable --now huilang-tasks.timer
         exit 1
     fi
+    if [[ "$(systemctl show -p ActiveState --value huilang-apps.service 2>/dev/null)" =~ ^(activating|active|deactivating)$ ]]; then
+        echo '组件安装、证书或 Docker 任务仍在执行，请等待完成后重试卸载。'
+        systemctl enable --now huilang-tasks.timer
+        exit 1
+    fi
     if [ -f /opt/huilang/main/limit_firewall.py ]; then
         # Stop the shared listener before restoring any previous UFW access policy.
         systemctl stop huilang-limit.service >/dev/null 2>&1 || true
@@ -64,6 +69,9 @@ if [ "$1" = "uninstall" ]; then
     rm -f /etc/systemd/system/huilang-maintenance.{service,timer}
     rm -f /etc/systemd/system/huilang-tasks.{service,timer}
     rm -f /etc/systemd/system/huilang-update.service
+    systemctl disable --now huilang-domain-cert.timer >/dev/null 2>&1 || true
+    systemctl stop huilang-domain-cert.service huilang-apps.service >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/huilang-apps.service /etc/systemd/system/huilang-domain-cert.{service,timer}
     systemctl disable --now huilang-firewall-save.timer huilang-firewall.service || true
     systemctl disable --now huilang-cert-renew.timer >/dev/null 2>&1 || true
     systemctl stop huilang-cert-renew.service >/dev/null 2>&1 || true
@@ -135,6 +143,11 @@ PERF_CLEAN
     systemctl daemon-reload >/dev/null 2>&1 || true
     rm -f /etc/systemd/journald.conf.d/99-huilang-retention.conf
     rm -f /etc/sysctl.d/99-huilang-performance.conf /etc/sysctl.d/99-huilang-ipv6.conf
+    rm -f /etc/nginx/conf.d/00-huilang-managed.conf
+    rm -rf /etc/nginx/huilang.d /var/www/huilang-acme
+    if command -v nginx >/dev/null 2>&1; then
+        nginx -t >/dev/null 2>&1 && systemctl reload nginx >/dev/null 2>&1 || true
+    fi
     rm -rf /usr/local/etc/xray /etc/hysteria /usr/local/share/xray
     rm -f /usr/local/bin/xray /usr/local/bin/hysteria
     rm -rf /var/lib/huilang-firewall /var/log/huilang
@@ -143,7 +156,7 @@ PERF_CLEAN
     rm -rf /run/huilang-meter
     rm -f /run/huilang-*
     echo -e "${GREEN}[*] HuiLang 已彻底卸载（包括面板/节点数据、Xray/Hysteria 配置与二进制、防火墙快照和 huilang 命令）。${NC}"
-    echo -e "${GREEN}[*] 未卸载 UFW、Fail2ban 等系统软件包及系统账号。${NC}"
+    echo -e "${GREEN}[*] 未卸载 UFW、Fail2ban、Nginx、Docker 等系统软件包及系统账号；Nginx 托管配置已清理，Docker 容器不会被停止或删除。${NC}"
     exit 0
 fi
 
@@ -277,6 +290,13 @@ if grep -q '^import performance$' "$SRC/app.py"; then
 fi
 if grep -q '^import vps_test$' "$SRC/app.py"; then
     _need lib/vps_test.py
+fi
+if grep -q '^import component_jobs$' "$SRC/app.py"; then
+    for file in lib/component_jobs.py lib/nginx_sites.py lib/site_cert_admin.py lib/docker_admin.py \
+            web/apps.html web/apps.js web/apps.css systemd/huilang-apps.service \
+            systemd/huilang-domain-cert.service systemd/huilang-domain-cert.timer; do
+        _need "$file"
+    done
 fi
 if grep -q '^SUBSCRIPTION_DIALOG =' "$SRC/app.py" && ! _src_has web/subscriptions.html; then
     echo 'Incomplete release: subscriptions.html'; exit 1

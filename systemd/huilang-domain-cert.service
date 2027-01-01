@@ -1,0 +1,16 @@
+[Unit]
+Description=Renew HuiLang domain certificates
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/huilang/main
+Environment=HOME=/root
+UMask=0077
+ExecStart=/usr/bin/python3 -E -s /opt/huilang/main/site_cert_admin.py renew
+TimeoutStartSec=25min
+
+[Install]
+WantedBy=multi-user.target

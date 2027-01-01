@@ -391,6 +391,7 @@ install -m 0644 "$SCRIPT_DIR/web/mobile.css" "$SCRIPT_DIR/web/sidebar.js" "$SCRI
     "$SCRIPT_DIR/web/subscriptions.js" "$SCRIPT_DIR/web/subscriptions.html" "$DEST/"
 install -m 0644 "$SCRIPT_DIR"/web/{login.html,theme.js,brand.svg,ui.css,console.css,navigation.html,navigation.css} \
     "$SCRIPT_DIR"/web/{overview.html,overview.js,overview.css,lists.js,lists.css,ops.css,speed_chart.js,speed_chart.css} "$DEST/"
+install -m 0644 "$SCRIPT_DIR/web/apps.css" "$SCRIPT_DIR/web/apps.js" "$SCRIPT_DIR/web/apps.html" "$DEST/"
 install -m 0600 "$SCRIPT_DIR"/lib/{speed_history.py,speed_store.py,nic_traffic.py,nft_meter.py,port_usage.py} "$DEST/"
 install -m 0600 "$SCRIPT_DIR/limit/VERSION" "$SCRIPT_DIR/lib/panel_update.py" "$DEST/"
 install -m 0600 "$SCRIPT_DIR/lib/huilang_time.py" "$SCRIPT_DIR/lib/timezone_admin.py" "$SCRIPT_DIR/lib/geo_update.py" "$DEST/"
@@ -405,6 +406,8 @@ install -m 0600 "$SCRIPT_DIR/lib/fail2ban_admin.py" "$SCRIPT_DIR/lib/panel_tasks
     "$SCRIPT_DIR/lib/access_log.py" "$SCRIPT_DIR/lib/limit_firewall.py" "$SCRIPT_DIR/lib/node_firewall.py" "$SCRIPT_DIR/lib/ufw_setup.py" \
     "$SCRIPT_DIR/lib/subscriptions.py" "$SCRIPT_DIR/lib/billing.py" "$SCRIPT_DIR/lib/node_template.py" \
     "$SCRIPT_DIR/lib/performance.py" "$SCRIPT_DIR/lib/vps_test.py" "$DEST/"
+install -m 0600 "$SCRIPT_DIR/lib/component_jobs.py" "$SCRIPT_DIR/lib/nginx_sites.py" \
+    "$SCRIPT_DIR/lib/site_cert_admin.py" "$SCRIPT_DIR/lib/docker_admin.py" "$DEST/"
 # Legacy interval remains the billing period; missing sample_interval means 1 s.
 # Neither the policy nor the two private history databases are replaced on upgrade.
 if [ ! -e /opt/huilang/billing.json ]; then
@@ -417,7 +420,10 @@ BILLING_INIT
 fi
 install -m 0644 "$SCRIPT_DIR/systemd/huilang-tasks.service" "$SCRIPT_DIR/systemd/huilang-tasks.timer" \
     "$SCRIPT_DIR/systemd/huilang-geo.service" "$SCRIPT_DIR/systemd/huilang-geo.timer" \
-    "$SCRIPT_DIR/systemd/huilang-update.service" /etc/systemd/system/
+    "$SCRIPT_DIR/systemd/huilang-update.service" \
+    "$SCRIPT_DIR/systemd/huilang-apps.service" \
+    "$SCRIPT_DIR/systemd/huilang-domain-cert.service" "$SCRIPT_DIR/systemd/huilang-domain-cert.timer" \
+    /etc/systemd/system/
 # Keep certificate logs in a private directory even on hosts where syslog
 # owns /var/log. Never follow an existing symlink or take over someone else's files.
 python3 -I - <<'CERT_LOG_DIR'

@@ -1,0 +1,19 @@
+[Unit]
+Description=HuiLang on-demand component jobs (Nginx, Docker, domain certificates)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/huilang/main
+Environment=HOME=/root
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 -E -s /opt/huilang/main/component_jobs.py worker
+TimeoutStartSec=2h
+TimeoutStopSec=30s
+KillMode=control-group
+UMask=0022
+
+[Install]
+WantedBy=multi-user.target

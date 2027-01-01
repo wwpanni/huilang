@@ -10,10 +10,12 @@ const renderSection = (() => {
     system: 'M5 4h14l3 10v5H2v-5zM2 14h20M6 16.5h1M10 16.5h1',
     security: 'M12 2 3 6v5c0 5 4 9 9 11 5-2 9-6 9-11V6zM8 12l3 3 5-6',
     performance: 'M4 19a8.5 8.5 0 1 1 15-6M12 13l4-4',
-    'vps-test': 'M3 12h4l2-6 4 12 2-6h6'
+    'vps-test': 'M3 12h4l2-6 4 12 2-6h6',
+    apps: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20M2 12h20M12 2c3 3 3 17 0 20M12 2c-3 3-3 17 0 20'
   };
   const menu = [
     ['home', '运行概览', 'sys-status'],
+    ['apps','网站服务', [['sites','反向代理','sites-panel'], ['docker','Docker 服务','docker-panel']]],
     ['nodes', '节点管理', [['vless','VLESS-REALITY','vless-panel'], ['hy2','Hysteria2','hy2-panel']]],
     ['users','用户管理','clients-panel'], ['tenants','租户管理','admin-panel'],
     ['billing','流量统计','billing-panel'],
@@ -136,6 +138,8 @@ const renderSection = (() => {
     if (key === 'subscription') loadSubscriptionTemplate();
     if (key === 'nodepool') loadNodePool();
     if (key === 'vps-test') loadVpsTests();
+    if (key === 'sites') loadSites();
+    if (key === 'docker') loadDocker();
   }
   window.addEventListener('hashchange', () => {
     drawer(false);

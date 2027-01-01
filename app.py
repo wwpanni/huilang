@@ -48,6 +48,10 @@ import disk_admin
 import login_retention
 import performance
 import vps_test
+import component_jobs
+import nginx_sites
+import site_cert_admin
+import docker_admin
 
 
 def atomic_write_json(path, data, keep=5, chmod=None, chown=None):
@@ -566,8 +570,9 @@ BRAND = _asset('brand.svg')
 # login, tenant) shows the same mark without an extra public route.
 FAVICON = ('<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,'
            + quote(BRAND, safe='') + '">')
+APPS_CSS = _asset('apps.css')
 BASE_CSS = (_asset('console.css') + _asset('mobile.css') + UI_CSS + _asset('navigation.css')
-            + _asset('overview.css') + _asset('lists.css') + _asset('ops.css') + _asset('speed_chart.css'))
+            + _asset('overview.css') + _asset('lists.css') + _asset('ops.css') + _asset('speed_chart.css') + APPS_CSS)
 LOGIN_HTML = (_asset('login.html').replace('/*THEME_JS*/', THEME_JS)
               .replace('<!--BRAND-->', BRAND).replace('<!--FAVICON-->', FAVICON))
 NAVIGATION = _asset('navigation.html').replace('<!--BRAND-->', BRAND)
@@ -579,6 +584,8 @@ LISTS_JS = _asset('lists.js')
 SUBSCRIPTION_JS = _asset('subscriptions.js')
 SUBSCRIPTION_DIALOG = _asset('subscriptions.html')
 ADMIN_PAGES = _asset('admin.html')
+APPS_PAGES = _asset('apps.html')
+APPS_JS = _asset('apps.js')
 
 QRLIB = r'''/**
  * Minified by jsDelivr using Terser v5.37.0.
@@ -928,7 +935,7 @@ PANEL_HTML = METER_HTML + r"""
   </div>
 
 </div>
-""" + ADMIN_PAGES + r"""
+""" + ADMIN_PAGES + APPS_PAGES + r"""
 
 <div class="modal-backdrop" id="vlessModal">
   <div class="modal-box" style="width:520px;">
@@ -2039,6 +2046,7 @@ function openSubscription(button) {
 setInterval(() => { if (!document.hidden && (!$('sys-status').hidden || !$('billing-panel').hidden)) pollStatus(); }, 5000);
 </script>
 <script>""" + ADMIN_JS + r"""</script>
+<script>""" + APPS_JS + r"""</script>
 <script>""" + SUBSCRIPTION_JS + r"""</script>
 <script>""" + LISTS_JS + r"""</script>
 <script>""" + OVERVIEW_JS + r"""</script>
@@ -5552,6 +5560,217 @@ def _panel_state(msg, ok=True, warning=None):
     html, js = _render_panel(None, None)
     return jsonify({"ok": ok, "msg": msg, "html": html, "warning": warning,
                     "nodes": js["nodes"], "hy2": js["hy2"]})
+
+
+def _apps_body():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise ValueError('无效的请求参数')
+    return data
+
+
+@panel.route('/components/install', methods=['POST'])
+@admin_api
+def components_install():
+    data = _apps_body()
+    if set(data) != {'component'} or data.get('component') not in ('nginx', 'docker'):
+        raise ValueError('不支持的组件')
+    kind = 'install_nginx' if data['component'] == 'nginx' else 'install_docker'
+    job = component_jobs.submit(kind, {})
+    active = job['status'] in ('queued', 'running')
+    return jsonify(ok=True, job=component_jobs.public_job(job),
+                   msg='安装任务已开始，请稍候…' if active else '组件任务已结束，请刷新状态')
+
+
+@panel.route('/sites/status', methods=['POST'])
+@admin_api
+def sites_status():
+    nginx = nginx_sites.component()
+    sites, sites_error = [], ''
+    try:
+        sites = nginx_sites.load_sites()
+    except (RuntimeError, ValueError) as exc:
+        sites_error = str(exc)
+    certs, certs_error = [], ''
+    try:
+        certs = site_cert_admin.list_certs()
+        domains = sorted(nginx_sites.enabled_domains())
+    except (RuntimeError, ValueError) as exc:
+        certs_error = str(exc)
+        domains = []
+    jobs = component_jobs.list_jobs(kinds=('install_nginx', 'domain_cert_issue', 'domain_cert_renew'),
+                                    limit=12)
+    return jsonify(ok=True, nginx=nginx, sites=sites, sites_error=sites_error,
+                   certs=certs, certs_error=certs_error, domains=domains,
+                   firewall=nginx_sites.firewall_summary(),
+                   timer=site_cert_admin.timer_status(), acme=site_cert_admin.acme_installed(),
+                   jobs=jobs)
+
+
+@panel.route('/sites/save', methods=['POST'])
+@admin_api
+def sites_save():
+    return jsonify(ok=True, msg=nginx_sites.save_site(_apps_body()))
+
+
+@panel.route('/sites/delete', methods=['POST'])
+@admin_api
+def sites_delete():
+    data = _apps_body()
+    if set(data) != {'id'}:
+        raise ValueError('无效的请求参数')
+    return jsonify(ok=True, msg=nginx_sites.delete_site(data['id']))
+
+
+@panel.route('/sites/toggle', methods=['POST'])
+@admin_api
+def sites_toggle():
+    data = _apps_body()
+    if set(data) != {'id', 'enabled'}:
+        raise ValueError('无效的请求参数')
+    return jsonify(ok=True, msg=nginx_sites.toggle_site(data['id'], data['enabled']))
+
+
+@panel.route('/sites/open-ports', methods=['POST'])
+@admin_api
+def sites_open_ports():
+    if _apps_body():
+        raise ValueError('无效的请求参数')
+    return jsonify(ok=True, msg=nginx_sites.ensure_web_ports())
+
+
+@panel.route('/certs/request', methods=['POST'])
+@admin_api
+def certs_request():
+    data = _apps_body()
+    if set(data) != {'domains'}:
+        raise ValueError('无效的请求参数')
+    record = site_cert_admin.request_cert(data['domains'])
+    job = component_jobs.submit('domain_cert_issue', {'id': record['id']})
+    return jsonify(ok=True, id=record['id'], job=component_jobs.public_job(job),
+                   msg='证书申请任务已开始，可在下方查看进度')
+
+
+@panel.route('/certs/renew', methods=['POST'])
+@admin_api
+def certs_renew():
+    data = _apps_body()
+    if set(data) != {'id'}:
+        raise ValueError('无效的请求参数')
+    if not any(item['id'] == data['id'] for item in site_cert_admin.list_certs()):
+        raise ValueError('域名证书不存在')
+    job = component_jobs.submit('domain_cert_renew', {'id': data['id']})
+    return jsonify(ok=True, job=component_jobs.public_job(job), msg='续期检查任务已开始，可在下方查看进度')
+
+
+@panel.route('/certs/delete', methods=['POST'])
+@admin_api
+def certs_delete():
+    data = _apps_body()
+    if set(data) != {'id'}:
+        raise ValueError('无效的请求参数')
+    return jsonify(ok=True, msg=site_cert_admin.delete_cert(data['id']))
+
+
+@panel.route('/docker/status', methods=['POST'])
+@admin_api
+def docker_status():
+    docker = docker_admin.component()
+    containers, images, errors = [], [], []
+    if docker.get('installed'):
+        try:
+            containers = docker_admin.containers()
+            images = docker_admin.images()
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            errors.append(str(exc))
+    jobs = component_jobs.list_jobs(
+        kinds=('install_docker', 'docker_pull', 'docker_run', 'docker_compose_up', 'docker_compose_down'),
+        limit=12)
+    projects = docker_admin.compose_projects()
+    for project in projects:
+        project['updated'] = clock.stamp(project['updated_at'])
+    return jsonify(ok=True, docker=docker, containers=containers, images=images,
+                   projects=projects, errors=errors, jobs=jobs)
+
+
+@panel.route('/docker/container', methods=['POST'])
+@admin_api
+def docker_container():
+    data = _apps_body()
+    if set(data) != {'action', 'id'}:
+        raise ValueError('无效的请求参数')
+    return jsonify(ok=True, msg=docker_admin.container_action(data['action'], data['id']))
+
+
+@panel.route('/docker/logs', methods=['POST'])
+@admin_api
+def docker_logs():
+    data = _apps_body()
+    if not {'id'} <= set(data) <= {'id', 'tail'}:
+        raise ValueError('无效的请求参数')
+    return jsonify(ok=True, **docker_admin.container_logs(data['id'], data.get('tail', 200)))
+
+
+@panel.route('/docker/pull', methods=['POST'])
+@admin_api
+def docker_pull():
+    data = _apps_body()
+    if set(data) != {'image'}:
+        raise ValueError('无效的请求参数')
+    image = docker_admin.validate_image(data['image'])
+    job = component_jobs.submit('docker_pull', {'image': image})
+    return jsonify(ok=True, job=component_jobs.public_job(job), msg='镜像拉取任务已开始，请稍候…')
+
+
+@panel.route('/docker/run', methods=['POST'])
+@admin_api
+def docker_run():
+    config = docker_admin.validate_run(_apps_body())
+    job = component_jobs.submit('docker_run', config)
+    return jsonify(ok=True, job=component_jobs.public_job(job), msg='容器创建任务已开始，请稍候…')
+
+
+@panel.route('/docker/service', methods=['POST'])
+@admin_api
+def docker_service():
+    data = _apps_body()
+    if set(data) != {'action'}:
+        raise ValueError('无效的请求参数')
+    return jsonify(ok=True, msg=docker_admin.service_action(data['action']))
+
+
+@panel.route('/docker/compose', methods=['POST'])
+@admin_api
+def docker_compose():
+    data = _apps_body()
+    if not {'action', 'name'} <= set(data) <= {'action', 'name', 'content'}:
+        raise ValueError('无效的请求参数')
+    action, name = data['action'], data['name']
+    if action == 'up':
+        if 'content' in data:
+            msg = docker_admin.save_compose(name, data['content'])
+        else:
+            docker_admin.compose_read(name)
+            msg = '已读取保存的 Compose 文件'
+        job = component_jobs.submit('docker_compose_up', {'name': name})
+        return jsonify(ok=True, job=component_jobs.public_job(job), msg=msg + '，正在后台部署…')
+    if action == 'down':
+        if 'content' in data:
+            raise ValueError('停止项目时不需要提交 Compose 内容')
+        docker_admin.compose_read(name)
+        job = component_jobs.submit('docker_compose_down', {'name': name})
+        return jsonify(ok=True, job=component_jobs.public_job(job), msg='正在后台停止并移除容器…')
+    raise ValueError('不支持的 Compose 操作')
+
+
+@panel.route('/docker/compose/read', methods=['POST'])
+@admin_api
+def docker_compose_read():
+    data = _apps_body()
+    if set(data) != {'name'}:
+        raise ValueError('无效的请求参数')
+    return jsonify(ok=True, name=data['name'], content=docker_admin.compose_read(data['name']))
+
 
 app.register_blueprint(panel)
 

@@ -1,0 +1,259 @@
+"""Admin API wiring for the on-demand reverse proxy, certificates and Docker pages."""
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+ORIGIN = 'https://panel.example:15432'
+HEADERS = {'X-HuiLang-Admin': '1', 'Origin': ORIGIN, 'Sec-Fetch-Site': 'same-origin'}
+
+
+def job_record(kind='install_nginx'):
+    return {'id': 'f' * 32, 'kind': kind, 'status': 'queued', 'message': '已排队', 'detail': '',
+            'created_at': 1.0, 'started_at': 0, 'ended_at': 0}
+
+
+class AppsAPITests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        (root / 'main').mkdir()
+        cls.main = dict(__name__='test_main', __file__=str(ROOT / 'app.py'))
+        code = (ROOT / 'app.py').read_text().replace('/opt/huilang/', str(root) + '/')
+        with patch.object(threading.Thread, 'start'), patch.object(sys, 'path', list(sys.path)):
+            exec(compile(code, 'app.py', 'exec'), cls.main)
+        cls.main['app'].testing = True
+        cls.main['_auth'] = lambda: ('admin', 'hash', '')
+        cls.main['_def_panel_port']['v'] = 15432
+
+    def setUp(self):
+        self.client = self.main['app'].test_client()
+        with self.client.session_transaction(base_url=ORIGIN) as session:
+            session.update(logged_in=True, last_activity=time.time(),
+                           auth_tag=self.main['_auth_tag'](*self.main['_auth']()))
+
+    def post(self, endpoint, payload=None, headers=None):
+        url = self.main['PANEL_PREFIX'] + '/' + endpoint
+        headers = HEADERS if headers is None else headers
+        if payload is None:
+            return self.client.post(url, base_url=ORIGIN, headers=headers)
+        return self.client.post(url, base_url=ORIGIN, headers=headers, json=payload)
+
+    def test_endpoints_require_admin_header(self):
+        response = self.post('sites/status', headers={'Origin': ORIGIN, 'Sec-Fetch-Site': 'same-origin'})
+        self.assertEqual(response.status_code, 403)
+        response = self.post('docker/status', headers={'X-HuiLang-Admin': '1',
+                                                        'Origin': 'https://evil.example',
+                                                        'Sec-Fetch-Site': 'same-origin'})
+        self.assertEqual(response.status_code, 403)
+
+    def test_sites_status_returns_all_sections(self):
+        m = self.main
+        site = dict(id='0123456789ab', name='博客', domains=['example.com'], upstream='http://127.0.0.1:3000',
+                    websocket=True, ssl=False, cert_id='', enabled=True)
+        with patch.object(m['nginx_sites'], 'component', return_value={'installed': True, 'active': True,
+                                                                        'managed': True, 'enabled': True,
+                                                                        'version': '1.24.0'}), \
+                patch.object(m['nginx_sites'], 'load_sites', return_value=[site]), \
+                patch.object(m['nginx_sites'], 'firewall_summary',
+                             return_value={'state': 'active', 'ports': {'80': 'open', '443': 'closed'},
+                                           'warning': ''}), \
+                patch.object(m['nginx_sites'], 'enabled_domains', return_value={'example.com'}), \
+                patch.object(m['site_cert_admin'], 'list_certs', return_value=[]), \
+                patch.object(m['site_cert_admin'], 'timer_status', return_value='disabled'), \
+                patch.object(m['site_cert_admin'], 'acme_installed', return_value=False), \
+                patch.object(m['component_jobs'], 'list_jobs', return_value=[]):
+            response = self.post('sites/status', {})
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertTrue(data['ok'])
+        self.assertEqual(data['nginx']['version'], '1.24.0')
+        self.assertEqual(data['sites'][0]['name'], '博客')
+        self.assertEqual(data['domains'], ['example.com'])
+        self.assertEqual(data['timer'], 'disabled')
+        self.assertFalse(data['acme'])
+
+    def test_sites_status_reports_corrupt_site_list_without_failing(self):
+        m = self.main
+        with patch.object(m['nginx_sites'], 'component',
+                          return_value={'installed': False, 'active': False, 'managed': False}), \
+                patch.object(m['nginx_sites'], 'load_sites', side_effect=RuntimeError('站点清单已损坏')), \
+                patch.object(m['nginx_sites'], 'firewall_summary', return_value={'state': 'missing'}), \
+                patch.object(m['site_cert_admin'], 'list_certs', side_effect=RuntimeError('证书清单已损坏')), \
+                patch.object(m['site_cert_admin'], 'timer_status', return_value='disabled'), \
+                patch.object(m['site_cert_admin'], 'acme_installed', return_value=False), \
+                patch.object(m['component_jobs'], 'list_jobs', return_value=[]):
+            response = self.post('sites/status', {})
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertEqual(data['sites'], [])
+        self.assertEqual(data['sites_error'], '站点清单已损坏')
+        self.assertEqual(data['certs_error'], '证书清单已损坏')
+
+    def test_sites_routes_delegate_and_reject_bad_body(self):
+        m = self.main
+        with patch.object(m['nginx_sites'], 'save_site', return_value='站点已保存') as save:
+            response = self.post('sites/save', {'name': '博客', 'domains': 'example.com',
+                                                'upstream': 'http://127.0.0.1:3000', 'websocket': True,
+                                                'ssl': False, 'cert_id': '', 'enabled': True})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['msg'], '站点已保存')
+        self.assertEqual(save.call_args.args[0]['name'], '博客')
+        response = self.post('sites/save', ['not', 'an', 'object'])
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(response.get_json()['ok'])
+        with patch.object(m['nginx_sites'], 'delete_site', return_value='站点已删除') as delete:
+            response = self.post('sites/delete', {'id': '0123456789ab'})
+        self.assertEqual(response.status_code, 200)
+        delete.assert_called_once_with('0123456789ab')
+        response = self.post('sites/delete', {})
+        self.assertEqual(response.status_code, 400)
+        with patch.object(m['nginx_sites'], 'toggle_site', return_value='站点已停用') as toggle:
+            response = self.post('sites/toggle', {'id': '0123456789ab', 'enabled': False})
+        self.assertEqual(response.status_code, 200)
+        toggle.assert_called_once_with('0123456789ab', False)
+        with patch.object(m['nginx_sites'], 'ensure_web_ports', return_value='已放行') as open_ports:
+            response = self.post('sites/open-ports', {})
+        self.assertEqual(response.status_code, 200)
+        open_ports.assert_called_once_with()
+
+    def test_components_install_maps_component_to_job(self):
+        m = self.main
+        record = job_record()
+        with patch.object(m['component_jobs'], 'submit', return_value=record) as submit, \
+                patch.object(m['component_jobs'], 'public_job', return_value={'id': record['id']}):
+            response = self.post('components/install', {'component': 'nginx'})
+        self.assertEqual(response.status_code, 200)
+        submit.assert_called_once_with('install_nginx', {})
+        self.assertEqual(response.get_json()['job']['id'], record['id'])
+        with patch.object(m['component_jobs'], 'submit', return_value=job_record('install_docker')) as submit, \
+                patch.object(m['component_jobs'], 'public_job', return_value={}):
+            response = self.post('components/install', {'component': 'docker'})
+        self.assertEqual(response.status_code, 200)
+        submit.assert_called_once_with('install_docker', {})
+        response = self.post('components/install', {'component': 'redis'})
+        self.assertEqual(response.status_code, 400)
+        response = self.post('components/install', {'component': 'nginx', 'extra': 'x'})
+        self.assertEqual(response.status_code, 400)
+
+    def test_certificate_routes(self):
+        m = self.main
+        record = dict(id='abcdef123456', domains=['example.com'])
+        with patch.object(m['site_cert_admin'], 'request_cert', return_value=record) as request, \
+                patch.object(m['component_jobs'], 'submit', return_value=job_record('domain_cert_issue')) as submit, \
+                patch.object(m['component_jobs'], 'public_job', return_value={'id': 'f' * 32}):
+            response = self.post('certs/request', {'domains': 'example.com'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['id'], 'abcdef123456')
+        request.assert_called_once_with('example.com')
+        submit.assert_called_once_with('domain_cert_issue', {'id': 'abcdef123456'})
+        with patch.object(m['site_cert_admin'], 'list_certs', return_value=[record]), \
+                patch.object(m['component_jobs'], 'submit', return_value=job_record('domain_cert_renew')) as submit, \
+                patch.object(m['component_jobs'], 'public_job', return_value={}):
+            response = self.post('certs/renew', {'id': 'abcdef123456'})
+        self.assertEqual(response.status_code, 200)
+        submit.assert_called_once_with('domain_cert_renew', {'id': 'abcdef123456'})
+        with patch.object(m['site_cert_admin'], 'list_certs', return_value=[]):
+            response = self.post('certs/renew', {'id': 'abcdef123456'})
+        self.assertEqual(response.status_code, 400)
+        with patch.object(m['site_cert_admin'], 'delete_cert', return_value='域名证书已删除') as delete:
+            response = self.post('certs/delete', {'id': 'abcdef123456'})
+        self.assertEqual(response.status_code, 200)
+        delete.assert_called_once_with('abcdef123456')
+        response = self.post('certs/request', {'domains': 'example.com', 'extra': 1})
+        self.assertEqual(response.status_code, 400)
+
+    def test_docker_status_and_actions(self):
+        m = self.main
+        container = dict(id='abcdef012345', name='web', image='nginx:latest', state='running',
+                         status='Up', ports='0.0.0.0:80->80/tcp', project='')
+        with patch.object(m['docker_admin'], 'component',
+                          return_value={'installed': True, 'active': True, 'version': '24.0.7',
+                                        'enabled': True, 'compose': True, 'compose_version': 'v2.27.0'}), \
+                patch.object(m['docker_admin'], 'containers', return_value=[container]), \
+                patch.object(m['docker_admin'], 'images', return_value=[]), \
+                patch.object(m['docker_admin'], 'compose_projects',
+                             return_value=[{'name': 'blog', 'updated_at': 1700000000}]), \
+                patch.object(m['component_jobs'], 'list_jobs', return_value=[]):
+            response = self.post('docker/status', {})
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertEqual(data['containers'][0]['name'], 'web')
+        self.assertEqual(data['projects'][0]['name'], 'blog')
+        self.assertIsInstance(data['projects'][0]['updated'], str)
+        with patch.object(m['docker_admin'], 'container_action', return_value='容器已停止') as action:
+            response = self.post('docker/container', {'action': 'stop', 'id': 'web'})
+        self.assertEqual(response.status_code, 200)
+        action.assert_called_once_with('stop', 'web')
+        with patch.object(m['docker_admin'], 'container_logs', return_value={'id': 'web', 'text': 'hello'}) as logs:
+            response = self.post('docker/logs', {'id': 'web', 'tail': 300})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['text'], 'hello')
+        logs.assert_called_once_with('web', 300)
+        response = self.post('docker/logs', {'id': 'web', 'extra': 1})
+        self.assertEqual(response.status_code, 400)
+        with patch.object(m['docker_admin'], 'service_action', return_value='Docker 服务已重启') as service:
+            response = self.post('docker/service', {'action': 'restart'})
+        self.assertEqual(response.status_code, 200)
+        service.assert_called_once_with('restart')
+
+    def test_docker_run_pull_and_compose_routes(self):
+        m = self.main
+        normalized = dict(name='app', image='nginx:latest', ports=[], env=[], volumes=[], restart='no')
+        with patch.object(m['docker_admin'], 'validate_run', return_value=normalized) as validate, \
+                patch.object(m['component_jobs'], 'submit', return_value=job_record('docker_run')) as submit, \
+                patch.object(m['component_jobs'], 'public_job', return_value={}):
+            response = self.post('docker/run', {'image': 'nginx:latest'})
+        self.assertEqual(response.status_code, 200)
+        validate.assert_called_once_with({'image': 'nginx:latest'})
+        submit.assert_called_once_with('docker_run', normalized)
+        with patch.object(m['component_jobs'], 'submit') as submit:
+            response = self.post('docker/run', {'image': '-bad'})
+        self.assertEqual(response.status_code, 400)
+        submit.assert_not_called()
+        with patch.object(m['component_jobs'], 'submit', return_value=job_record('docker_pull')) as submit, \
+                patch.object(m['component_jobs'], 'public_job', return_value={}):
+            response = self.post('docker/pull', {'image': 'nginx:latest'})
+        self.assertEqual(response.status_code, 200)
+        submit.assert_called_once_with('docker_pull', {'image': 'nginx:latest'})
+        with patch.object(m['docker_admin'], 'save_compose', return_value='Compose 文件已保存：blog') as save, \
+                patch.object(m['component_jobs'], 'submit', return_value=job_record('docker_compose_up')) as submit, \
+                patch.object(m['component_jobs'], 'public_job', return_value={}):
+            response = self.post('docker/compose', {'action': 'up', 'name': 'blog',
+                                                    'content': 'services:\n  app:\n    image: nginx\n'})
+        self.assertEqual(response.status_code, 200)
+        save.assert_called_once()
+        submit.assert_called_once_with('docker_compose_up', {'name': 'blog'})
+        with patch.object(m['docker_admin'], 'compose_read', return_value='services: {}') as read, \
+                patch.object(m['component_jobs'], 'submit', return_value=job_record('docker_compose_up')) as submit, \
+                patch.object(m['component_jobs'], 'public_job', return_value={}):
+            response = self.post('docker/compose', {'action': 'up', 'name': 'blog'})
+        self.assertEqual(response.status_code, 200)
+        read.assert_called_once_with('blog')
+        submit.assert_called_once_with('docker_compose_up', {'name': 'blog'})
+        with patch.object(m['docker_admin'], 'compose_read', return_value='services: {}'), \
+                patch.object(m['component_jobs'], 'submit', return_value=job_record('docker_compose_down')) as submit, \
+                patch.object(m['component_jobs'], 'public_job', return_value={}):
+            response = self.post('docker/compose', {'action': 'down', 'name': 'blog'})
+        self.assertEqual(response.status_code, 200)
+        submit.assert_called_once_with('docker_compose_down', {'name': 'blog'})
+        with patch.object(m['docker_admin'], 'compose_read', return_value='services: {}'):
+            response = self.post('docker/compose', {'action': 'down', 'name': 'blog', 'content': 'x'})
+        self.assertEqual(response.status_code, 400)
+        response = self.post('docker/compose', {'action': 'destroy', 'name': 'blog'})
+        self.assertEqual(response.status_code, 400)
+        with patch.object(m['docker_admin'], 'compose_read', return_value='services: {}') as read:
+            response = self.post('docker/compose/read', {'name': 'blog'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['content'], 'services: {}')
+        read.assert_called_once_with('blog')
+
+
+if __name__ == '__main__':
+    unittest.main()

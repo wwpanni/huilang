@@ -1,0 +1,657 @@
+// On-demand web services: reverse proxy (Nginx), domain certificates, Docker.
+const APPS_TIMER = {enabled: '已开启', disabled: '未开启', error: '运行异常'};
+const APPS_ZONE = {open: '已放行', closed: '未放行', restricted: '来源受限', unknown: '未知'};
+const appsState = {
+  sites: null, sitesTab: 'sites', sitesNumber: 0, sitesTimer: null,
+  docker: null, dockerTab: 'containers', dockerNumber: 0, dockerTimer: null,
+  jobsSeen: {}, logsContainer: '',
+};
+
+function appActiveJob(jobs) {
+  return (jobs || []).find(job => job.status === 'queued' || job.status === 'running') || null;
+}
+function appJobText(job) {
+  if (!job) return '';
+  const states = {queued: '排队中', running: '执行中', success: '已完成', failed: '失败'};
+  return `${job.label || '任务'}：${states[job.status] || job.status}${job.message ? ' · ' + job.message : ''}`;
+}
+function appRemaining(seconds) {
+  seconds = Number(seconds) || 0;
+  if (seconds <= 0) return '已到期';
+  const days = Math.floor(seconds / 86400), hours = Math.floor((seconds % 86400) / 3600);
+  if (days) return `${days} 天 ${hours} 小时`;
+  if (hours) return `${hours} 小时`;
+  return '不足 1 小时';
+}
+function appAnnounceJobs(scope, jobs) {
+  for (const job of jobs || []) {
+    const previous = appsState.jobsSeen[job.id];
+    if ((previous === 'queued' || previous === 'running') &&
+        (job.status === 'success' || job.status === 'failed')) {
+      const visible = (scope === 'sites' && !$('sites-panel').hidden) ||
+                      (scope === 'docker' && !$('docker-panel').hidden);
+      if (visible) {
+        if (job.status === 'success') showToast(job.message || '任务完成', false);
+        else showToastErr(job.message || '任务失败');
+      }
+    }
+    appsState.jobsSeen[job.id] = job.status;
+  }
+}
+
+// ---------- Reverse proxy and domain certificates ----------
+
+async function loadSites() {
+  clearTimeout(appsState.sitesTimer);
+  const number = ++appsState.sitesNumber;
+  try {
+    const data = await adminRequest('sites/status');
+    if (number !== appsState.sitesNumber) return;
+    appsState.sites = data;
+    appAnnounceJobs('sites', data.jobs);
+    renderSitesPage();
+  } catch (e) {
+    if (number !== appsState.sitesNumber) return;
+    appsState.sites = null;
+    setT('nginx-state', '读取失败');
+    $('nginx-state').className = 'tag status-pause';
+    setT('nginx-info', e.message);
+    setT('nginx-job', '');
+    setT('sites-note', e.message);
+    $('sites-note').classList.add('ops-warning');
+    $('sites-metrics').hidden = true;
+    $('sites-list').replaceChildren(element('div', '读取失败：' + e.message, 'empty-state'));
+    $('certs-list').replaceChildren();
+    $('nginx-install').hidden = true;
+    $('sites-add').hidden = true;
+  }
+  const active = appActiveJob(appsState.sites && appsState.sites.jobs);
+  appsState.sitesTimer = setTimeout(() => {
+    if (!$('sites-panel').hidden && !document.hidden) loadSites();
+  }, active ? 2500 : 30000);
+}
+
+function appCertStatus(record, jobs) {
+  const busy = (jobs || []).some(job =>
+    (job.kind === 'domain_cert_issue' || job.kind === 'domain_cert_renew') &&
+    job.target === record.id && (job.status === 'queued' || job.status === 'running'));
+  if (busy) return {text: '处理中', tone: 'active', busy: true};
+  if (record.files_ready && record.valid) {
+    return {text: record.remaining < 7 * 86400 ? '即将到期' : '有效',
+            tone: record.remaining < 7 * 86400 ? 'warn' : 'ok', busy: false};
+  }
+  if (record.files_ready) return {text: '已过期', tone: 'danger', busy: false};
+  if ((record.last_result || '').includes('失败')) return {text: '签发失败', tone: 'danger', busy: false};
+  return {text: '待签发', tone: 'warn', busy: false};
+}
+
+function renderSitesPage() {
+  const data = appsState.sites;
+  if (!data) return;
+  const ng = data.nginx || {};
+  const jobs = data.jobs || [];
+  const active = appActiveJob(jobs);
+  const latest = jobs[0] || null;
+  const running = ng.installed && ng.managed && ng.active;
+  setT('nginx-state', !ng.installed ? '未安装' : !ng.active ? '已安装 · 未运行'
+    : !ng.managed ? '已安装 · 未接入托管' : '运行中');
+  $('nginx-state').className = 'tag ' + (running ? 'status-run' : 'status-pause');
+  setT('nginx-info', ng.installed
+    ? `版本 ${ng.version || '未知'} · 服务${ng.active ? '运行中' : '未运行'} · ${ng.managed ? '已接入 HuiLang 托管配置' : '尚未接入托管配置'}`
+    : 'Nginx 默认不安装；需要反向代理时再点击右侧「安装 Nginx」。');
+  const install = $('nginx-install');
+  install.hidden = running;
+  install.textContent = !ng.installed ? '安装 Nginx' : '接入并启动 Nginx';
+  install.disabled = !!active;
+  setT('nginx-job', active ? appJobText(active) : (latest ? appJobText(latest) : ''));
+  $('nginx-job').classList.toggle('apps-bad', !active && latest && latest.status === 'failed');
+
+  const fw = data.firewall || {};
+  const ports = fw.ports || {};
+  const portText = port => APPS_ZONE[ports[port]] || '未知';
+  let firewallText = '';
+  if (fw.state === 'active') firewallText = `UFW 已启用 · 80/tcp：${portText('80')} · 443/tcp：${portText('443')}`;
+  else if (fw.state === 'inactive') firewallText = 'UFW 未启用，请在云安全组或系统防火墙放行 80 / 443';
+  else if (fw.state === 'missing') firewallText = '未安装 UFW，未修改防火墙';
+  else firewallText = fw.warning || 'UFW 状态未知';
+  setT('sites-firewall', firewallText);
+  $('sites-open-ports').hidden = !(ng.installed && fw.state === 'active');
+
+  const sites = data.sites || [];
+  const certs = data.certs || [];
+  opsMetrics('sites-metrics', [
+    ['站点', sites.length], ['已启用', sites.filter(site => site.enabled).length],
+    ['证书', certs.length], ['有效证书', certs.filter(record => record.valid).length],
+  ]);
+
+  selectTab('sites-tabs', appsState.sitesTab);
+  $('sites-view').hidden = appsState.sitesTab !== 'sites';
+  $('certs-view').hidden = appsState.sitesTab !== 'certs';
+  $('sites-add').hidden = !(ng.installed && ng.managed);
+
+  const notes = [];
+  if (data.sites_error) notes.push(data.sites_error);
+  if (data.certs_error) notes.push(data.certs_error);
+  setT('sites-note', notes.join(' '));
+  $('sites-note').classList.toggle('ops-warning', notes.length > 0);
+
+  const certById = new Map(certs.map(record => [record.id, record]));
+  const siteRows = sites.map(site => {
+    const name = element('strong', site.name);
+    let https;
+    if (site.ssl) {
+      const record = certById.get(site.cert_id);
+      https = element('div');
+      https.append(opsBadge('HTTPS', 'ok'));
+      https.append(element('small', record ? '证书到期 ' + (record.expires || '未知') : '证书记录不存在',
+        'apps-sub' + (record ? '' : ' apps-bad')));
+    } else {
+      https = element('span', '仅 HTTP', 'apps-sub');
+    }
+    const actions = [
+      actionButton('编辑', () => openSiteModal(site)),
+      actionButton(site.enabled ? '停用' : '启用', btn => appSiteToggle(btn, site),
+        site.enabled ? 'warn' : 'resume'),
+      actionButton('删除', btn => appSiteDelete(btn, site), 'danger'),
+    ];
+    return [name, element('div', site.domains.join('\n'), 'apps-domains'),
+      element('code', site.upstream), https,
+      site.enabled ? opsBadge('已启用', 'ok') : opsBadge('已停用', 'warn'), actions];
+  });
+  opsTable('sites-list', ['站点', '域名', '上游', 'HTTPS', '状态', '操作'], siteRows,
+    ng.installed && ng.managed ? '暂无站点，点击右上角「添加站点」创建反向代理。' : 'Nginx 安装并接入托管配置后可添加站点。');
+
+  setT('cert-note', `自动续期定时器：${APPS_TIMER[data.timer] || '未知'} · ACME 客户端：${data.acme ? '已在服务器上' : '首次申请时自动获取'}` +
+    (active ? ' · ' + appJobText(active) : ''));
+  const certRows = certs.map(record => {
+    const status = appCertStatus(record, jobs);
+    const statusCell = element('div');
+    statusCell.append(opsBadge(status.text, status.tone));
+    const expiry = element('div');
+    expiry.append(element('span', record.expires || '—'));
+    if (record.files_ready) expiry.append(element('small',
+      (record.valid ? '剩余 ' : '') + appRemaining(record.remaining), 'apps-sub'));
+    const result = element('span', record.last_result || '—');
+    if ((record.last_result || '').includes('失败')) result.className = 'apps-bad';
+    const renew = actionButton(record.files_ready ? '续期' : '重试', btn => appCertRenew(btn, record));
+    renew.disabled = status.busy;
+    return [element('div', record.domains.join('\n'), 'apps-domains'), statusCell, expiry, result,
+      [renew, actionButton('删除', btn => appCertDelete(btn, record), 'danger')]];
+  });
+  opsTable('certs-list', ['域名', '状态', '到期时间', '最近结果', '操作'], certRows,
+    '暂无域名证书，点击「申请域名证书」创建。');
+}
+
+function syncSiteCertField() {
+  const on = $('site-ssl').checked;
+  $('site-cert-row').hidden = !on;
+  $('site-cert').disabled = !on;
+  $('site-cert').required = on;
+  const certs = (appsState.sites && appsState.sites.certs) || [];
+  setT('site-hint', on && !certs.length ? '尚无域名证书，请先到「域名证书」标签页申请。' : '');
+}
+function fillSiteCertSelect(selectedId) {
+  const select = $('site-cert');
+  select.replaceChildren(new Option('请选择证书', ''));
+  for (const record of (appsState.sites && appsState.sites.certs) || []) {
+    const usable = record.files_ready && record.valid;
+    const label = `${record.domains.join(', ')}（到期 ${record.expires || '未知'}）` + (usable ? '' : ' · 不可用');
+    select.append(new Option(label, record.id, false, record.id === selectedId));
+  }
+}
+function openSiteModal(site) {
+  const form = $('site-form');
+  form.reset();
+  const editing = !!site;
+  setT('site-modal-title', editing ? '编辑站点' : '添加站点');
+  $('site-id').value = editing ? site.id : '';
+  $('site-name').value = editing ? site.name : '';
+  $('site-domains').value = editing ? site.domains.join('\n') : '';
+  $('site-upstream').value = editing ? site.upstream : 'http://127.0.0.1:';
+  $('site-websocket').checked = editing ? site.websocket : true;
+  $('site-enabled').checked = editing ? site.enabled : true;
+  $('site-ssl').checked = editing ? site.ssl : false;
+  fillSiteCertSelect(editing ? site.cert_id : '');
+  syncSiteCertField();
+  $('site-modal').classList.add('open');
+  $('site-name').focus();
+}
+function openCertModal() {
+  $('cert-form').reset();
+  const data = appsState.sites || {};
+  const ng = data.nginx || {};
+  const domains = data.domains || [];
+  let hint = 'HTTP-01 验证需要域名解析到本机公网 IP，且公网可访问 TCP 80。';
+  if (ng.active) hint += ' Nginx 正在运行：请先将域名添加到已启用的反向代理站点（使用共享 webroot 验证）。';
+  else hint += ' Nginx 未运行：将使用 standalone 验证（需要本机 TCP 80 空闲）。';
+  if (domains.length) hint += ` 当前已启用的站点域名：${domains.join('、')}。`;
+  setT('cert-hint', hint);
+  $('cert-modal').classList.add('open');
+  $('cert-domains').focus();
+}
+
+async function appSiteToggle(btn, site) {
+  if (btn.disabled) return;
+  btn.disabled = true;
+  try {
+    const data = await adminRequest('sites/toggle', {id: site.id, enabled: !site.enabled});
+    showToast(data.msg || '已更新', false);
+  } catch (e) {
+    showToastErr(e.message);
+    btn.disabled = false;
+  }
+  await loadSites();
+}
+async function appSiteDelete(btn, site) {
+  if (btn.disabled) return;
+  if (!confirm(`删除站点「${site.name}」？将立即停止该站点的反向代理，证书会保留。`)) return;
+  btn.disabled = true;
+  try {
+    const data = await adminRequest('sites/delete', {id: site.id});
+    showToast(data.msg || '站点已删除', false);
+  } catch (e) {
+    showToastErr(e.message);
+    btn.disabled = false;
+  }
+  await loadSites();
+}
+async function appCertRenew(btn, record) {
+  if (btn.disabled) return;
+  btn.disabled = true;
+  try {
+    const data = await adminRequest('certs/renew', {id: record.id});
+    showToast(data.msg || '续期任务已开始，可在页面查看进度', false);
+  } catch (e) {
+    showToastErr(e.message);
+    btn.disabled = false;
+  }
+  await loadSites();
+}
+async function appCertDelete(btn, record) {
+  if (btn.disabled) return;
+  if (!confirm(`删除域名证书 ${record.domains.join('、')}？\n正在使用该证书的反向代理站点需先修改或删除。`)) return;
+  btn.disabled = true;
+  try {
+    const data = await adminRequest('certs/delete', {id: record.id});
+    showToast(data.msg || '域名证书已删除', false);
+  } catch (e) {
+    showToastErr(e.message);
+    btn.disabled = false;
+  }
+  await loadSites();
+}
+
+$('sites-refresh').onclick = () => loadSites();
+$('sites-tabs').onclick = event => {
+  const button = event.target.closest('[data-tab]');
+  if (!button) return;
+  appsState.sitesTab = button.dataset.tab;
+  renderSitesPage();
+};
+$('nginx-install').onclick = async event => {
+  const btn = event.currentTarget;
+  if (btn.disabled) return;
+  if (!confirm('现在使用系统软件源安装并启动 Nginx，并接入 HuiLang 托管配置？')) return;
+  btn.disabled = true;
+  try {
+    const data = await adminRequest('components/install', {component: 'nginx'});
+    showToast(data.msg || '安装任务已开始，请稍候…', false);
+  } catch (e) {
+    showToastErr(e.message);
+  }
+  await loadSites();
+};
+$('sites-open-ports').onclick = async event => {
+  const btn = event.currentTarget;
+  if (btn.disabled) return;
+  if (!confirm('在 UFW 中放行 TCP 80 和 443（所有来源）？已有来源限制的规则不会被改写。')) return;
+  btn.disabled = true;
+  try {
+    const data = await adminRequest('sites/open-ports', {});
+    showToast(data.msg || '已处理', false);
+  } catch (e) {
+    showToastErr(e.message);
+  }
+  btn.disabled = false;
+  await loadSites();
+};
+$('sites-add').onclick = () => openSiteModal(null);
+$('cert-add').onclick = () => openCertModal();
+$('site-ssl').onchange = syncSiteCertField;
+$('site-form').onsubmit = async event => {
+  event.preventDefault();
+  const btn = $('site-save');
+  if (btn.disabled) return;
+  const payload = {
+    name: $('site-name').value,
+    domains: $('site-domains').value,
+    upstream: $('site-upstream').value,
+    websocket: $('site-websocket').checked,
+    enabled: $('site-enabled').checked,
+    ssl: $('site-ssl').checked,
+    cert_id: $('site-ssl').checked ? $('site-cert').value : '',
+  };
+  const id = $('site-id').value;
+  if (id) payload.id = id;
+  btn.disabled = true;
+  try {
+    const data = await adminRequest('sites/save', payload);
+    closeOpenModal();
+    showToast(data.msg || '站点已保存', false);
+  } catch (e) {
+    showToastErr(e.message);
+  }
+  btn.disabled = false;
+  await loadSites();
+};
+$('cert-form').onsubmit = async event => {
+  event.preventDefault();
+  const btn = $('cert-save');
+  if (btn.disabled) return;
+  btn.disabled = true;
+  try {
+    const data = await adminRequest('certs/request', {domains: $('cert-domains').value});
+    closeOpenModal();
+    showToast(data.msg || '证书申请任务已开始', false);
+    appsState.sitesTab = 'certs';
+  } catch (e) {
+    showToastErr(e.message);
+  }
+  btn.disabled = false;
+  await loadSites();
+};
+
+// ---------- Docker ----------
+
+async function loadDocker() {
+  clearTimeout(appsState.dockerTimer);
+  const number = ++appsState.dockerNumber;
+  try {
+    const data = await adminRequest('docker/status');
+    if (number !== appsState.dockerNumber) return;
+    appsState.docker = data;
+    appAnnounceJobs('docker', data.jobs);
+    renderDockerPage();
+  } catch (e) {
+    if (number !== appsState.dockerNumber) return;
+    appsState.docker = null;
+    setT('docker-state', '读取失败');
+    $('docker-state').className = 'tag status-pause';
+    setT('docker-info', e.message);
+    setT('docker-note', e.message);
+    $('docker-note').classList.add('ops-warning');
+    $('docker-metrics').hidden = true;
+    $('docker-container-list').replaceChildren(element('div', '读取失败：' + e.message, 'empty-state'));
+    $('docker-image-list').replaceChildren();
+    $('compose-projects').replaceChildren();
+    $('docker-install').hidden = true;
+    $('docker-service-start').hidden = $('docker-service-restart').hidden = true;
+    $('docker-run-open').hidden = true;
+  }
+  const active = appActiveJob(appsState.docker && appsState.docker.jobs);
+  appsState.dockerTimer = setTimeout(() => {
+    if (!$('docker-panel').hidden && !document.hidden) loadDocker();
+  }, active ? 2500 : 30000);
+}
+
+function renderDockerPage() {
+  const data = appsState.docker;
+  if (!data) return;
+  const dk = data.docker || {};
+  const jobs = data.jobs || [];
+  const active = appActiveJob(jobs);
+  const latest = jobs[0] || null;
+  const running = dk.installed && dk.active;
+  setT('docker-state', !dk.installed ? '未安装' : dk.active ? '运行中' : '已安装 · 未运行');
+  $('docker-state').className = 'tag ' + (running ? 'status-run' : 'status-pause');
+  setT('docker-info', !dk.installed
+    ? 'Docker 默认不安装；需要时再点击右侧「安装 Docker」。'
+    : `版本 ${dk.version || '未知'} · 服务${dk.active ? '运行中' : '未运行'} · Compose：${dk.compose ? (dk.compose_version || '可用') : '未安装'}`);
+  const install = $('docker-install');
+  install.hidden = dk.installed && dk.active && dk.compose;
+  install.textContent = !dk.installed ? '安装 Docker' : (!dk.compose ? '安装 Compose 组件' : '启动并修复 Docker');
+  install.disabled = !!active;
+  $('docker-service-start').hidden = !(dk.installed && !dk.active);
+  $('docker-service-restart').hidden = !(dk.installed && dk.active);
+  $('docker-service-start').disabled = $('docker-service-restart').disabled = !!active;
+  setT('docker-job', active ? appJobText(active) : (latest ? appJobText(latest) : ''));
+  $('docker-job').classList.toggle('apps-bad', !active && latest && latest.status === 'failed');
+  const errors = data.errors || [];
+  setT('docker-note', errors.join('；'));
+  $('docker-note').classList.toggle('ops-warning', errors.length > 0);
+
+  const containers = data.containers || [];
+  opsMetrics('docker-metrics', [
+    ['Docker', !dk.installed ? '未安装' : dk.active ? '运行中' : '未运行', running ? 'ok' : 'warn'],
+    ['Compose', dk.compose ? '可用' : '未安装', dk.compose ? 'ok' : 'warn'],
+    ['容器', containers.length], ['运行中', containers.filter(c => c.state === 'running').length],
+  ]);
+
+  selectTab('docker-tabs', appsState.dockerTab);
+  $('docker-containers').hidden = appsState.dockerTab !== 'containers';
+  $('docker-images').hidden = appsState.dockerTab !== 'images';
+  $('docker-compose').hidden = appsState.dockerTab !== 'compose';
+  $('docker-run-open').hidden = !running;
+
+  const stateLabels = {running: ['运行中', 'ok'], exited: ['已停止', 'warn'], created: ['已创建', 'warn'],
+    paused: ['已暂停', 'warn'], restarting: ['重启中', 'active'], dead: ['异常', 'danger']};
+  const containerRows = containers.map(container => {
+    const name = element('div', container.name);
+    name.append(element('small', container.id, 'apps-sub'));
+    const stateCell = element('div');
+    const badge = stateLabels[container.state] || [container.state || '未知', 'warn'];
+    stateCell.append(opsBadge(badge[0], badge[1]));
+    if (container.status) stateCell.append(element('small', container.status, 'apps-sub'));
+    const actions = [];
+    if (container.state === 'running') {
+      actions.push(actionButton('停止', btn => appContainerAction(btn, 'stop', container), 'warn'));
+      actions.push(actionButton('重启', btn => appContainerAction(btn, 'restart', container)));
+    } else {
+      actions.push(actionButton('启动', btn => appContainerAction(btn, 'start', container), 'resume'));
+    }
+    actions.push(actionButton('日志', () => appOpenLogs(container)));
+    if (container.state !== 'running') {
+      actions.push(actionButton('删除', btn => appContainerRemove(btn, container), 'danger'));
+    }
+    return [name, element('code', container.image), stateCell, container.ports || '—',
+      container.project || '—', actions];
+  });
+  opsTable('docker-container-list', ['名称', '镜像', '状态', '端口', '项目', '操作'], containerRows,
+    running ? '暂无容器，点击「创建容器」或使用 Compose 编排。' : (dk.installed ? 'Docker 服务未运行。' : '安装 Docker 后可创建容器。'));
+
+  opsTable('docker-image-list', ['镜像', '大小', '创建时间'],
+    (data.images || []).map(image => [element('code', image.image), image.size, image.created]),
+    '暂无本地镜像');
+
+  const byProject = new Map();
+  for (const container of containers) {
+    if (container.project) byProject.set(container.project, (byProject.get(container.project) || 0) + 1);
+  }
+  const projectRows = (data.projects || []).map(project => [
+    element('strong', project.name), element('span', project.updated || '—'),
+    `${byProject.get(project.name) || 0} 个容器`,
+    [
+      actionButton('部署/更新', btn => appComposeAction(btn, 'up', project.name)),
+      actionButton('编辑', () => appComposeLoad(project.name)),
+      actionButton('停止并移除', btn => appComposeAction(btn, 'down', project.name), 'danger'),
+    ]]);
+  opsTable('compose-projects', ['项目', '文件更新时间', '容器', '操作'], projectRows, '暂无已保存的 Compose 项目');
+}
+
+async function appContainerAction(btn, action, container) {
+  if (btn.disabled) return;
+  btn.disabled = true;
+  try {
+    const data = await adminRequest('docker/container', {action, id: container.id});
+    showToast(data.msg || '已执行', false);
+  } catch (e) {
+    showToastErr(e.message);
+    btn.disabled = false;
+  }
+  await loadDocker();
+}
+async function appContainerRemove(btn, container) {
+  if (btn.disabled) return;
+  if (!confirm(`删除容器「${container.name}」？容器内未挂载的数据会丢失。`)) return;
+  await appContainerAction(btn, 'remove', container);
+}
+function openDockerRunModal() {
+  $('docker-run-form').reset();
+  $('docker-run-modal').classList.add('open');
+  $('docker-run-image').focus();
+}
+async function appOpenLogs(container) {
+  appsState.logsContainer = container.id;
+  setT('docker-logs-title', '容器日志 · ' + container.name);
+  setT('docker-logs-text', '读取中…');
+  $('docker-logs-modal').classList.add('open');
+  await appRefreshLogs();
+}
+async function appRefreshLogs() {
+  if (!appsState.logsContainer) return;
+  const btn = $('docker-logs-refresh');
+  btn.disabled = true;
+  try {
+    const data = await adminRequest('docker/logs', {id: appsState.logsContainer, tail: 300});
+    setT('docker-logs-text', data.text || '（暂无日志）');
+  } catch (e) {
+    setT('docker-logs-text', '读取失败：' + e.message);
+  }
+  btn.disabled = false;
+}
+async function appComposeLoad(name) {
+  try {
+    const data = await adminRequest('docker/compose/read', {name});
+    $('compose-name').value = data.name;
+    $('compose-content').value = data.content || '';
+    $('compose-content').scrollTop = 0;
+    $('compose-content').setSelectionRange(0, 0);
+    appsState.dockerTab = 'compose';
+    renderDockerPage();
+    $('docker-compose').scrollIntoView({behavior: 'smooth', block: 'start'});
+    $('compose-name').focus({preventScroll: true});
+  } catch (e) {
+    showToastErr(e.message);
+  }
+}
+async function appComposeAction(btn, action, name) {
+  if (btn.disabled) return;
+  if (action === 'down' && !confirm(`停止并移除 Compose 项目「${name}」的容器和网络？数据卷不会删除。`)) return;
+  btn.disabled = true;
+  try {
+    const payload = action === 'up' ? {action: 'up', name} : {action: 'down', name};
+    const data = await adminRequest('docker/compose', payload);
+    showToast(data.msg || '已提交任务', false);
+  } catch (e) {
+    showToastErr(e.message);
+    btn.disabled = false;
+  }
+  await loadDocker();
+}
+
+$('docker-refresh').onclick = () => loadDocker();
+$('docker-tabs').onclick = event => {
+  const button = event.target.closest('[data-tab]');
+  if (!button) return;
+  appsState.dockerTab = button.dataset.tab;
+  renderDockerPage();
+};
+$('docker-install').onclick = async event => {
+  const btn = event.currentTarget;
+  if (btn.disabled) return;
+  if (!confirm('现在使用系统软件源安装并启动 Docker，并尝试安装 Docker Compose 组件？')) return;
+  btn.disabled = true;
+  try {
+    const data = await adminRequest('components/install', {component: 'docker'});
+    showToast(data.msg || '安装任务已开始，请稍候…', false);
+  } catch (e) {
+    showToastErr(e.message);
+  }
+  await loadDocker();
+};
+for (const action of ['start', 'restart']) {
+  $('docker-service-' + action).onclick = async event => {
+    const btn = event.currentTarget;
+    if (btn.disabled) return;
+    if (!confirm(`${action === 'start' ? '启动' : '重启'} Docker 服务？正在运行的容器可能短暂中断。`)) return;
+    btn.disabled = true;
+    try {
+      const data = await adminRequest('docker/service', {action});
+      showToast(data.msg || '已执行', false);
+    } catch (e) {
+      showToastErr(e.message);
+    }
+    btn.disabled = false;
+    await loadDocker();
+  };
+}
+$('docker-run-open').onclick = () => openDockerRunModal();
+$('docker-run-form').onsubmit = async event => {
+  event.preventDefault();
+  const btn = $('docker-run-save');
+  if (btn.disabled) return;
+  const payload = {
+    name: $('docker-run-name').value,
+    image: $('docker-run-image').value,
+    ports: $('docker-run-ports').value,
+    env: $('docker-run-env').value,
+    volumes: $('docker-run-volumes').value,
+    restart: $('docker-run-restart').value,
+  };
+  btn.disabled = true;
+  try {
+    const data = await adminRequest('docker/run', payload);
+    closeOpenModal();
+    showToast(data.msg || '容器创建任务已开始，请稍候…', false);
+  } catch (e) {
+    showToastErr(e.message);
+  }
+  btn.disabled = false;
+  await loadDocker();
+};
+$('docker-pull-form').onsubmit = async event => {
+  event.preventDefault();
+  const btn = event.target.querySelector('button[type=submit]');
+  if (btn.disabled) return;
+  btn.disabled = true;
+  try {
+    const data = await adminRequest('docker/pull', {image: $('docker-pull-image').value});
+    showToast(data.msg || '镜像拉取任务已开始，请稍候…', false);
+    $('docker-pull-image').value = '';
+  } catch (e) {
+    showToastErr(e.message);
+  }
+  btn.disabled = false;
+  await loadDocker();
+};
+$('compose-form').onsubmit = async event => {
+  event.preventDefault();
+  const btn = $('compose-save');
+  if (btn.disabled) return;
+  const name = $('compose-name').value.trim();
+  const content = $('compose-content').value;
+  if (!name || !content.trim()) {
+    showToastErr('请填写项目名与 compose.yml 内容');
+    return;
+  }
+  btn.disabled = true;
+  try {
+    const data = await adminRequest('docker/compose', {action: 'up', name, content});
+    showToast(data.msg || '已提交部署', false);
+  } catch (e) {
+    showToastErr(e.message);
+  }
+  btn.disabled = false;
+  await loadDocker();
+};
+$('compose-clear').onclick = () => {
+  $('compose-form').reset();
+  $('compose-name').focus();
+};
+$('docker-logs-refresh').onclick = appRefreshLogs;
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  if (!$('sites-panel').hidden) loadSites();
+  if (!$('docker-panel').hidden) loadDocker();
+});

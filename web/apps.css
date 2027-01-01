@@ -1,0 +1,89 @@
+/* On-demand web services: reverse proxy, domain certificates and Docker. */
+.apps-panel textarea,
+.apps-modal textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  line-height: 1.65;
+  font: 12.5px/1.65 ui-monospace, SFMono-Regular, Consolas, monospace;
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  color: var(--ink);
+  resize: vertical;
+  min-height: 38px;
+}
+.apps-panel textarea:focus,
+.apps-modal textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--glow);
+  outline: none;
+}
+.apps-job {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.apps-job:empty { display: none; }
+.apps-job.apps-bad { color: var(--danger); }
+.apps-domains { overflow-wrap: anywhere; line-height: 1.6; }
+.apps-sub {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.apps-sub.apps-bad { color: var(--danger); }
+.apps-modal {
+  width: min(620px, calc(100vw - 32px));
+  max-height: min(88vh, 900px);
+  overflow: auto;
+}
+.apps-modal-wide { width: min(880px, calc(100vw - 32px)); }
+.apps-log {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 60vh;
+  overflow: auto;
+  margin: 0;
+  padding: 12px 14px;
+  background: var(--wash);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font: 12px/1.65 ui-monospace, SFMono-Regular, Consolas, monospace;
+  color: var(--ink);
+}
+.apps-modal .modal-actions { margin-top: 18px; }
+.apps-modal .form-grid label:has(> input[type=checkbox]) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  margin-bottom: 0;
+}
+.apps-modal .form-grid input[type=checkbox] {
+  width: auto;
+  min-width: 0;
+  margin: 0;
+}
+.apps-panel code {
+  font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace;
+  overflow-wrap: anywhere;
+}
+#docker-compose { padding: 16px var(--ops-pad) 0; }
+#sites-list .ops-actions { min-width: 160px; flex-wrap: nowrap; }
+#sites-list .ops-table td,
+#sites-list .ops-table th { vertical-align: top; }
+#sites-list .ops-table td:nth-child(1),
+#sites-list .ops-table th:nth-child(1) { min-width: 96px; }
+#sites-list .ops-table td:nth-child(3),
+#sites-list .ops-table th:nth-child(3) { min-width: 172px; }
+#sites-list .ops-table code { white-space: nowrap; }
+@media (max-width: 720px) {
+  .apps-modal { padding: 20px 16px; }
+  .apps-panel .tab-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}

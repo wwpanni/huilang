@@ -250,7 +250,8 @@ class Certificates(unittest.TestCase):
         self.download.side_effect = [io.BytesIO(b'wrong'), io.BytesIO(b'--certificate-profile')]
         with self.assertRaisesRegex(cert.CertError, '完整性'):
             cert._client()
-        with patch.object(cert, 'ACME_SHA256', hashlib.sha256(b'--certificate-profile').hexdigest()):
+        with patch.object(cert, 'ACME_SHA256', hashlib.sha256(b'--certificate-profile').hexdigest()), \
+                patch.object(cert, '_validation_mode', return_value='standalone'):
             cert._issue(IP, self.home, open_port=True)
         args = self.call.call_args.args[0]
         self.assertIn('shortlived', args)

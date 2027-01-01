@@ -1,6 +1,6 @@
 # 更新日志
 
-## v2.1.3 · 2027-01-01
+## v2.1.4 · 2027-01-01
 
 - **IP 证书与反向代理共存**：Nginx 正在运行时，面板 IP 证书改用 Nginx 共享 webroot（`/var/www/huilang-acme`）完成 HTTP-01 验证，并在 HuiLang 托管 Nginx 配置里自动生成服务器 IP 的验证 server 块；不再要求 TCP 80 空闲，开启反向代理后 IP 证书仍可申请和自动续期。Nginx 未运行时仍使用 standalone。
 - **HTTP-01 验证共享锁**：IP 证书与域名证书的 standalone 验证共用锁文件，避免两者同时占用 80 端口；Nginx 运行时两者走 webroot 互不冲突。

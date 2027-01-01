@@ -31,7 +31,7 @@ WEBROOT = Path('/var/www/huilang-acme')
 NGINX_CONF = Path('/etc/nginx/nginx.conf')
 
 INCLUDE_TEXT = '''# Managed by HuiLang. Manual edits are overwritten.
-map $http_upgrade $connection_upgrade {
+map $http_upgrade $huilang_connection_upgrade {
     default upgrade;
     ''      close;
 }
@@ -156,6 +156,30 @@ def render_acme_ip(ip):
             '        return 404;\n'
             '    }\n'
             '}\n')
+
+
+def _listener_names(port):
+    try:
+        result = _run(['ss', '-H', '-ltnp', 'sport = :%d' % port], timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return [], False
+    if result.returncode:
+        return [], False
+    text = (result.stdout or '') + (result.stderr or '')
+    names = sorted(set(re.findall(r'\(\("([^"]+)"', text)))
+    return names, bool(text.strip())
+
+
+def _foreign_listener(port):
+    """Return a short owner label when a non-Nginx process listens on TCP port."""
+    names, listening = _listener_names(port)
+    if not listening:
+        return ''
+    if names and all(name == 'nginx' for name in names):
+        return ''
+    if not names:
+        return '其他进程'
+    return '、'.join(names)
 
 
 def component():
@@ -357,7 +381,7 @@ def render_site(site, cert_paths=None):
     ]
     if site.get('websocket'):
         proxy.extend(['        proxy_set_header Upgrade $http_upgrade;',
-                      '        proxy_set_header Connection $connection_upgrade;'])
+                      '        proxy_set_header Connection $huilang_connection_upgrade;'])
     proxy.extend(['        proxy_read_timeout 60s;', '        proxy_send_timeout 60s;', '    }'])
     chunks = [
         '# Managed by HuiLang (site %s). Manual edits are overwritten.' % site['id'],
@@ -570,6 +594,14 @@ def _resolve_auto_cert(site, certs):
     return site_cert_admin.request_cert(domains, allow_overlap=True), True
 
 
+def _check_https_port(sites):
+    if any(site.get('enabled', True) and site.get('ssl') for site in sites):
+        owner = _foreign_listener(443)
+        if owner:
+            raise RuntimeError('TCP 443 已被 %s 占用，无法为站点启用 HTTPS；'
+                               '请先更换节点端口或停止该程序' % owner)
+
+
 def save_site(data):
     _require_managed()
     sites = load_sites()
@@ -589,6 +621,7 @@ def save_site(data):
         sites = [site if item['id'] == site['id'] else item for item in sites]
     else:
         sites.append(site)
+    _check_https_port(sites)
     ok, message = _apply_configs(sites)
     if not ok:
         raise RuntimeError('Nginx 配置检查失败，已恢复原配置：%s' % message)
@@ -677,6 +710,7 @@ def toggle_site(site_id, enabled):
             break
     if not found:
         raise ValueError('站点不存在')
+    _check_https_port(sites)
     ok, message = _apply_configs(sites)
     if not ok:
         raise RuntimeError('Nginx 配置检查失败，已恢复原配置：%s' % message)
@@ -759,6 +793,17 @@ def ensure_web_ports():
         return 'UFW 已启用，80 / 443 已放行。'
 
 
+def refresh_managed_configs():
+    """Regenerate managed configs (e.g. after the IPv6 toggle) and reload Nginx."""
+    info = component()
+    if not (info.get('installed') and info.get('active') and info.get('managed')):
+        return False
+    ok, message = _apply_configs(load_sites())
+    if not ok:
+        raise RuntimeError(message or 'Nginx 配置检查失败')
+    return True
+
+
 def install_nginx():
     """Install (or adopt) Nginx and enable the HuiLang managed config. Runs in a job."""
     binary = shutil.which('nginx')
@@ -801,6 +846,10 @@ def install_nginx():
         (WEBROOT / '.well-known' / 'acme-challenge').mkdir(parents=True, mode=0o755, exist_ok=True)
     except OSError:
         raise JobError('无法创建 Nginx 托管目录，请检查权限') from None
+    for port in (80, 443):
+        owner = _foreign_listener(port)
+        if owner:
+            raise JobError('TCP %d 已被 %s 占用，请先更换节点端口或停止该程序后再安装 Nginx' % (port, owner))
     component_jobs.report('正在启动 Nginx 并加载站点配置…', 82)
     result = _systemctl(['enable', '--now', 'nginx'], timeout=40)
     if result is None or result.returncode:

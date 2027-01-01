@@ -36,6 +36,10 @@ if [ "$1" != '--from-release' ] && [[ "$(systemctl show -p ActiveState --value h
     echo '面板正在执行在线更新，请等待完成。'
     exit 1
 fi
+if [[ "$(systemctl show -p ActiveState --value huilang-apps.service 2>/dev/null)" =~ ^(activating|active|deactivating)$ ]]; then
+    echo '组件安装、卸载或证书任务正在执行，请等待完成后重试。'
+    exit 1
+fi
 
 if [ "$1" = "uninstall" ]; then
     echo -e "${YELLOW}[*] Uninstalling HuiLang...${NC}"

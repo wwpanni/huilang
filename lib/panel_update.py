@@ -7,6 +7,7 @@ import os
 import re
 import stat
 import subprocess
+import component_jobs
 import tempfile
 import threading
 import time
@@ -232,6 +233,13 @@ def panel_port(unit):
     return int(ports[0])
 
 
+def _component_jobs_active():
+    try:
+        return bool(component_jobs.active_job())
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def _preflight():
     # Both deployers generate a new port when they can't recover the existing one.
     # An unattended update must stop instead: the admin may have no other way in.
@@ -257,6 +265,8 @@ def _install(job):
             except BlockingIOError:
                 raise RuntimeError('计划任务正在执行，请稍后再更新') from None
             _preflight()
+            if _component_jobs_active():
+                raise RuntimeError('有组件安装、卸载或证书任务正在执行，请等待完成后再更新')
             # Never log installer output: it may contain private panel URLs and credentials.
             result = subprocess.run(['/bin/bash', str(src / 'install.sh'), '--from-release', tag, CURRENT],
                                     cwd=src, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

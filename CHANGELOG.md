@@ -1,5 +1,10 @@
 # 更新日志
 
+## v2.1.5 · 2027-01-01
+
+- **与旧功能兼容性修复**：Nginx 的 WebSocket map 变量改为 `$huilang_connection_upgrade`，避免与服务器上已有 Nginx 配置同名冲突；安装 Nginx 前或为站点启用 HTTPS 前，会检测 `80/443` 是否被其他程序（如 Xray 节点）占用并给出明确提示，不再只报模糊的启动/重载失败。
+- **更新与组件任务互斥**：面板在线更新、命令行安装/更新/卸载与 Nginx/Docker/Fail2ban 安装卸载、证书任务互相排他，避免同时争用 apt 锁或替换运行中的文件；IPv6 开关切换后会自动刷新 Nginx 托管配置，避免 `listen [::]` 与实际 IPv6 开关状态不一致。
+
 ## v2.1.4 · 2027-01-01
 
 - **IP 证书与反向代理共存**：Nginx 正在运行时，面板 IP 证书改用 Nginx 共享 webroot（`/var/www/huilang-acme`）完成 HTTP-01 验证，并在 HuiLang 托管 Nginx 配置里自动生成服务器 IP 的验证 server 块；不再要求 TCP 80 空闲，开启反向代理后 IP 证书仍可申请和自动续期。Nginx 未运行时仍使用 standalone。

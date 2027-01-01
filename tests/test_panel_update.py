@@ -194,6 +194,14 @@ class UpdateTest(unittest.TestCase):
         self.assertIn('计划任务', update.status()['job']['message'])
         self.command.assert_called_once()
 
+    def test_active_component_job_cancels_update(self):
+        self.queue()
+        self.command.reset_mock()
+        with patch.object(update, '_component_jobs_active', return_value=True):
+            self.assertFalse(update.run())
+        self.assertIn('组件', update.status()['job']['message'])
+        self.command.assert_not_called()
+
     def test_abandoned_queue_expires_instead_of_installing_later(self):
         self.queue()
         with patch.object(update.time, 'time', return_value=9_000_000_000):

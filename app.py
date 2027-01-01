@@ -5241,6 +5241,10 @@ def admin_performance():
         if new['ipv6'] != old['ipv6']:
             attempted.add('ipv6')
             performance.apply_ipv6(new['ipv6'])
+            try:
+                nginx_sites.refresh_managed_configs()
+            except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                raise RuntimeError('IPv6 已切换，但刷新 Nginx 监听配置失败：%s' % exc) from exc
     except Exception as exc:
         rollback_errors = []
         try:
@@ -5269,6 +5273,7 @@ def admin_performance():
         if 'ipv6' in attempted:
             try:
                 performance.apply_ipv6(old['ipv6'])
+                nginx_sites.refresh_managed_configs()
             except Exception as rollback_exc:
                 rollback_errors.append('IPv6：%s' % rollback_exc)
         suffix = ('；恢复时失败：' + '，'.join(rollback_errors)) if rollback_errors else ''

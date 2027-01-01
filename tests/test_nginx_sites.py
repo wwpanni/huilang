@@ -130,7 +130,7 @@ class NginxValidationTests(unittest.TestCase):
         with patch.object(ng, '_ipv6_enabled', return_value=False):
             ws = ng.render_site(dict(site, websocket=True))
         self.assertIn('proxy_set_header Upgrade $http_upgrade;', ws)
-        self.assertIn('proxy_set_header Connection $connection_upgrade;', ws)
+        self.assertIn('proxy_set_header Connection $huilang_connection_upgrade;', ws)
         with patch.object(ng, '_ipv6_enabled', return_value=True):
             v6 = ng.render_site(site)
         self.assertIn('listen [::]:80;', v6)
@@ -180,6 +180,9 @@ class NginxApplyTests(unittest.TestCase):
         self.addCleanup(self.which.stop)
         patcher = patch.object(ng, '_nginx_test', return_value=(True, ''))
         self.test = patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = patch.object(ng, '_foreign_listener', return_value='')
+        self.foreign = patcher.start()
         self.addCleanup(patcher.stop)
         patcher = patch.object(ng, 'reload_nginx', return_value=(True, ''))
         self.reload = patcher.start()
@@ -356,6 +359,13 @@ class NginxApplyTests(unittest.TestCase):
             ng.ensure_acme_ip_config('203.0.113.20')
         self.assertIn('server_name 203.0.113.20;', path.read_text())
         self.assertGreater(self.reload.call_count, before)
+
+    def test_save_ssl_site_reports_foreign_port_443_owner(self):
+        self.foreign.return_value = 'xray'
+        with patch.object(certs, 'list_certs', return_value=[CERT]):
+            with self.assertRaisesRegex(RuntimeError, 'TCP 443 已被 xray 占用'):
+                ng.save_site(site_payload(ssl=True, cert_id=CERT_ID))
+        self.assertEqual(ng.load_sites(), [])
 
     def test_save_requires_installed_and_managed_nginx(self):
         with patch.object(ng.shutil, 'which', return_value=None):
@@ -539,6 +549,16 @@ class NginxInstallTests(unittest.TestCase):
         patcher = patch.object(ng, 'ensure_web_ports', return_value='UFW 未启用，未修改防火墙规则。')
         self.firewall = patcher.start()
         self.addCleanup(patcher.stop)
+        patcher = patch.object(ng, '_foreign_listener', return_value='')
+        self.foreign = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_install_reports_foreign_web_port_owner(self):
+        self.foreign.side_effect = ['', 'xray']
+        with patch.object(ng.shutil, 'which', return_value='/usr/bin/nginx'):
+            with self.assertRaisesRegex(ng.JobError, 'TCP 443 已被 xray 占用'):
+                ng.install_nginx()
+        self.systemctl.assert_not_called()
 
     def test_install_nginx_runs_apt_and_enables_service(self):
         with patch.object(ng.shutil, 'which', side_effect=[None, '/usr/bin/nginx']):

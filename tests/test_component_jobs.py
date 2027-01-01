@@ -20,6 +20,9 @@ class ComponentJobsTests(unittest.TestCase):
         patcher = patch.object(jobs, 'STATE', self.state)
         patcher.start()
         self.addCleanup(patcher.stop)
+        patcher = patch.object(jobs, '_install_in_progress', return_value=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_enqueue_dedupes_active_jobs_and_separates_payloads(self):
         first = jobs.enqueue('install_nginx')
@@ -260,6 +263,16 @@ class ComponentJobsTests(unittest.TestCase):
         with patch.object(fail2ban_admin, 'uninstall', return_value='Fail2ban 已卸载') as uninstall:
             self.assertEqual(jobs._dispatch('uninstall_fail2ban', {}), 'Fail2ban 已卸载')
         uninstall.assert_called_once_with()
+
+    def test_submit_refuses_while_install_or_update_holds_lock(self):
+        with patch.object(jobs, '_install_in_progress', return_value=True):
+            with self.assertRaisesRegex(RuntimeError, '正在安装、更新或卸载'):
+                jobs.submit('install_nginx')
+        self.assertEqual(jobs.list_jobs(), [])
+        with patch.object(jobs, '_install_in_progress', return_value=False), \
+                patch.object(jobs, '_start_worker'):
+            job = jobs.submit('install_nginx')
+        self.assertEqual(job['status'], 'queued')
 
     def test_clean_output_strips_ansi_and_control_characters(self):
         text = '\x1b[31mred\x1b[0m\x00\nline2\x07'

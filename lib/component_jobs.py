@@ -24,6 +24,7 @@ from pathlib import Path
 
 STATE = Path('/opt/huilang/main/apps')
 SERVICE = 'huilang-apps.service'
+INSTALL_LOCK = '/run/huilang-install.lock'
 MAX_JOBS = 40
 
 LABELS = {
@@ -336,8 +337,23 @@ def _start_worker():
         raise RuntimeError('无法启动后台任务服务，请确认 huilang-apps.service 状态')
 
 
+def _install_in_progress():
+    try:
+        with open(INSTALL_LOCK, 'a') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            fcntl.flock(lock, fcntl.LOCK_UN)
+    except OSError:
+        return False
+    return False
+
+
 def submit(kind, payload=None):
     """Enqueue and wake the worker. Mirrors an active duplicate instead of queueing twice."""
+    if _install_in_progress():
+        raise RuntimeError('面板正在安装、更新或卸载，请稍后重试')
     job = enqueue(kind, payload)
     try:
         _start_worker()

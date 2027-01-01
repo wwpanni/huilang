@@ -15,8 +15,10 @@ def run(cmd, data=None):
 
 
 def static(text):
-    # Fail2ban, WireGuard and Limit rebuild these chains independently.
-    dynamic = re.compile(r'(^:|^-A |\s-[jg] )(?:f2b-\S+|wg-quick-\S+|HUILANGREDIR(?:OUT)?)(?=\s|$)')
+    # Fail2ban, WireGuard, Limit and Docker/Kubernetes/libvirt/ufw-docker rebuild
+    # their own chains when they start; keep them out of HuiLang's static snapshot.
+    dynamic = re.compile(r'(^:|^-A |\s-[jg] )(?:f2b-\S+|wg-quick-\S+|HUILANGREDIR(?:OUT)?|'
+                         r'DOCKER\S*|KUBE-\S+|CNI-\S+|LIBVIRT\S*|ufw-docker\S*)(?=\s|$)')
     tables = {}
     for block in re.split(r'(?m)^\*', text)[1:]:
         name, *lines = block.splitlines()
@@ -26,8 +28,6 @@ def static(text):
         for line in lines[:lines.index('COMMIT')]:
             if not line or line.startswith('#') or dynamic.search(line):
                 continue
-            if re.search(r'(^:|^-A |\s-[jg] )(DOCKER|KUBE-|CNI-|LIBVIRT|ufw-docker)', line):
-                raise ValueError('external chain owner: automatic restore refused')
             if line.startswith(':'):
                 chains.append(re.sub(r' \[\d+:\d+\]$', ' [0:0]', line))
             elif line.startswith('-A '):

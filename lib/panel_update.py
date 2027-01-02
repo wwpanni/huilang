@@ -7,13 +7,20 @@ import os
 import re
 import stat
 import subprocess
-import component_jobs
+import sys
 import tempfile
 import threading
 import time
 import zipfile
 from contextlib import contextmanager
 from pathlib import Path
+
+# systemd runs this worker with ``python3 -I``, which omits the script directory
+# from sys.path.  Make sibling modules (component_jobs) importable before use.
+_APP_DIR = str(Path(__file__).resolve().parent)
+if _APP_DIR not in sys.path:
+    sys.path.insert(0, _APP_DIR)
+import component_jobs
 
 
 MAIN = Path(__file__).resolve().parent

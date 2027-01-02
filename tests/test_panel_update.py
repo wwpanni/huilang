@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -33,6 +34,19 @@ def release(data, tag=TAG):
 
 
 class UpdateTest(unittest.TestCase):
+    def test_worker_module_loads_under_isolated_python(self):
+        code = ("import importlib.util, sys\n"
+                "spec = importlib.util.spec_from_file_location('panel_update_probe', sys.argv[1])\n"
+                "module = importlib.util.module_from_spec(spec)\n"
+                "spec.loader.exec_module(module)\n"
+                "print('probe-ok', module._component_jobs_active())\n")
+        proc = subprocess.Popen([sys.executable, '-I', '-c', code,
+                                 str(Path(__file__).resolve().parents[1] / 'lib' / 'panel_update.py')],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        stdout, stderr = proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 0, stderr)
+        self.assertIn('probe-ok', stdout)
+
     def mock(self, p):
         result = p.start()
         self.addCleanup(p.stop)

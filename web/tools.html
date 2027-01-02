@@ -1,0 +1,102 @@
+<section class="panel ops-panel apps-panel" id="files-panel" hidden>
+  <div class="panel-head">
+    <div class="subscription-title">
+      <span>文件管理</span>
+      <small>浏览、编辑、上传与下载服务器文件（管理员权限）</small>
+    </div>
+    <div class="ph-actions">
+      <button type="button" class="btn-sm-reset" id="files-refresh">刷新</button>
+      <button type="button" class="btn-sm" id="files-new-dir">+ 新建目录</button>
+      <button type="button" class="btn-sm" id="files-new-file">+ 新建文件</button>
+      <button type="button" class="btn-sm" id="files-upload-btn">上传文件</button>
+      <input type="file" id="files-upload-input" multiple hidden>
+    </div>
+  </div>
+  <div class="ops-bar">
+    <input type="text" id="files-path" placeholder="/" aria-label="当前路径" autocomplete="off" spellcheck="false">
+    <button type="button" class="btn-sm" id="files-go">前往</button>
+    <button type="button" class="btn-sm-reset" id="files-up">上级</button>
+  </div>
+  <div class="files-quick" id="files-quick">
+    <button type="button" data-path="/">/</button>
+    <button type="button" data-path="/opt">/opt</button>
+    <button type="button" data-path="/opt/huilang">/opt/huilang</button>
+    <button type="button" data-path="/var/www">/var/www</button>
+    <button type="button" data-path="/etc">/etc</button>
+    <button type="button" data-path="/root">/root</button>
+  </div>
+  <div class="ops-note" id="files-note" role="status"></div>
+  <div id="files-list"></div>
+  <div class="ops-note">可管理整台服务器文件系统；目录删除会递归删除且不可恢复，系统关键顶层目录（/etc、/usr、/var 等）禁止删除或重命名。</div>
+</section>
+
+<section class="panel ops-panel apps-panel" id="terminal-panel" hidden>
+  <div class="panel-head">
+    <div class="subscription-title">
+      <span>终端</span>
+      <small>服务器 shell（以 root 身份运行，请谨慎操作）</small>
+    </div>
+    <div class="ph-actions">
+      <button type="button" class="btn-sm-reset" id="host-term-restart">重新连接</button>
+      <button type="button" class="btn-sm-danger" id="host-term-close">断开</button>
+    </div>
+  </div>
+  <div class="ops-note" id="host-term-status" role="status">尚未连接</div>
+  <div class="tools-terminal-wrap">
+    <pre class="apps-log tools-terminal" id="host-term-output" tabindex="0"></pre>
+    <form id="host-term-form" class="terminal-input-row">
+      <input type="text" id="host-term-input" maxlength="4096" autocomplete="off" spellcheck="false"
+        placeholder="输入命令后回车…" aria-label="终端命令" disabled>
+      <button type="submit" class="btn-sm" id="host-term-send" disabled>发送</button>
+    </form>
+    <div class="modal-actions">
+      <button type="button" class="btn-sm-reset" id="host-term-clear">清屏</button>
+      <button type="button" class="btn-sm-reset" id="host-term-interrupt">Ctrl+C</button>
+    </div>
+  </div>
+</section>
+
+<section class="panel ops-panel apps-panel" id="resources-panel" hidden>
+  <div class="panel-head">
+    <div class="subscription-title">
+      <span>资源占用</span>
+      <small>CPU、内存与进程列表，可按 CPU / 内存等排序</small>
+    </div>
+    <div class="ph-actions">
+      <button type="button" class="btn-sm-reset" id="res-refresh">刷新</button>
+    </div>
+  </div>
+  <div class="ops-metrics" id="res-metrics" hidden></div>
+  <div class="ops-bar">
+    <select id="res-sort" aria-label="排序字段">
+      <option value="cpu">按 CPU</option>
+      <option value="mem">按内存</option>
+      <option value="pid">按 PID</option>
+      <option value="name">按名称</option>
+    </select>
+    <select id="res-order" aria-label="排序方向">
+      <option value="desc">降序</option>
+      <option value="asc">升序</option>
+    </select>
+    <select id="res-limit" aria-label="显示数量">
+      <option value="100">100 个进程</option>
+      <option value="200" selected>200 个进程</option>
+      <option value="500">500 个进程</option>
+    </select>
+    <label class="res-auto"><input type="checkbox" id="res-auto" checked> 自动刷新</label>
+  </div>
+  <div class="ops-note" id="res-note" role="status"></div>
+  <div id="res-table"></div>
+</section>
+
+<div class="modal-backdrop" id="file-editor-modal" role="dialog" aria-modal="true" aria-labelledby="file-editor-title">
+  <div class="modal-box apps-modal apps-modal-wide">
+    <h3 id="file-editor-title">编辑文件</h3>
+    <p class="apps-job" id="file-editor-path"></p>
+    <textarea id="file-editor-content" rows="18" spellcheck="false" autocomplete="off"></textarea>
+    <div class="modal-actions">
+      <button class="btn-cancel" type="button" onclick="closeOpenModal()">取消</button>
+      <button class="btn-sm" type="button" id="file-editor-save">保存</button>
+    </div>
+  </div>
+</div>

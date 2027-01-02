@@ -297,8 +297,10 @@ if grep -q '^import vps_test$' "$SRC/app.py"; then
 fi
 if grep -q '^import component_jobs$' "$SRC/app.py"; then
     for file in lib/component_jobs.py lib/nginx_sites.py lib/site_cert_admin.py lib/docker_admin.py \
-            lib/docker_terminal.py \
-            web/apps.html web/apps.js web/apps.css systemd/huilang-apps.service \
+            lib/docker_terminal.py lib/file_manager.py lib/host_terminal.py \
+            lib/resource_monitor.py \
+            web/apps.html web/apps.js web/apps.css web/tools.html web/tools.js web/tools.css \
+            systemd/huilang-apps.service \
             systemd/huilang-domain-cert.service systemd/huilang-domain-cert.timer; do
         _need "$file"
     done

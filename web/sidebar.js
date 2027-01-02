@@ -11,7 +11,8 @@ const renderSection = (() => {
     security: 'M12 2 3 6v5c0 5 4 9 9 11 5-2 9-6 9-11V6zM8 12l3 3 5-6',
     performance: 'M4 19a8.5 8.5 0 1 1 15-6M12 13l4-4',
     'vps-test': 'M3 12h4l2-6 4 12 2-6h6',
-    apps: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20M2 12h20M12 2c3 3 3 17 0 20M12 2c-3 3-3 17 0 20'
+    apps: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20M2 12h20M12 2c3 3 3 17 0 20M12 2c-3 3-3 17 0 20',
+    tools: 'M4 7h16M4 12h16M4 17h10'
   };
   const menu = [
     ['home', '运行概览', 'sys-status'],
@@ -24,7 +25,8 @@ const renderSection = (() => {
     ['vps-test','VPS 性能测试','vps-test-panel'],
     ['security','安全中心', [['firewall','防火墙','fw-panel'], ['fail2ban','Fail2ban','guard-panel'],
       ['logs','访问日志','access-panel']]],
-    ['system','系统管理', [['traffic-settings','流量统计设置','traffic-settings-panel'], ['subscription','订阅模板','subscription-panel'], ['nodepool','节点域名池','nodepool-panel'], ['disk','磁盘清理','disk-panel'], ['retention','日志设置','retention-panel']]]
+    ['system','系统管理', [['traffic-settings','流量统计设置','traffic-settings-panel'], ['subscription','订阅模板','subscription-panel'], ['nodepool','节点域名池','nodepool-panel'], ['disk','磁盘清理','disk-panel'], ['retention','日志设置','retention-panel']]],
+    ['tools','系统工具', [['files','文件管理','files-panel'], ['terminal','终端','terminal-panel'], ['resources','资源占用','resources-panel']]]
   ];
   const pages = new Map();
   const icon = key => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[key]}"/></svg>`;
@@ -138,6 +140,9 @@ const renderSection = (() => {
     if (key === 'subscription') loadSubscriptionTemplate();
     if (key === 'nodepool') loadNodePool();
     if (key === 'vps-test') loadVpsTests();
+    if (key === 'files') loadFiles();
+    if (key === 'terminal') hostTermStart();
+    if (key === 'resources') loadResources();
     if (key === 'sites' || key === 'certs') loadSites();
     if (key === 'docker') loadDocker();
   }

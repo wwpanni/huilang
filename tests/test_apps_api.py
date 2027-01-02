@@ -1,5 +1,6 @@
 """Admin API wiring for the on-demand reverse proxy, certificates and Docker pages."""
 import sys
+from io import BytesIO
 import tempfile
 import threading
 import time
@@ -102,6 +103,99 @@ class AppsAPITests(unittest.TestCase):
         data = response.get_json()
         self.assertEqual(data['jobs'][0]['progress'], 40)
         list_jobs.assert_called_once_with(kinds=('install_fail2ban', 'uninstall_fail2ban'), limit=12)
+
+    def test_files_routes(self):
+        m = self.main
+        with patch.object(m['file_manager'], 'list_dir',
+                          return_value={'path': '/', 'parent': '/', 'entries': [], 'truncated': False}) as listed:
+            response = self.post('files/list', {'path': '/'})
+        self.assertEqual(response.status_code, 200)
+        listed.assert_called_once_with('/')
+        with patch.object(m['file_manager'], 'read_file',
+                          return_value={'path': '/a', 'binary': False, 'size': 1, 'content': 'x'}) as read:
+            response = self.post('files/read', {'path': '/a'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['content'], 'x')
+        read.assert_called_once_with('/a')
+        with patch.object(m['file_manager'], 'write_file', return_value='文件已保存') as written:
+            response = self.post('files/write', {'path': '/a', 'content': 'x'})
+        self.assertEqual(response.status_code, 200)
+        written.assert_called_once_with('/a', 'x', overwrite=True)
+        with patch.object(m['file_manager'], 'make_dir', return_value='目录已创建') as made:
+            self.assertEqual(self.post('files/mkdir', {'path': '/d'}).status_code, 200)
+        made.assert_called_once_with('/d')
+        with patch.object(m['file_manager'], 'rename_path', return_value='重命名成功') as renamed:
+            self.assertEqual(self.post('files/rename', {'from': '/a', 'to': '/b'}).status_code, 200)
+        renamed.assert_called_once_with('/a', '/b')
+        with patch.object(m['file_manager'], 'delete_path', return_value='已删除') as deleted:
+            self.assertEqual(self.post('files/delete', {'path': '/b'}).status_code, 200)
+        deleted.assert_called_once_with('/b')
+        with patch.object(m['file_manager'], 'store_upload', return_value='a.txt') as uploaded:
+            response = self.client.post(m['PANEL_PREFIX'] + '/files/upload', base_url=ORIGIN, headers=HEADERS,
+                                        data={'path': '/', 'files': (BytesIO(b'hi'), 'a.txt')},
+                                        content_type='multipart/form-data')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(uploaded.call_args.args[:2], ('/', 'a.txt'))
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / 'a.txt'
+            path.write_text('hello')
+            with patch.object(m['file_manager'], 'file_for_download', return_value=str(path)):
+                response = self.post('files/download', {'path': str(path)})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.data, b'hello')
+        for endpoint, body in (('files/list', {}), ('files/read', {'path': '/'}),
+                               ('files/write', {'path': '/a'}),
+                               ('files/write', {'path': '/a', 'content': 'x', 'overwrite': 'yes'}),
+                               ('files/mkdir', {}), ('files/rename', {'from': '/a'}),
+                               ('files/delete', {}), ('files/download', {})):
+            self.assertEqual(self.post(endpoint, body).status_code, 400, (endpoint, body))
+
+    def test_host_terminal_routes(self):
+        m = self.main
+        session = 'b' * 32
+        with patch.object(m['host_terminal'], 'open_terminal', return_value=session) as opener:
+            response = self.post('terminal/open', {})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['session'], session)
+        opener.assert_called_once_with()
+        with patch.object(m['host_terminal'], 'terminal_input') as sender:
+            response = self.post('terminal/input', {'session': session, 'text': 'ls'})
+        self.assertEqual(response.status_code, 200)
+        sender.assert_called_once_with(session, 'ls', enter=True)
+        with patch.object(m['host_terminal'], 'terminal_poll',
+                          return_value={'session': session, 'chunk': 'ok', 'next': 2, 'alive': True}) as poll:
+            response = self.post('terminal/poll', {'session': session, 'since': 0})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['chunk'], 'ok')
+        poll.assert_called_once_with(session, 0)
+        with patch.object(m['host_terminal'], 'close_terminal', return_value='终端已关闭') as closer:
+            response = self.post('terminal/close', {'session': session})
+        self.assertEqual(response.status_code, 200)
+        closer.assert_called_once_with(session)
+        for endpoint, body in (('terminal/open', {'x': 1}),
+                               ('terminal/input', {'session': session}),
+                               ('terminal/input', {'session': session, 'text': 'ls', 'enter': 'yes'}),
+                               ('terminal/poll', {}), ('terminal/close', {})):
+            self.assertEqual(self.post(endpoint, body).status_code, 400, (endpoint, body))
+
+    def test_resources_status_route(self):
+        m = self.main
+        result = {'cpu_percent': 12.5, 'cpu_count': 2,
+                  'memory': {'total': 100, 'used': 50, 'available': 50, 'percent': 50.0,
+                             'swap_total': 0, 'swap_used': 0},
+                  'load': [0.1, 0.2, 0.3], 'uptime': 60, 'process_count': 0,
+                  'processes': [], 'sort': 'cpu', 'order': 'desc', 'limit': 200}
+        with patch.object(m['resource_monitor'], 'status', return_value=result) as status:
+            response = self.post('resources/status', {'sort': 'cpu', 'order': 'desc', 'limit': 200})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['cpu_percent'], 12.5)
+        status.assert_called_once_with('cpu', 'desc', 200)
+        with patch.object(m['resource_monitor'], 'status', return_value=result) as status:
+            response = self.post('resources/status', {})
+        self.assertEqual(response.status_code, 200)
+        status.assert_called_once_with('cpu', 'desc', 200)
+        response = self.post('resources/status', {'sort': 'cpu', 'bad': 1})
+        self.assertEqual(response.status_code, 400)
 
     def test_sites_status_returns_all_sections(self):
         m = self.main

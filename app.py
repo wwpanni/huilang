@@ -23,7 +23,7 @@ sys.path.insert(0, _APP_DIR)
 _LIB_DIR = os.path.join(_APP_DIR, 'lib')
 if os.path.isdir(_LIB_DIR):
     sys.path.insert(0, _LIB_DIR)
-from flask import Flask, Blueprint, g, request, session, redirect, url_for, render_template_string, jsonify
+from flask import Flask, Blueprint, g, request, session, redirect, url_for, render_template_string, jsonify, send_file
 import sqlite3
 import billing
 import huilang_time as clock
@@ -53,6 +53,9 @@ import nginx_sites
 import site_cert_admin
 import docker_admin
 import docker_terminal
+import file_manager
+import host_terminal
+import resource_monitor
 
 
 def atomic_write_json(path, data, keep=5, chmod=None, chown=None):
@@ -572,8 +575,9 @@ BRAND = _asset('brand.svg')
 FAVICON = ('<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,'
            + quote(BRAND, safe='') + '">')
 APPS_CSS = _asset('apps.css')
+TOOLS_CSS = _asset('tools.css')
 BASE_CSS = (_asset('console.css') + _asset('mobile.css') + UI_CSS + _asset('navigation.css')
-            + _asset('overview.css') + _asset('lists.css') + _asset('ops.css') + _asset('speed_chart.css') + APPS_CSS)
+            + _asset('overview.css') + _asset('lists.css') + _asset('ops.css') + _asset('speed_chart.css') + APPS_CSS + TOOLS_CSS)
 LOGIN_HTML = (_asset('login.html').replace('/*THEME_JS*/', THEME_JS)
               .replace('<!--BRAND-->', BRAND).replace('<!--FAVICON-->', FAVICON))
 NAVIGATION = _asset('navigation.html').replace('<!--BRAND-->', BRAND)
@@ -587,6 +591,8 @@ SUBSCRIPTION_DIALOG = _asset('subscriptions.html')
 ADMIN_PAGES = _asset('admin.html')
 APPS_PAGES = _asset('apps.html')
 APPS_JS = _asset('apps.js')
+TOOLS_PAGES = _asset('tools.html')
+TOOLS_JS = _asset('tools.js')
 
 QRLIB = r'''/**
  * Minified by jsDelivr using Terser v5.37.0.
@@ -936,7 +942,7 @@ PANEL_HTML = METER_HTML + r"""
   </div>
 
 </div>
-""" + ADMIN_PAGES + APPS_PAGES + r"""
+""" + ADMIN_PAGES + APPS_PAGES + TOOLS_PAGES + r"""
 
 <div class="modal-backdrop" id="vlessModal">
   <div class="modal-box" style="width:520px;">
@@ -2048,6 +2054,7 @@ setInterval(() => { if (!document.hidden && (!$('sys-status').hidden || !$('bill
 </script>
 <script>""" + ADMIN_JS + r"""</script>
 <script>""" + APPS_JS + r"""</script>
+<script>""" + TOOLS_JS + r"""</script>
 <script>""" + SUBSCRIPTION_JS + r"""</script>
 <script>""" + LISTS_JS + r"""</script>
 <script>""" + OVERVIEW_JS + r"""</script>
@@ -5849,6 +5856,145 @@ def docker_compose_read():
     if set(data) != {'name'}:
         raise ValueError('无效的请求参数')
     return jsonify(ok=True, name=data['name'], content=docker_admin.compose_read(data['name']))
+
+
+
+@panel.route('/files/list', methods=['POST'])
+@admin_api
+def files_list():
+    data = _apps_body()
+    if set(data) != {'path'}:
+        raise ValueError('无效的请求参数')
+    return jsonify(ok=True, **file_manager.list_dir(data['path']))
+
+
+@panel.route('/files/read', methods=['POST'])
+@admin_api
+def files_read():
+    data = _apps_body()
+    if set(data) != {'path'}:
+        raise ValueError('无效的请求参数')
+    return jsonify(ok=True, **file_manager.read_file(data['path']))
+
+
+@panel.route('/files/write', methods=['POST'])
+@admin_api
+def files_write():
+    data = _apps_body()
+    if not {'path', 'content'} <= set(data) <= {'path', 'content', 'overwrite'}:
+        raise ValueError('无效的请求参数')
+    overwrite = data.get('overwrite', True)
+    if type(overwrite) is not bool:
+        raise ValueError('无效的请求参数')
+    msg = file_manager.write_file(data['path'], data['content'], overwrite=overwrite)
+    return jsonify(ok=True, msg=msg)
+
+
+@panel.route('/files/mkdir', methods=['POST'])
+@admin_api
+def files_mkdir():
+    data = _apps_body()
+    if set(data) != {'path'}:
+        raise ValueError('无效的请求参数')
+    return jsonify(ok=True, msg=file_manager.make_dir(data['path']))
+
+
+@panel.route('/files/rename', methods=['POST'])
+@admin_api
+def files_rename():
+    data = _apps_body()
+    if set(data) != {'from', 'to'}:
+        raise ValueError('无效的请求参数')
+    return jsonify(ok=True, msg=file_manager.rename_path(data['from'], data['to']))
+
+
+@panel.route('/files/delete', methods=['POST'])
+@admin_api
+def files_delete():
+    data = _apps_body()
+    if set(data) != {'path'}:
+        raise ValueError('无效的请求参数')
+    return jsonify(ok=True, msg=file_manager.delete_path(data['path']))
+
+
+@panel.route('/files/download', methods=['POST'])
+@admin_api
+def files_download():
+    data = _apps_body()
+    if set(data) != {'path'}:
+        raise ValueError('无效的请求参数')
+    path = file_manager.file_for_download(data['path'])
+    return send_file(path, as_attachment=True, download_name=os.path.basename(path), max_age=0)
+
+
+@panel.route('/files/upload', methods=['POST'])
+@admin_api
+def files_upload():
+    files = request.files.getlist('files')
+    if not files:
+        raise ValueError('请选择要上传的文件')
+    if request.content_length and request.content_length > 40 * 1024 * 1024:
+        raise ValueError('上传内容过大（最大 32 MB）')
+    directory = request.form.get('path', '')
+    saved = []
+    for upload in files:
+        if not upload.filename:
+            continue
+        saved.append(file_manager.store_upload(directory, upload.filename, upload.stream))
+    if not saved:
+        raise ValueError('请选择要上传的文件')
+    return jsonify(ok=True, msg='已上传 %d 个文件' % len(saved))
+
+
+@panel.route('/terminal/open', methods=['POST'])
+@admin_api
+def host_terminal_open():
+    if _apps_body():
+        raise ValueError('无效的请求参数')
+    return jsonify(ok=True, session=host_terminal.open_terminal())
+
+
+@panel.route('/terminal/input', methods=['POST'])
+@admin_api
+def host_terminal_input():
+    data = _apps_body()
+    keys = set(data)
+    if not {'session', 'text'} <= keys or keys - {'session', 'text', 'enter'}:
+        raise ValueError('无效的请求参数')
+    if 'enter' in data and type(data['enter']) is not bool:
+        raise ValueError('无效的请求参数')
+    host_terminal.terminal_input(data['session'], data['text'], enter=data.get('enter', True))
+    return jsonify(ok=True)
+
+
+@panel.route('/terminal/poll', methods=['POST'])
+@admin_api
+def host_terminal_poll():
+    data = _apps_body()
+    keys = set(data)
+    if 'session' not in keys or keys - {'session', 'since'}:
+        raise ValueError('无效的请求参数')
+    return jsonify(ok=True, **host_terminal.terminal_poll(data['session'], data.get('since', 0)))
+
+
+@panel.route('/terminal/close', methods=['POST'])
+@admin_api
+def host_terminal_close():
+    data = _apps_body()
+    if set(data) != {'session'}:
+        raise ValueError('无效的请求参数')
+    return jsonify(ok=True, msg=host_terminal.close_terminal(data['session']))
+
+
+@panel.route('/resources/status', methods=['POST'])
+@admin_api
+def resources_status():
+    data = _apps_body()
+    if set(data) - {'sort', 'order', 'limit'}:
+        raise ValueError('无效的请求参数')
+    result = resource_monitor.status(data.get('sort', 'cpu'), data.get('order', 'desc'),
+                                     data.get('limit', resource_monitor.LIMIT_DEFAULT))
+    return jsonify(ok=True, **result)
 
 
 app.register_blueprint(panel)

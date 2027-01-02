@@ -392,6 +392,7 @@ install -m 0644 "$SCRIPT_DIR/web/mobile.css" "$SCRIPT_DIR/web/sidebar.js" "$SCRI
 install -m 0644 "$SCRIPT_DIR"/web/{login.html,theme.js,brand.svg,ui.css,console.css,navigation.html,navigation.css} \
     "$SCRIPT_DIR"/web/{overview.html,overview.js,overview.css,lists.js,lists.css,ops.css,speed_chart.js,speed_chart.css} "$DEST/"
 install -m 0644 "$SCRIPT_DIR/web/apps.css" "$SCRIPT_DIR/web/apps.js" "$SCRIPT_DIR/web/apps.html" "$DEST/"
+install -m 0644 "$SCRIPT_DIR/web/tools.css" "$SCRIPT_DIR/web/tools.js" "$SCRIPT_DIR/web/tools.html" "$DEST/"
 install -m 0600 "$SCRIPT_DIR"/lib/{speed_history.py,speed_store.py,nic_traffic.py,nft_meter.py,port_usage.py} "$DEST/"
 install -m 0600 "$SCRIPT_DIR/limit/VERSION" "$SCRIPT_DIR/lib/panel_update.py" "$DEST/"
 install -m 0600 "$SCRIPT_DIR/lib/huilang_time.py" "$SCRIPT_DIR/lib/timezone_admin.py" "$SCRIPT_DIR/lib/geo_update.py" "$DEST/"
@@ -409,6 +410,8 @@ install -m 0600 "$SCRIPT_DIR/lib/fail2ban_admin.py" "$SCRIPT_DIR/lib/panel_tasks
 install -m 0600 "$SCRIPT_DIR/lib/component_jobs.py" "$SCRIPT_DIR/lib/nginx_sites.py" \
     "$SCRIPT_DIR/lib/site_cert_admin.py" "$SCRIPT_DIR/lib/docker_admin.py" \
     "$SCRIPT_DIR/lib/docker_terminal.py" "$DEST/"
+install -m 0600 "$SCRIPT_DIR/lib/file_manager.py" "$SCRIPT_DIR/lib/host_terminal.py" \
+    "$SCRIPT_DIR/lib/resource_monitor.py" "$DEST/"
 # Legacy interval remains the billing period; missing sample_interval means 1 s.
 # Neither the policy nor the two private history databases are replaced on upgrade.
 if [ ! -e /opt/huilang/billing.json ]; then

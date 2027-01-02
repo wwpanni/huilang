@@ -12,21 +12,35 @@ const renderSection = (() => {
     performance: 'M4 19a8.5 8.5 0 1 1 15-6M12 13l4-4',
     'vps-test': 'M3 12h4l2-6 4 12 2-6h6',
     apps: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20M2 12h20M12 2c3 3 3 17 0 20M12 2c-3 3-3 17 0 20',
+    biz: 'M12 3 3 7v10l9 4 9-4V7zM3 7l9 4 9-4M12 11v10',
+    ops: 'M4 19a8.5 8.5 0 1 1 15-6M12 13l4-4',
     tools: 'M4 7h16M4 12h16M4 17h10'
   };
   const menu = [
     ['home', '运行概览', 'sys-status'],
-    ['apps','网站服务', [['sites','反向代理','sites-panel'], ['certs','证书','certs-panel'], ['docker','Docker 服务','docker-panel']]],
-    ['nodes', '节点管理', [['vless','VLESS-REALITY','vless-panel'], ['hy2','Hysteria2','hy2-panel']]],
-    ['users','用户管理','clients-panel'], ['tenants','租户管理','admin-panel'],
-    ['billing','流量统计','billing-panel'],
-    ['tasks','计划任务','tasks-panel'],
-    ['performance','性能优化','performance-panel'],
-    ['vps-test','VPS 性能测试','vps-test-panel'],
-    ['security','安全中心', [['firewall','防火墙','fw-panel'], ['fail2ban','Fail2ban','guard-panel'],
-      ['logs','访问日志','access-panel']]],
-    ['system','系统管理', [['traffic-settings','流量统计设置','traffic-settings-panel'], ['subscription','订阅模板','subscription-panel'], ['nodepool','节点域名池','nodepool-panel'], ['disk','磁盘清理','disk-panel'], ['retention','日志设置','retention-panel']]],
-    ['tools','系统工具', [['files','文件管理','files-panel'], ['terminal','终端','terminal-panel'], ['resources','资源占用','resources-panel']]]
+    ['biz', '业务管理', [
+      ['vless', 'VLESS-REALITY', 'vless-panel'], ['hy2', 'Hysteria2', 'hy2-panel'],
+      ['users', '用户管理', 'clients-panel'], ['tenants', '租户管理', 'admin-panel'],
+      ['billing', '流量统计', 'billing-panel'],
+      ['traffic-settings', '流量统计设置', 'traffic-settings-panel'],
+      ['subscription', '订阅模板', 'subscription-panel'], ['nodepool', '节点域名池', 'nodepool-panel']
+    ]],
+    ['apps', '网站服务', [
+      ['sites', '反向代理', 'sites-panel'], ['certs', '证书', 'certs-panel'],
+      ['docker', 'Docker 服务', 'docker-panel']
+    ]],
+    ['security', '安全防护', [
+      ['firewall', '防火墙', 'fw-panel'], ['fail2ban', 'Fail2ban', 'guard-panel'],
+      ['logs', '访问日志', 'access-panel']
+    ]],
+    ['ops', '运维监控', [
+      ['tasks', '计划任务', 'tasks-panel'], ['performance', '性能优化', 'performance-panel'],
+      ['vps-test', 'VPS 性能测试', 'vps-test-panel'], ['resources', '资源占用', 'resources-panel']
+    ]],
+    ['tools', '系统工具', [
+      ['files', '文件管理', 'files-panel'], ['terminal', '终端', 'terminal-panel'],
+      ['disk', '磁盘清理', 'disk-panel'], ['retention', '日志设置', 'retention-panel']
+    ]]
   ];
   const pages = new Map();
   const icon = key => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[key]}"/></svg>`;
@@ -36,11 +50,9 @@ const renderSection = (() => {
   };
   const side = document.getElementById('sidebar');
   side.querySelector('nav').innerHTML = menu.map(([key, title, target]) => {
-    const label = {home:'工作台',tasks:'运维'}[key];
-    const heading = label ? `<div class="nav-group">${label}</div>` : '';
-    return heading + (Array.isArray(target)
+    return Array.isArray(target)
       ? `<details><summary title="${title}" aria-label="${title}">${icon(key)}<span>${title}</span></summary>${target.map(p => link(p, title)).join('')}</details>`
-      : link([key,title,target]));
+      : link([key,title,target]);
   }).join('');
   const toggle = document.querySelector('.menu-toggle');
   const narrow = matchMedia('(max-width: 960px)');
@@ -76,10 +88,19 @@ const renderSection = (() => {
   toggle.onclick = () => drawer(true);
   document.getElementById('menu-shade').onclick = () => { drawer(false); toggle.focus(); };
   side.addEventListener('click', e => {
-    if (e.target.closest('summary') && !narrow.matches && document.body.classList.contains('nav-mini')) {
-      e.preventDefault();
-      saveMini(false);
-      e.target.closest('details').open = true;
+    const summary = e.target.closest('summary');
+    if (summary) {
+      const details = summary.closest('details');
+      if (!details.open) {
+        for (const other of side.querySelectorAll('details')) {
+          if (other !== details) other.open = false;
+        }
+      }
+      if (!narrow.matches && document.body.classList.contains('nav-mini')) {
+        e.preventDefault();
+        saveMini(false);
+        details.open = true;
+      }
     }
     if (e.target.closest('a,button')) drawer(false);
   }, true);
@@ -114,6 +135,7 @@ const renderSection = (() => {
         const active = current.group === page.group;
         group.classList.toggle('current', active);
         if (active && (narrow.matches || !document.body.classList.contains('nav-mini'))) group.open = true;
+        else if (!active && !document.body.classList.contains('nav-mini')) group.open = false;
       }
       if (code === key) {
         item.setAttribute('aria-current','page');

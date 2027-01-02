@@ -2,31 +2,42 @@
   <div class="panel-head">
     <div class="subscription-title">
       <span>文件管理</span>
-      <small>浏览、编辑、上传与下载服务器文件（管理员权限）</small>
+      <small>类 1Panel 布局 · 左侧目录树，右侧文件列表（管理员权限）</small>
     </div>
     <div class="ph-actions">
       <button type="button" class="btn-sm-reset" id="files-refresh">刷新</button>
+      <button type="button" class="btn-sm-reset" id="files-up">上级</button>
       <button type="button" class="btn-sm" id="files-new-dir">+ 新建目录</button>
       <button type="button" class="btn-sm" id="files-new-file">+ 新建文件</button>
       <button type="button" class="btn-sm" id="files-upload-btn">上传文件</button>
       <input type="file" id="files-upload-input" multiple hidden>
     </div>
   </div>
-  <div class="ops-bar">
-    <input type="text" id="files-path" placeholder="/" aria-label="当前路径" autocomplete="off" spellcheck="false">
-    <button type="button" class="btn-sm" id="files-go">前往</button>
-    <button type="button" class="btn-sm-reset" id="files-up">上级</button>
+  <div class="files-layout">
+    <aside class="files-sidebar" aria-label="目录树">
+      <div class="files-sidebar-head">
+        <strong>目录</strong>
+        <button type="button" class="btn-sm-reset" id="files-tree-refresh" title="刷新目录树">刷新</button>
+      </div>
+      <div class="files-tree" id="files-tree" role="tree"></div>
+    </aside>
+    <div class="files-main">
+      <div class="files-pathbar">
+        <button type="button" class="btn-sm-reset" id="files-crumb-root" title="根目录">/</button>
+        <nav class="files-breadcrumb" id="files-breadcrumb" aria-label="当前路径"></nav>
+        <input type="text" id="files-path" placeholder="输入绝对路径后回车" aria-label="当前路径" autocomplete="off" spellcheck="false">
+        <button type="button" class="btn-sm" id="files-go">前往</button>
+      </div>
+      <div class="files-toolbar">
+        <input type="search" id="files-search" placeholder="搜索当前目录…" aria-label="搜索当前目录" autocomplete="off">
+        <label class="files-hidden-toggle"><input type="checkbox" id="files-show-hidden"> 显示隐藏文件</label>
+        <span class="files-selection" id="files-selection" role="status"></span>
+        <button type="button" class="btn-sm-danger" id="files-delete-selected" hidden>删除所选</button>
+      </div>
+      <div class="ops-note" id="files-note" role="status"></div>
+      <div id="files-list"></div>
+    </div>
   </div>
-  <div class="files-quick" id="files-quick">
-    <button type="button" data-path="/">/</button>
-    <button type="button" data-path="/opt">/opt</button>
-    <button type="button" data-path="/opt/huilang">/opt/huilang</button>
-    <button type="button" data-path="/var/www">/var/www</button>
-    <button type="button" data-path="/etc">/etc</button>
-    <button type="button" data-path="/root">/root</button>
-  </div>
-  <div class="ops-note" id="files-note" role="status"></div>
-  <div id="files-list"></div>
   <div class="ops-note">可管理整台服务器文件系统；目录删除会递归删除且不可恢复，系统关键顶层目录（/etc、/usr、/var 等）禁止删除或重命名。</div>
 </section>
 

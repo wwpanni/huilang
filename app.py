@@ -5870,6 +5870,15 @@ def files_list():
     return jsonify(ok=True, **file_manager.list_dir(data['path']))
 
 
+@panel.route('/files/tree', methods=['POST'])
+@admin_api
+def files_tree():
+    data = _apps_body()
+    if set(data) != {'path'}:
+        raise ValueError('无效的请求参数')
+    return jsonify(ok=True, **file_manager.list_tree(data['path']))
+
+
 @panel.route('/files/read', methods=['POST'])
 @admin_api
 def files_read():

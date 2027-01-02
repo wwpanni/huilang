@@ -52,6 +52,29 @@ def list_dir(path):
     return dict(path=path, parent=parent, entries=entries, truncated=truncated)
 
 
+def list_tree(path):
+    """Directories only, for the left directory tree (lazy expansion)."""
+    path = _path(path)
+    if not os.path.isdir(path):
+        raise ValueError('目录不存在或不是目录')
+    dirs = []
+    try:
+        with os.scandir(path) as iterator:
+            for entry in iterator:
+                if len(dirs) >= MAX_ENTRIES:
+                    break
+                try:
+                    if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                        continue
+                except OSError:
+                    continue
+                dirs.append({'name': entry.name, 'path': os.path.join(path, entry.name)})
+    except OSError:
+        raise RuntimeError('无法读取目录，请检查权限') from None
+    dirs.sort(key=lambda item: item['name'].lower())
+    return dict(path=path, dirs=dirs)
+
+
 def read_file(path):
     path = _path(path)
     if not os.path.isfile(path):

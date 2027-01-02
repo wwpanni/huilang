@@ -35,6 +35,18 @@ class FileManagerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             fm.list_dir('/tmp/\x00bad')
 
+    def test_list_tree_only_directories_sorted(self):
+        (self.root / 'bdir').mkdir()
+        (self.root / 'adir').mkdir()
+        (self.root / 'file.txt').write_text('x')
+        (self.root / 'linkdir').symlink_to(self.root / 'adir')
+        data = fm.list_tree(str(self.root))
+        self.assertEqual(data['path'], str(self.root))
+        self.assertEqual([item['name'] for item in data['dirs']], ['adir', 'bdir'])
+        self.assertEqual(data['dirs'][0]['path'], str(self.root / 'adir'))
+        with self.assertRaises(ValueError):
+            fm.list_tree(str(self.root / 'missing'))
+
     def test_read_text_binary_and_too_large(self):
         text = self.root / 'note.txt'
         text.write_text('hello 世界\n')

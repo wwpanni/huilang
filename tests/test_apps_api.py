@@ -150,6 +150,16 @@ class AppsAPITests(unittest.TestCase):
                                ('files/delete', {}), ('files/download', {})):
             self.assertEqual(self.post(endpoint, body).status_code, 400, (endpoint, body))
 
+    def test_files_tree_route(self):
+        m = self.main
+        with patch.object(m['file_manager'], 'list_tree',
+                          return_value={'path': '/', 'dirs': [{'name': 'opt', 'path': '/opt'}]}) as tree:
+            response = self.post('files/tree', {'path': '/'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['dirs'][0]['name'], 'opt')
+        tree.assert_called_once_with('/')
+        self.assertEqual(self.post('files/tree', {}).status_code, 400)
+
     def test_host_terminal_routes(self):
         m = self.main
         session = 'b' * 32

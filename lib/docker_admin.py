@@ -506,12 +506,14 @@ def compose_up(name):
     compose = _compose_cmd(docker)
     if not compose:
         raise JobError('未检测到 Docker Compose，请先安装 Docker 并确认 Compose 组件可用')
+    component_jobs.report('正在拉取镜像并启动 Compose 容器…', 15)
     try:
         result = _run(compose + ['-f', str(path), '-p', name, 'up', '-d'], timeout=1800)
     except subprocess.TimeoutExpired:
         raise JobError('Compose 部署超时，请检查镜像拉取') from None
     if result.returncode:
         raise JobError('Compose 部署失败，请检查镜像、端口占用与 compose 文件', _tail(result, ''))
+    component_jobs.report('正在确认 Compose 部署结果…', 90)
     return 'Compose 项目已部署：' + name
 
 
@@ -524,12 +526,14 @@ def compose_down(name):
     compose = _compose_cmd(docker)
     if not compose:
         raise JobError('未检测到 Docker Compose')
+    component_jobs.report('正在停止并移除 Compose 容器与网络…', 15)
     try:
         result = _run(compose + ['-f', str(path), '-p', name, 'down'], timeout=300)
     except subprocess.TimeoutExpired:
         raise JobError('停止 Compose 项目超时') from None
     if result.returncode:
         raise JobError('Compose 停止失败', _tail(result, ''))
+    component_jobs.report('正在确认 Compose 停止结果…', 90)
     return 'Compose 项目已停止并移除容器：' + name
 
 

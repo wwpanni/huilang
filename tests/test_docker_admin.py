@@ -235,6 +235,18 @@ class DockerCommandTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '不存在'):
             dk.compose_read('missing')
 
+    def test_compose_up_reports_progress(self):
+        folder = dk.PROJECTS_DIR / 'blog'
+        folder.mkdir(parents=True)
+        (folder / 'compose.yml').write_text('services:\n  app:\n    image: nginx:latest\n')
+        with patch.object(dk, '_compose_cmd', return_value=['/usr/bin/docker', 'compose']), \
+                patch.object(dk, '_run', return_value=docker_ok()), \
+                patch.object(dk.component_jobs, 'report') as report:
+            dk.compose_up('blog')
+        messages = [call.args[0] for call in report.call_args_list]
+        self.assertTrue(any('拉取镜像' in msg for msg in messages))
+        self.assertTrue(any('确认' in msg for msg in messages))
+
     def test_compose_up_down(self):
         folder = dk.PROJECTS_DIR / 'blog'
         folder.mkdir(parents=True)

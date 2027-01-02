@@ -140,20 +140,33 @@ def run_logged(args, timeout=10, env=None, cwd=None):
         environment.update(env)
     try:
         proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True, errors='replace',
-                                bufsize=1, env=environment, cwd=cwd)
+                                stderr=subprocess.STDOUT, bufsize=0, env=environment, cwd=cwd)
     except OSError as exc:
         _append_log(job_id, '无法执行：%s' % exc)
         raise
     chunks = []
 
     def reader():
-        try:
-            for line in proc.stdout:
-                chunks.append(line)
-                _append_log(job_id, line)
-        except (OSError, ValueError):
-            pass
+        # Read raw chunks so progress lines from apt / docker compose that use
+        # carriage returns are streamed as they arrive, not only at a newline.
+        buffer = ''
+        fd = proc.stdout.fileno()
+        while True:
+            try:
+                data = os.read(fd, 4096)
+            except OSError:
+                break
+            if not data:
+                break
+            text = data.decode('utf-8', errors='replace')
+            chunks.append(text)
+            buffer += text
+            parts = re.split(r'\r\n|\r|\n', buffer)
+            buffer = parts.pop()
+            for part in parts:
+                _append_log(job_id, part)
+        if buffer:
+            _append_log(job_id, buffer)
 
     thread = threading.Thread(target=reader, daemon=True)
     thread.start()

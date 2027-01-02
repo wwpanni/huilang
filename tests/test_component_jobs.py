@@ -235,6 +235,23 @@ class ComponentJobsTests(unittest.TestCase):
         self.assertIn('hello-out', text)
         self.assertIn('hello-err', text)
 
+    def test_run_logged_streams_carriage_return_progress(self):
+        job = jobs.enqueue('docker_compose_up')
+        jobs._claim()
+        jobs.ACTIVE.id = job['id']
+        try:
+            result = jobs.run_logged(
+                [sys.executable, '-c',
+                 'import sys; sys.stdout.write("step 1\\rstep 2\\rstep 3\\n"); sys.stdout.flush()'],
+                timeout=15)
+        finally:
+            jobs.ACTIVE.id = None
+        self.assertEqual(result.returncode, 0)
+        _public, text = jobs.job_log(job['id'])
+        self.assertIn('step 1', text)
+        self.assertIn('step 2', text)
+        self.assertIn('step 3', text)
+
     def test_run_logged_timeout_terminates_process(self):
         job = jobs.enqueue('install_nginx')
         jobs._claim()

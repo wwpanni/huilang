@@ -100,6 +100,13 @@ function openComponentLog(jobId, title) {
   $('component-log-modal').classList.add('open');
   refreshComponentLog();
 }
+function appOpenJobLog(data, fallbackLabel, targetName) {
+  const job = data && data.job;
+  if (!job || !job.id) return false;
+  const label = job.label || fallbackLabel || '后台任务';
+  openComponentLog(job.id, label + (targetName ? ' · ' + targetName : '') + ' · 终端日志');
+  return true;
+}
 
 // ---------- Reverse proxy and domain certificates ----------
 
@@ -678,6 +685,7 @@ async function appComposeAction(btn, action, name) {
     const payload = action === 'up' ? {action: 'up', name} : {action: 'down', name};
     const data = await adminRequest('docker/compose', payload);
     showToast(data.msg || '已提交任务', false);
+    appOpenJobLog(data, action === 'up' ? '部署 Compose' : '停止 Compose', name);
   } catch (e) {
     showToastErr(e.message);
     btn.disabled = false;
@@ -787,6 +795,7 @@ $('compose-form').onsubmit = async event => {
   try {
     const data = await adminRequest('docker/compose', {action: 'up', name, content});
     showToast(data.msg || '已提交部署', false);
+    appOpenJobLog(data, '部署 Compose', name);
   } catch (e) {
     showToastErr(e.message);
   }

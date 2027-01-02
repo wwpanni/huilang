@@ -102,6 +102,11 @@ function openComponentLog(jobId, title) {
   $('component-log-modal').classList.add('open');
   refreshComponentLog();
 }
+function appOpenFiles(path) {
+  if (!path) return;
+  try { sessionStorage.setItem('huilang.filesTarget', path); } catch (_) { /* ignore */ }
+  location.hash = '#files';
+}
 function appOpenJobLog(data, fallbackLabel, targetName) {
   const job = data && data.job;
   if (!job || !job.id) return false;
@@ -621,6 +626,7 @@ function renderDockerPage() {
     [
       actionButton('部署/更新', btn => appComposeAction(btn, 'up', project.name)),
       actionButton('编辑', () => appComposeLoad(project.name)),
+      actionButton('文件管理', () => appOpenFiles(project.path)),
       actionButton('停止并移除', btn => appComposeAction(btn, 'down', project.name), 'danger'),
     ]]);
   opsTable('compose-projects', ['项目', '文件更新时间', '容器', '操作'], projectRows, '暂无已保存的 Compose 项目');

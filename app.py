@@ -717,6 +717,7 @@ PANEL_HTML = METER_HTML + r"""
   <div class="panel" id="config-error"><div class="empty-state">读取配置失败：{{ error }}</div></div>
 {% else %}
 
+<div id="create-node-page" hidden>
 <div class="panel" id="vless-panel">
     <div class="panel-head">
       <span>VLESS-REALITY 节点</span>
@@ -818,6 +819,7 @@ PANEL_HTML = METER_HTML + r"""
       <div class="empty-state">暂无 Hysteria2 节点。添加后请到「用户管理」绑定首位用户，服务将自动启动。</div>
     {% endif %}
   </div>
+</div>
 
   <div class="panel" id="admin-panel">
     <style>
@@ -1328,7 +1330,7 @@ function openAddUserModal(){
     lab.appendChild(document.createTextNode(h.seq_name + (h.protected ? '（保留）' : '')));
     list.appendChild(lab);
   });
-  if (!any) list.innerHTML = '<div class="badge-flow">请先添加 <a href="#vless">VLESS-REALITY</a> 或 <a href="#hy2">Hysteria2</a> 节点</div>';
+  if (!any) list.innerHTML = '<div class="badge-flow">请先到 <a href="#create-node">创建节点</a> 添加 VLESS-REALITY 或 Hysteria2 节点</div>';
   $('au-hint').hidden = !any;
   $('addUserForm').querySelector('[type=submit]').disabled = !any;
   $('addUserModal').classList.add('open');

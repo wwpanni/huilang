@@ -219,6 +219,7 @@ class DockerCommandTests(unittest.TestCase):
         projects = dk.compose_projects()
         self.assertEqual([p['name'] for p in projects], ['blog'])
         self.assertIsInstance(projects[0]['updated_at'], int)
+        self.assertEqual(projects[0]['path'], str(dk.PROJECTS_DIR / 'blog'))
         for bad_name in ('Bad', '-blog', '', 'a' * 33, None):
             with self.assertRaises(ValueError):
                 dk.save_compose(bad_name, compose)

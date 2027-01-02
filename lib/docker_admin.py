@@ -489,7 +489,8 @@ def compose_projects():
         path = folder / 'compose.yml'
         try:
             if folder.is_dir() and path.is_file():
-                result.append(dict(name=folder.name, updated_at=int(path.stat().st_mtime)))
+                result.append(dict(name=folder.name, updated_at=int(path.stat().st_mtime),
+                                   path=str(folder)))
         except OSError:
             continue
         if len(result) >= 200:

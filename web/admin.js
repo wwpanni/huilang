@@ -125,49 +125,60 @@ const openZoneDialog = (() => {
 let usageRequest = 0;
 async function pollUsage() {
   const page = location.hash.slice(1) || 'home';
-  const scope = page === 'home' ? 'tenants' : page === 'billing' ? 'users' : page;
-  if (document.hidden || !['users','tenants','vless','hy2'].includes(scope)) return;
-  const panel = $(({users:'clients',tenants:'admin'}[scope] || scope) + '-panel');
-  const view = page === 'home' ? $('sys-status') : page === 'billing' ? $('billing-panel') : panel;
-  if (!panel || view.hidden || !panel.querySelector('[data-meter], [data-tenant]')) return;
+  if (document.hidden) return;
+  let targets = [];
+  if (page === 'home') targets = [['tenants', $('admin-panel'), $('sys-status')]];
+  else if (page === 'billing') targets = [['users', $('clients-panel'), $('billing-panel')]];
+  else if (page === 'users') targets = [['users', $('clients-panel'), $('clients-panel')]];
+  else if (page === 'tenants') targets = [['tenants', $('admin-panel'), $('admin-panel')]];
+  else if (['create-node', 'vless', 'hy2'].includes(page)) {
+    targets = [['vless', $('vless-panel'), $('create-node-page')],
+               ['hy2', $('hy2-panel'), $('create-node-page')]];
+  }
+  if (!targets.length) return;
   const request = ++usageRequest;
-  try {
-    const {rows, zone} = await adminRequest('admin/usage', {scope, include_bytes:scope === 'users'});
-    if (request !== usageRequest || !panel.isConnected || view.hidden || page !== (location.hash.slice(1) || 'home')) return;
-    if (zone && zone !== panelZone) {
-      if (!panel.dataset.staleZone) showToastErr('服务器时区已变为 ' + zone + '，请刷新页面后查看租户时间');
-      panel.dataset.staleZone = '1';
-      return;
-    }
-    for (const cell of panel.querySelectorAll('[data-meter]')) {
-      const values = rows[cell.dataset.key];
-      if (!values || !values.up) continue;
-      if (values.total_bytes != null) cell.dataset.bytes = values.total_bytes;
-      for (const [field, prefix] of [['up','↑ '],['down','↓ '],['total','']]) {
-        cell.querySelector('.traffic-'+field).textContent = prefix + values[field];
+  for (const [scope, panel, view] of targets) {
+    if (!panel || !view || view.hidden) continue;
+    if (!panel.querySelector('[data-meter], [data-tenant]')) continue;
+    try {
+      const {rows, zone} = await adminRequest('admin/usage', {scope, include_bytes: scope === 'users'});
+      if (request !== usageRequest || !panel.isConnected || view.hidden ||
+          page !== (location.hash.slice(1) || 'home')) return;
+      if (zone && zone !== panelZone) {
+        if (!panel.dataset.staleZone) showToastErr('服务器时区已变为 ' + zone + '，请刷新页面后查看租户时间');
+        panel.dataset.staleZone = '1';
+        return;
       }
-    }
-    for (const row of panel.querySelectorAll('tr[data-tenant]')) {
-      const t = rows[row.dataset.tenant];
-      if (!t) continue;
-      row.dataset.level = t.level;
-      row.classList.toggle('paused', t.exhausted || t.expired);
-      row.querySelector('.tenant-actual').textContent = `↑ ${t.up_h} · ↓ ${t.down_h}`;
-      row.querySelector('.tenant-total').textContent = `已用 ${t.used_h} / ${t.quota_h}`;
-      row.querySelector('.tenant-left').textContent = `${t.pct}% · 剩余 ${t.remaining_h}`;
-      row.querySelector('.tenant-expiry').textContent = t.expiry === '不限时' ? t.expiry : `${t.expiry} 到期`;
-      row.querySelector('.tenant-renewal').textContent = t.reset_note || '';
-      row.querySelector('.tenant-gauge span').style.width = t.pct+'%';
-      const tag = row.querySelector('.row-state .tag');
-      tag.textContent = t.status;
-      tag.className = 'tag ' + (t.exhausted || !t.enabled ? 'status-pause':'status-run');
-      Object.assign(row.querySelector('[data-gb]').dataset, {gb:t.quota_gb, used:t.used_gb, expiry:t.expiry,
-        expired:t.expired ? '1':'0', revision:t.revision || '', resetNote:t.reset_note || '',
-        lastReset:t.last_reset || '', nextReset:t.next_reset || '', nextQuotaGb:t.next_quota_gb ?? '',
-        renewalDates:JSON.stringify(t.renewal_dates || {}), renewalGb:t.renewal_gb || ''});
-    }
-    window.refreshOverview?.();
-  } catch (_) { /* Keep the last successful sample during transient failures. */ }
+      for (const cell of panel.querySelectorAll('[data-meter]')) {
+        const values = rows[cell.dataset.key];
+        if (!values || !values.up) continue;
+        if (values.total_bytes != null) cell.dataset.bytes = values.total_bytes;
+        for (const [field, prefix] of [['up','↑ '],['down','↓ '],['total','']]) {
+          cell.querySelector('.traffic-'+field).textContent = prefix + values[field];
+        }
+      }
+      for (const row of panel.querySelectorAll('tr[data-tenant]')) {
+        const t = rows[row.dataset.tenant];
+        if (!t) continue;
+        row.dataset.level = t.level;
+        row.classList.toggle('paused', t.exhausted || t.expired);
+        row.querySelector('.tenant-actual').textContent = `↑ ${t.up_h} · ↓ ${t.down_h}`;
+        row.querySelector('.tenant-total').textContent = `已用 ${t.used_h} / ${t.quota_h}`;
+        row.querySelector('.tenant-left').textContent = `${t.pct}% · 剩余 ${t.remaining_h}`;
+        row.querySelector('.tenant-expiry').textContent = t.expiry === '不限时' ? t.expiry : `${t.expiry} 到期`;
+        row.querySelector('.tenant-renewal').textContent = t.reset_note || '';
+        row.querySelector('.tenant-gauge span').style.width = t.pct+'%';
+        const tag = row.querySelector('.row-state .tag');
+        tag.textContent = t.status;
+        tag.className = 'tag ' + (t.exhausted || !t.enabled ? 'status-pause':'status-run');
+        Object.assign(row.querySelector('[data-gb]').dataset, {gb:t.quota_gb, used:t.used_gb, expiry:t.expiry,
+          expired:t.expired ? '1':'0', revision:t.revision || '', resetNote:t.reset_note || '',
+          lastReset:t.last_reset || '', nextReset:t.next_reset || '', nextQuotaGb:t.next_quota_gb ?? '',
+          renewalDates:JSON.stringify(t.renewal_dates || {}), renewalGb:t.renewal_gb || ''});
+      }
+    } catch (_) { /* Keep the last successful sample during transient failures. */ }
+  }
+  window.refreshOverview?.();
 }
 setInterval(pollUsage, 5000);
 

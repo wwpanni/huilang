@@ -28,7 +28,17 @@ function toolsTime(ts) {
 
 // ---------- File manager ----------
 
-async function loadFiles(path = toolsState.filesPath) {
+async function loadFiles(path) {
+  if (path === undefined) {
+    path = toolsState.filesPath;
+    try {
+      const pending = sessionStorage.getItem('huilang.filesTarget');
+      if (pending) {
+        path = pending;
+        sessionStorage.removeItem('huilang.filesTarget');
+      }
+    } catch (_) { /* ignore */ }
+  }
   const number = ++toolsState.filesRequest;
   setT('files-note', '正在读取目录…');
   try {

@@ -19,7 +19,7 @@ const renderSection = (() => {
   const menu = [
     ['home', '运行概览', 'sys-status'],
     ['biz', '业务管理', [
-      ['vless', 'VLESS-REALITY', 'vless-panel'], ['hy2', 'Hysteria2', 'hy2-panel'],
+      ['create-node', '创建节点', 'create-node-page'],
       ['users', '用户管理', 'clients-panel'], ['tenants', '租户管理', 'admin-panel'],
       ['billing', '流量统计', 'billing-panel'],
       ['traffic-settings', '流量统计设置', 'traffic-settings-panel'],
@@ -122,9 +122,10 @@ const renderSection = (() => {
   });
   narrow.addListener(() => { drawer(false); mini(document.body.classList.contains('nav-mini')); });
 
+  const aliases = {vless: 'create-node', hy2: 'create-node'};
   function render() {
-    const hash = location.hash.slice(1);
-    const key = pages.has(hash) ? hash : 'home';
+    const raw = location.hash.slice(1);
+    const key = pages.has(raw) ? raw : (aliases[raw] || 'home');
     const current = pages.get(key);
     for (const [code, page] of pages) {
       const el = document.getElementById(page.id);

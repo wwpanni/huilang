@@ -264,3 +264,20 @@
     </div>
   </div>
 </div>
+
+<div class="modal-backdrop" id="terminal-modal" role="dialog" aria-modal="true" aria-labelledby="terminal-title">
+  <div class="modal-box apps-modal apps-modal-wide">
+    <h3 id="terminal-title">容器终端</h3>
+    <pre class="apps-log apps-terminal" id="terminal-output" tabindex="0">—</pre>
+    <form id="terminal-form" class="terminal-input-row">
+      <input type="text" id="terminal-input" maxlength="4096" autocomplete="off" spellcheck="false"
+        placeholder="输入命令后回车，例如 ls -la" aria-label="终端命令">
+      <button type="submit" class="btn-sm" id="terminal-send">发送</button>
+    </form>
+    <div class="modal-actions">
+      <button class="btn-sm-reset" type="button" id="terminal-interrupt">Ctrl+C</button>
+      <button class="btn-sm-reset" type="button" id="terminal-clear">清屏</button>
+      <button class="btn-cancel" type="button" id="terminal-close">关闭</button>
+    </div>
+  </div>
+</div>

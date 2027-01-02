@@ -5,6 +5,7 @@ const appsState = {
   sites: null, certsTab: 'domain', sitesNumber: 0, sitesTimer: null,
   docker: null, dockerTab: 'containers', dockerNumber: 0, dockerTimer: null,
   jobsSeen: {}, logsContainer: '', logJob: '', logTimer: null,
+  terminalSession: '', terminalSince: 0, terminalTimer: null,
 };
 
 function appActiveJob(jobs) {
@@ -593,6 +594,9 @@ function renderDockerPage() {
       actions.push(actionButton('启动', btn => appContainerAction(btn, 'start', container), 'resume'));
     }
     actions.push(actionButton('日志', () => appOpenLogs(container)));
+    if (container.state === 'running') {
+      actions.push(actionButton('终端', () => appOpenTerminal(container)));
+    }
     if (container.state !== 'running') {
       actions.push(actionButton('删除', btn => appContainerRemove(btn, container), 'danger'));
     }
@@ -781,6 +785,121 @@ $('docker-pull-form').onsubmit = async event => {
   btn.disabled = false;
   await loadDocker();
 };
+function appTerminalAppend(text) {
+  const out = $('terminal-output');
+  if (!text) return;
+  out.textContent += text;
+  if (out.textContent.length > 200000) out.textContent = out.textContent.slice(-200000);
+  out.scrollTop = out.scrollHeight;
+}
+function appTerminalStopPolling() {
+  if (appsState.terminalTimer) {
+    clearTimeout(appsState.terminalTimer);
+    appsState.terminalTimer = null;
+  }
+}
+function appTerminalSetEnabled(enabled) {
+  $('terminal-input').disabled = !enabled;
+  $('terminal-send').disabled = !enabled;
+}
+async function appCloseTerminal() {
+  appTerminalStopPolling();
+  const session = appsState.terminalSession;
+  appsState.terminalSession = '';
+  appsState.terminalSince = 0;
+  appTerminalSetEnabled(false);
+  if (session) {
+    try { await adminRequest('docker/terminal/close', {session}); } catch (e) { /* 会话可能已结束 */ }
+  }
+}
+async function appTerminalPoll() {
+  const session = appsState.terminalSession;
+  if (!session) return;
+  if (!$('terminal-modal').classList.contains('open')) {
+    appCloseTerminal();
+    return;
+  }
+  try {
+    const data = await adminRequest('docker/terminal/poll', {session, since: appsState.terminalSince});
+    if (appsState.terminalSession !== session) return;
+    appTerminalAppend(data.chunk || '');
+    appsState.terminalSince = data.next || appsState.terminalSince;
+    if (!data.alive) {
+      appTerminalAppend('\n[终端会话已结束]');
+      appsState.terminalSession = '';
+      appTerminalSetEnabled(false);
+      return;
+    }
+  } catch (e) {
+    if (appsState.terminalSession !== session) return;
+    appTerminalAppend('\n[读取终端失败：' + e.message + ']');
+    appsState.terminalSession = '';
+    appTerminalSetEnabled(false);
+    return;
+  }
+  appsState.terminalTimer = setTimeout(appTerminalPoll, 350);
+}
+function appOpenTerminal(container) {
+  if (container.state !== 'running') {
+    showToastErr('容器未运行，无法进入终端');
+    return;
+  }
+  appCloseTerminal();
+  appsState.terminalSession = '';
+  appsState.terminalSince = 0;
+  setT('terminal-title', '容器终端 · ' + container.name);
+  setT('terminal-output', '正在连接容器终端…');
+  $('terminal-input').value = '';
+  appTerminalSetEnabled(false);
+  $('terminal-modal').classList.add('open');
+  (async () => {
+    try {
+      const data = await adminRequest('docker/terminal/open', {id: container.id});
+      if (!$('terminal-modal').classList.contains('open')) {
+        try { await adminRequest('docker/terminal/close', {session: data.session}); } catch (e) { /* ignore */ }
+        return;
+      }
+      appsState.terminalSession = data.session;
+      appsState.terminalSince = 0;
+      setT('terminal-output', '');
+      appTerminalSetEnabled(true);
+      $('terminal-input').focus();
+      appTerminalPoll();
+    } catch (e) {
+      setT('terminal-output', '打开终端失败：' + e.message);
+    }
+  })();
+}
+$('terminal-form').onsubmit = async event => {
+  event.preventDefault();
+  const session = appsState.terminalSession;
+  if (!session) return;
+  const input = $('terminal-input');
+  const text = input.value;
+  input.value = '';
+  input.focus();
+  try {
+    await adminRequest('docker/terminal/input', {session, text});
+    appTerminalStopPolling();
+    appTerminalPoll();
+  } catch (e) {
+    appTerminalAppend('\n[' + e.message + ']');
+  }
+};
+$('terminal-interrupt').onclick = async () => {
+  const session = appsState.terminalSession;
+  if (!session) return;
+  try {
+    await adminRequest('docker/terminal/input', {session, text: '\u0003', enter: false});
+    appTerminalStopPolling();
+    appTerminalPoll();
+  } catch (e) {
+    appTerminalAppend('\n[' + e.message + ']');
+  }
+};
+$('terminal-clear').onclick = () => { setT('terminal-output', ''); $('terminal-input').focus(); };
+$('terminal-close').onclick = () => { appCloseTerminal(); closeOpenModal(); };
+
 $('compose-form').onsubmit = async event => {
   event.preventDefault();
   const btn = $('compose-save');

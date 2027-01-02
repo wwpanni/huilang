@@ -407,7 +407,8 @@ install -m 0600 "$SCRIPT_DIR/lib/fail2ban_admin.py" "$SCRIPT_DIR/lib/panel_tasks
     "$SCRIPT_DIR/lib/subscriptions.py" "$SCRIPT_DIR/lib/billing.py" "$SCRIPT_DIR/lib/node_template.py" \
     "$SCRIPT_DIR/lib/performance.py" "$SCRIPT_DIR/lib/vps_test.py" "$DEST/"
 install -m 0600 "$SCRIPT_DIR/lib/component_jobs.py" "$SCRIPT_DIR/lib/nginx_sites.py" \
-    "$SCRIPT_DIR/lib/site_cert_admin.py" "$SCRIPT_DIR/lib/docker_admin.py" "$DEST/"
+    "$SCRIPT_DIR/lib/site_cert_admin.py" "$SCRIPT_DIR/lib/docker_admin.py" \
+    "$SCRIPT_DIR/lib/docker_terminal.py" "$DEST/"
 # Legacy interval remains the billing period; missing sample_interval means 1 s.
 # Neither the policy nor the two private history databases are replaced on upgrade.
 if [ ! -e /opt/huilang/billing.json ]; then

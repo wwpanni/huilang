@@ -120,3 +120,14 @@
 }
 #component-log-meta { margin: 0 0 10px; }
 #component-log-text { min-height: 180px; max-height: 56vh; }
+
+.apps-terminal { min-height: 320px; max-height: 55vh; }
+.terminal-input-row { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
+.terminal-input-row input {
+  flex: 1;
+  min-width: 0;
+  min-height: 38px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  font: 12.5px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace;
+}

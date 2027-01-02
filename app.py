@@ -52,6 +52,7 @@ import component_jobs
 import nginx_sites
 import site_cert_admin
 import docker_admin
+import docker_terminal
 
 
 def atomic_write_json(path, data, keep=5, chmod=None, chown=None):
@@ -5745,6 +5746,48 @@ def docker_logs():
     if not {'id'} <= set(data) <= {'id', 'tail'}:
         raise ValueError('无效的请求参数')
     return jsonify(ok=True, **docker_admin.container_logs(data['id'], data.get('tail', 200)))
+
+
+@panel.route('/docker/terminal/open', methods=['POST'])
+@admin_api
+def docker_terminal_open():
+    data = _apps_body()
+    if set(data) != {'id'}:
+        raise ValueError('无效的请求参数')
+    session = docker_terminal.open_terminal(data['id'])
+    return jsonify(ok=True, session=session)
+
+
+@panel.route('/docker/terminal/input', methods=['POST'])
+@admin_api
+def docker_terminal_input():
+    data = _apps_body()
+    keys = set(data)
+    if not {'session', 'text'} <= keys or keys - {'session', 'text', 'enter'}:
+        raise ValueError('无效的请求参数')
+    if 'enter' in data and type(data['enter']) is not bool:
+        raise ValueError('无效的请求参数')
+    docker_terminal.terminal_input(data['session'], data['text'], enter=data.get('enter', True))
+    return jsonify(ok=True)
+
+
+@panel.route('/docker/terminal/poll', methods=['POST'])
+@admin_api
+def docker_terminal_poll():
+    data = _apps_body()
+    keys = set(data)
+    if 'session' not in keys or keys - {'session', 'since'}:
+        raise ValueError('无效的请求参数')
+    return jsonify(ok=True, **docker_terminal.terminal_poll(data['session'], data.get('since', 0)))
+
+
+@panel.route('/docker/terminal/close', methods=['POST'])
+@admin_api
+def docker_terminal_close():
+    data = _apps_body()
+    if set(data) != {'session'}:
+        raise ValueError('无效的请求参数')
+    return jsonify(ok=True, msg=docker_terminal.close_terminal(data['session']))
 
 
 @panel.route('/docker/pull', methods=['POST'])

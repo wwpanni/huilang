@@ -253,6 +253,41 @@ class AppsAPITests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         service.assert_called_once_with('restart')
 
+    def test_docker_terminal_routes(self):
+        m = self.main
+        session = 'a' * 32
+        with patch.object(m['docker_terminal'], 'open_terminal', return_value=session) as opener:
+            response = self.post('docker/terminal/open', {'id': 'web'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['session'], session)
+        opener.assert_called_once_with('web')
+        with patch.object(m['docker_terminal'], 'terminal_input') as sender:
+            response = self.post('docker/terminal/input', {'session': session, 'text': 'ls'})
+        self.assertEqual(response.status_code, 200)
+        sender.assert_called_once_with(session, 'ls', enter=True)
+        with patch.object(m['docker_terminal'], 'terminal_input') as sender:
+            response = self.post('docker/terminal/input', {'session': session, 'text': '\u0003',
+                                                           'enter': False})
+        self.assertEqual(response.status_code, 200)
+        sender.assert_called_once_with(session, '\u0003', enter=False)
+        with patch.object(m['docker_terminal'], 'terminal_poll',
+                          return_value={'session': session, 'chunk': 'hi', 'next': 2, 'alive': True}) as poll:
+            response = self.post('docker/terminal/poll', {'session': session, 'since': 0})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['chunk'], 'hi')
+        poll.assert_called_once_with(session, 0)
+        with patch.object(m['docker_terminal'], 'close_terminal', return_value='终端已关闭') as closer:
+            response = self.post('docker/terminal/close', {'session': session})
+        self.assertEqual(response.status_code, 200)
+        closer.assert_called_once_with(session)
+        for endpoint, body in (('docker/terminal/open', {}),
+                               ('docker/terminal/open', {'id': 'web', 'extra': 1}),
+                               ('docker/terminal/input', {'session': session}),
+                               ('docker/terminal/input', {'session': session, 'text': 'ls', 'enter': 'yes'}),
+                               ('docker/terminal/poll', {}),
+                               ('docker/terminal/close', {})):
+            self.assertEqual(self.post(endpoint, body).status_code, 400, (endpoint, body))
+
     def test_docker_run_pull_and_compose_routes(self):
         m = self.main
         normalized = dict(name='app', image='nginx:latest', ports=[], env=[], volumes=[], restart='no')

@@ -2,7 +2,7 @@
 const toolsState = {
   filesPath: '/', filesRequest: 0,
   editorPath: '', editorOverwrite: true,
-  hostTerm: {session: '', since: 0, timer: null},
+  hostTerm: {session: '', since: 0, timer: null, polling: false, pollAgain: false, sending: false},
   res: {sort: 'cpu', order: 'desc', limit: 200, timer: null, request: 0},
 };
 
@@ -253,33 +253,59 @@ async function hostTermStop(closeRemote) {
 }
 async function hostTermPoll() {
   const state = toolsState.hostTerm;
+  if (state.polling) {
+    state.pollAgain = true;
+    return;
+  }
   const session = state.session;
   if (!session) return;
   if ($('terminal-panel').hidden) {
     hostTermStop(true);
     return;
   }
+  state.polling = true;
+  state.pollAgain = false;
+  let schedule = false;
   try {
     const data = await adminRequest('terminal/poll', {session, since: state.since});
-    if (state.session !== session) return;
-    hostTermAppend(data.chunk || '');
-    state.since = data.next || state.since;
-    if (!data.alive) {
-      hostTermAppend('\n[终端会话已结束]');
-      state.session = '';
-      hostTermSetEnabled(false);
-      setT('host-term-status', '终端会话已结束，点击「重新连接」可重新打开。');
-      return;
+    if (state.session === session) {
+      hostTermAppend(data.chunk || '');
+      state.since = data.next || state.since;
+      if (!data.alive) {
+        hostTermAppend('\n[终端会话已结束]');
+        state.session = '';
+        hostTermSetEnabled(false);
+        setT('host-term-status', '终端会话已结束，点击「重新连接」可重新打开。');
+      } else if ($('terminal-panel').hidden) {
+        hostTermStop(true);
+      } else {
+        schedule = true;
+      }
+    } else {
+      schedule = !!state.session;
     }
   } catch (e) {
-    if (state.session !== session) return;
-    hostTermAppend('\n[读取终端失败：' + e.message + ']');
-    state.session = '';
-    hostTermSetEnabled(false);
-    setT('host-term-status', '终端已断开：' + e.message);
-    return;
+    if (state.session === session) {
+      hostTermAppend('\n[读取终端失败：' + e.message + ']');
+      state.session = '';
+      hostTermSetEnabled(false);
+      setT('host-term-status', '终端已断开：' + e.message);
+    } else {
+      schedule = !!state.session;
+    }
+  } finally {
+    state.polling = false;
   }
-  state.timer = setTimeout(hostTermPoll, 350);
+  if (state.pollAgain) {
+    state.pollAgain = false;
+    if (state.session) {
+      hostTermPoll();
+      return;
+    }
+  }
+  if (schedule && state.session === session) {
+    state.timer = setTimeout(hostTermPoll, 350);
+  }
 }
 async function hostTermStart() {
   if (!$('terminal-panel').hidden) {
@@ -303,7 +329,8 @@ async function hostTermStart() {
 }
 async function hostTermSend(text, enter = true) {
   const state = toolsState.hostTerm;
-  if (!state.session) return;
+  if (!state.session || state.sending) return;
+  state.sending = true;
   try {
     await adminRequest('terminal/input', {session: state.session, text, enter});
     if (state.timer) {
@@ -313,6 +340,8 @@ async function hostTermSend(text, enter = true) {
     hostTermPoll();
   } catch (e) {
     hostTermAppend('\n[' + e.message + ']');
+  } finally {
+    state.sending = false;
   }
 }
 $('host-term-form').onsubmit = event => {

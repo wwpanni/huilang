@@ -107,10 +107,11 @@ def terminal_input(session_id, text, *, enter=True):
     if not cleaned and not enter:
         return False
     if enter:
-        cleaned += '\r' if session.master is not None else '\n'
-    if not cleaned:
-        return False
-    session.send(cleaned)
+        session.send_command(cleaned, '\r' if session.master is not None else '\n')
+    else:
+        if not cleaned:
+            return False
+        session.send(cleaned)
     return True
 
 

@@ -1,6 +1,9 @@
 """Host shell sessions (PTY when available, pipes otherwise)."""
+import os
+import tempfile
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import host_terminal as term
@@ -49,6 +52,30 @@ class HostTerminalTests(unittest.TestCase):
             self.assertFalse(alive)
         finally:
             term.close_terminal(session)
+
+    def test_duplicate_command_within_short_window_runs_once(self):
+        fd, path = tempfile.mkstemp(prefix='huilang-term-')
+        os.close(fd)
+        os.unlink(path)
+        session = term.open_terminal(command=['/bin/sh'])
+        try:
+            command = 'echo dup >> ' + path
+            term.terminal_input(session, command)
+            term.terminal_input(session, command)
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                term.terminal_poll(session, 0)
+                if os.path.exists(path):
+                    break
+                time.sleep(0.05)
+            time.sleep(0.25)
+            self.assertEqual(Path(path).read_text().count('dup'), 1)
+        finally:
+            term.close_terminal(session)
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
 
     def test_input_validation_and_closed_session(self):
         session = term.open_terminal(command=['/bin/sh'])

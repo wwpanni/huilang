@@ -87,6 +87,7 @@ class _Session:
         self.total = 0
         self.alive = True
         self.last_used = time.time()
+        self.last_command = ('', 0.0)
         threading.Thread(target=self._reader, daemon=True).start()
 
     def _reader(self):
@@ -130,6 +131,24 @@ class _Session:
             os.write(self.write_fd, text.encode('utf-8'))
         except OSError:
             raise RuntimeError('终端会话已结束，请重新打开终端') from None
+
+    def send_command(self, text, newline):
+        """Write one command line, dropping an identical retry within 0.4s."""
+        with self.lock:
+            alive = self.alive
+            if not alive:
+                raise RuntimeError('终端会话已结束，请重新打开终端')
+            now = time.monotonic()
+            if (text and self.last_command[0] == text
+                    and now - self.last_command[1] < 0.4):
+                return False
+            self.last_command = (text, now)
+        self.last_used = time.time()
+        try:
+            os.write(self.write_fd, (text + newline).encode('utf-8'))
+        except OSError:
+            raise RuntimeError('终端会话已结束，请重新打开终端') from None
+        return True
 
     def close(self):
         proc = self.proc
@@ -256,10 +275,11 @@ def terminal_input(session_id, text, *, enter=True):
     if not cleaned and not enter:
         return False
     if enter:
-        cleaned += '\r' if session.master is not None else '\n'
-    if not cleaned:
-        return False
-    session.send(cleaned)
+        session.send_command(cleaned, '\r' if session.master is not None else '\n')
+    else:
+        if not cleaned:
+            return False
+        session.send(cleaned)
     return True
 
 

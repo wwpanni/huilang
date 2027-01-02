@@ -6,6 +6,7 @@ const appsState = {
   docker: null, dockerTab: 'containers', dockerNumber: 0, dockerTimer: null,
   jobsSeen: {}, logsContainer: '', logJob: '', logTimer: null,
   terminalSession: '', terminalSince: 0, terminalTimer: null,
+  terminalPolling: false, terminalPollAgain: false, terminalSending: false,
 };
 
 function appActiveJob(jobs) {
@@ -813,31 +814,58 @@ async function appCloseTerminal() {
   }
 }
 async function appTerminalPoll() {
-  const session = appsState.terminalSession;
+  const state = appsState;
+  if (state.terminalPolling) {
+    state.terminalPollAgain = true;
+    return;
+  }
+  const session = state.terminalSession;
   if (!session) return;
   if (!$('terminal-modal').classList.contains('open')) {
     appCloseTerminal();
     return;
   }
+  state.terminalPolling = true;
+  state.terminalPollAgain = false;
+  let schedule = false;
   try {
-    const data = await adminRequest('docker/terminal/poll', {session, since: appsState.terminalSince});
-    if (appsState.terminalSession !== session) return;
-    appTerminalAppend(data.chunk || '');
-    appsState.terminalSince = data.next || appsState.terminalSince;
-    if (!data.alive) {
-      appTerminalAppend('\n[终端会话已结束]');
-      appsState.terminalSession = '';
-      appTerminalSetEnabled(false);
-      return;
+    const data = await adminRequest('docker/terminal/poll', {session, since: state.terminalSince});
+    if (state.terminalSession === session) {
+      appTerminalAppend(data.chunk || '');
+      state.terminalSince = data.next || state.terminalSince;
+      if (!data.alive) {
+        appTerminalAppend('\n[终端会话已结束]');
+        state.terminalSession = '';
+        appTerminalSetEnabled(false);
+      } else if (!$('terminal-modal').classList.contains('open')) {
+        appCloseTerminal();
+      } else {
+        schedule = true;
+      }
+    } else {
+      schedule = !!state.terminalSession;
     }
   } catch (e) {
-    if (appsState.terminalSession !== session) return;
-    appTerminalAppend('\n[读取终端失败：' + e.message + ']');
-    appsState.terminalSession = '';
-    appTerminalSetEnabled(false);
-    return;
+    if (state.terminalSession === session) {
+      appTerminalAppend('\n[读取终端失败：' + e.message + ']');
+      state.terminalSession = '';
+      appTerminalSetEnabled(false);
+    } else {
+      schedule = !!state.terminalSession;
+    }
+  } finally {
+    state.terminalPolling = false;
   }
-  appsState.terminalTimer = setTimeout(appTerminalPoll, 350);
+  if (state.terminalPollAgain) {
+    state.terminalPollAgain = false;
+    if (state.terminalSession) {
+      appTerminalPoll();
+      return;
+    }
+  }
+  if (schedule && state.terminalSession === session) {
+    state.terminalTimer = setTimeout(appTerminalPoll, 350);
+  }
 }
 function appOpenTerminal(container) {
   if (container.state !== 'running') {
@@ -873,17 +901,20 @@ function appOpenTerminal(container) {
 $('terminal-form').onsubmit = async event => {
   event.preventDefault();
   const session = appsState.terminalSession;
-  if (!session) return;
+  if (!session || appsState.terminalSending) return;
   const input = $('terminal-input');
   const text = input.value;
   input.value = '';
   input.focus();
+  appsState.terminalSending = true;
   try {
     await adminRequest('docker/terminal/input', {session, text});
     appTerminalStopPolling();
     appTerminalPoll();
   } catch (e) {
     appTerminalAppend('\n[' + e.message + ']');
+  } finally {
+    appsState.terminalSending = false;
   }
 };
 $('terminal-interrupt').onclick = async () => {
